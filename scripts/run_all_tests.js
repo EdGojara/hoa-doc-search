@@ -349,6 +349,8 @@ const CHECKS = [
   'tests/test_payment_quote.js',          // funding-aware fees: credit-only surcharge cap, server-side confirm, PI webhook settlement
   'tests/test_stripe_live_activation.js', // live activation: stored account must exist in this Stripe mode (E1); owner's $1 live verification + auto-refund (E2)
   'tests/test_payout_bank_check.js',      // Online payments: Stripe payout bank last 4 = operating account, charges/payouts enabled (read-only)
+  'tests/test_payment_receipts.js',       // receipt + ACH submitted email once per payment: confirmation number, replay/concurrency, refunds/disputes never send
+  'tests/test_stripe_payout_rec.js',      // Stripe payout staging, one-deposit match proposed (never posted), 1090 month-end tie-out
   'tests/test_portal_financials_fail_closed.js',
   'tests/test_portal_launch.js',
   'tests/test_portal_invite_roster.js',
