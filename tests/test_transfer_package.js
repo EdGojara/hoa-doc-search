@@ -75,7 +75,7 @@ function deps(extra = {}) {
   await check('the package lists builder closings with totals; the rest are excluded with reasons', async () => {
     const pkg = await P.buildPackage(fakeDb(world()), { communityId: CID, deps: deps() });
     assert.deepStrictEqual(pkg.rows.map((r) => r.proposal_id), ['prop-a', 'prop-b']);
-    assert.deepStrictEqual(pkg.totals, { transfers: 2, builder_adjustment_cents: 6100, homeowner_due_cents: 24000, capitalization_cents: 60000 });
+    assert.deepStrictEqual(pkg.totals, { transfers: 2, builder_adjustment_cents: 6100, homeowner_due_cents: 24000, capitalization_cents: 60000, resales: 0, closing_fee_cents: 0, settlement_interest_cents: 0 });
     const why = Object.fromEntries(pkg.excluded.map((x) => [x.proposal_id, x.reason]));
     assert.match(why['prop-old'], /before the GL cutover/);
     assert.match(why['prop-none'], /no current owner/);

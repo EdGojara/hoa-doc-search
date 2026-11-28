@@ -162,7 +162,7 @@ function prePlan(over = {}) {
     assert.deepStrictEqual([pre.path, pre.posting_date, pre.builder_adjustment_cents, pre.homeowner_due_cents, pre.capitalization_cents, pre.builder_prior_billed_cents, pre.packet_document_id], ['pre_cutover', CUT, 0, 38306, 60000, 10930, 'doc-pre']);
     const held = by['prop-held'];
     assert.deepStrictEqual([held.path, held.builder_adjustment_cents, held.homeowner_due_cents, held.capitalization_cents], ['held', 0, 0, 60000]);
-    assert.deepStrictEqual(pkg.totals, { transfers: 3, builder_adjustment_cents: 2500, homeowner_due_cents: 18000 + 38306, capitalization_cents: 180000 });
+    assert.deepStrictEqual(pkg.totals, { transfers: 3, builder_adjustment_cents: 2500, homeowner_due_cents: 18000 + 38306, capitalization_cents: 180000, resales: 0, closing_fee_cents: 0, settlement_interest_cents: 0 });
     // The request lists each line, amount and date; Ed's "approved" reply is the review.
     const mail = P.renderRequest({ subject: P.requestSubject('ABCD1234', 'Sample HOA', pkg.totals), pkg, communityName: 'Sample HOA', expiresAt: 'soon' });
     assert.match(mail.text, /202 Sample Road, settled 5\/13\/2031, to Buyer P: builder \$0\.00, buyer \$383\.06, capitalization \$600\.00/);

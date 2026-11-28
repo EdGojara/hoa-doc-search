@@ -891,15 +891,8 @@ router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) =>
 // Loose name match between the closing document's seller and the owner of
 // record: any significant word in common ("Jeanne Baker" ~ "Jim & Jeanne Baker").
 // Entity boilerplate is ignored so "Harkor Homes LLC" never matches "Fiat Homes LLC".
-const NAME_NOISE = new Set(['llc', 'inc', 'co', 'corp', 'company', 'ltd', 'lp', 'llp', 'homes', 'home', 'trust', 'trustee', 'trustees',
-  'revocable', 'living', 'family', 'estate', 'the', 'and', 'of', 'et', 'al', 'ux', 'mr', 'mrs', 'ms', 'jr', 'sr']);
-function nameWords(s) {
-  return String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w.length >= 2 && !NAME_NOISE.has(w));
-}
-function sellerMatchesOwner(docSeller, ownerName) {
-  const owner = new Set(nameWords(ownerName));
-  return nameWords(docSeller).some((w) => owner.has(w));
-}
+// The seller-of-record rule is shared with the closing package (lib/home_sales/closing_sale).
+const sellerMatchesOwner = SALE.sellerMatchesOwner;
 
 // A refused or failed transfer leaves no half-state: the pending proposal is
 // withdrawn with the reason (kept for audit) and a sale row created by this
