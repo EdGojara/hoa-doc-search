@@ -142,6 +142,7 @@ const CHECKS = [
   'tests/test_interest_cutoff_period_guard.js',
   'tests/test_interest_effective_dates.js',
   'tests/test_interest_corrections.js',
+  'tests/test_duplicate_owner_aware.js',   // possible-duplicate check is owner-aware (2026-11-28)
   'tests/test_interest_catchup.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
