@@ -1,0 +1,94 @@
+{
+  "migration": "594_closing_package_resales.sql",
+  "summary": "Lets the owner closing package carry a resale (non-builder) closing whose packet is on file, under the same closing_packages authorization. Replaces accounting_run_approve_closing_package() so that, besides capitalization fees and pre-cutover buyer shares (checked exactly as before), it approves a resale transfer fee ('closfee-<proposal>-<code>') and resale settlement interest ('closint-<proposal>-<YYYY-MM>') only when the authorized item is a resale and lists that fee or month at exactly the entry's amount (and, for interest, direction, month and seller tenure), the lot matches and the transfer is completed. Adds closing_package_resale_supported(). Allows community_accounting_automation process 'closing_fees' and seeds Waterview's Adopt A School Fund buyer fee ($61.50, 4050).",
+  "requires": [
+    "583_owner_authorized_closing_package.sql",
+    "592_closing_package_pre_cutover_entries.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the closing package approval function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'accounting_run_approve_closing_package'",
+      "expect": 1
+    },
+    {
+      "name": "migration 592 is applied",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'closing_package_entries_supported'",
+      "expect": 1
+    },
+    {
+      "name": "the marker function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'closing_package_resale_supported'",
+      "expect": 0
+    },
+    {
+      "name": "no automation row uses a process outside the new list",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE process NOT IN ('recognition', 'interest', 'bank_reconciliation', 'account_reconciliation', 'closing_fees')",
+      "expect": 0
+    },
+    {
+      "name": "no closing_fees configuration yet",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE process = 'closing_fees'",
+      "expect": 0
+    },
+    {
+      "name": "Waterview has an active 4050 account",
+      "sql": "SELECT count(*)::int FROM chart_of_accounts WHERE community_id = 'a0000000-0000-4000-8000-000000000001' AND account_number = '4050' AND is_active IS DISTINCT FROM false",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "accounting_run_approve_closing_package(uuid, uuid, text, text) also approves a resale transfer fee and resale settlement interest under exact checks; executable by service_role only.",
+    "Adds closing_package_resale_supported(), executable by service_role only.",
+    "community_accounting_automation: process may be 'closing_fees'.",
+    "One community_accounting_automation row: Waterview closing_fees (Adopt A School Fund, 6150 cents, account 4050, payable by the buyer, resales), enabled, auto_post false.",
+    "No journal entry, ledger row, transfer or authorization changes."
+  ],
+  "objects": {
+    "added": [
+      "function:closing_package_resale_supported"
+    ],
+    "changed": [
+      "function:accounting_run_approve_closing_package",
+      "constraint:community_accounting_automation.community_accounting_automation_process_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "community_accounting_automation": 1,
+    "owner_authorizations": 0,
+    "accounting_runs": 0,
+    "journal_entries": 0
+  },
+  "protected": [
+    {
+      "table": "ownership_change_proposals",
+      "order_by": "id"
+    },
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the marker function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'closing_package_resale_supported'",
+      "expect": 1
+    },
+    {
+      "name": "the approval accepts resale fees and settlement interest and keeps the earlier kinds",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'accounting_run_approve_closing_package' AND prosrc LIKE '%closfee%' AND prosrc LIKE '%closint%' AND prosrc LIKE '%clospro%' AND prosrc LIKE '%package_entry%'",
+      "expect": 1
+    },
+    {
+      "name": "Waterview's closing fee is configured, never auto-posting",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000001' AND process = 'closing_fees' AND enabled AND NOT auto_post AND settings->'fees'->0->>'amount_cents' = '6150'",
+      "expect": 1
+    }
+  ]
+}

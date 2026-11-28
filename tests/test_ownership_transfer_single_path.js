@@ -91,10 +91,9 @@ t('migration 459 leaves exactly one approve signature and guards the direct writ
 t('record-closing requires the document seller and it must be the owner on file (keeps same-day closings in order)', () => {
   const src = read('api/home_sales.js').replace(/\r\n/g, '\n');
   assert.ok(/seller_name_required/.test(src) && /seller_not_current_owner/.test(src));
-  const m = src.match(/const NAME_NOISE = [\s\S]*?\nfunction sellerMatchesOwner[\s\S]*?\n}\n/);
-  assert.ok(m, 'matcher not found');
-  // eslint-disable-next-line no-new-func
-  const sellerMatchesOwner = new Function(m[0] + '; return sellerMatchesOwner;')();
+  // One seller-of-record rule, shared with the owner closing package (lib/home_sales/closing_sale).
+  assert.ok(/const sellerMatchesOwner = SALE\.sellerMatchesOwner;/.test(src), 'record-closing uses the shared matcher');
+  const { sellerMatchesOwner } = require('../lib/home_sales/closing_sale');
   assert.strictEqual(sellerMatchesOwner('Jeanne Baker', 'Jim & Jeanne Baker'), true);
   assert.strictEqual(sellerMatchesOwner('HARKOR HOMES, LLC', 'Harkor Homes LLC'), true);
   assert.strictEqual(sellerMatchesOwner('Harkor Homes LLC', 'Jim & Jeanne Baker'), false, 'out-of-order closing must be refused');

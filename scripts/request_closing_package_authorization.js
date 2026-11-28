@@ -37,7 +37,7 @@ async function main() {
   const g = require('../lib/email/graph_send');
   const OA = require('../lib/onboarding/owner_authorization');
   const rpc = async (name, a) => { const { data, error } = await supabase.rpc(name, a); if (error) throw new Error(`${name}: ${error.message}`); return data; };
-  const summary = typeof flag('--summary') === 'string' ? flag('--summary') : 'Completed builder closings: ownership transfers at recorded settlement dates, the builder and buyer prorations they post, and the buyer capitalization fees. Prepared by Reese and Kat, coordinated by Amanda.';
+  const summary = typeof flag('--summary') === 'string' ? flag('--summary') : 'Completed closings (builder sales and resales with their packet on file): ownership transfers at recorded settlement dates, the builder and buyer prorations of builder sales, the buyer capitalization and transfer fees, and any interest a resale needs to settle. Prepared by Reese and Kat, coordinated by Amanda.';
   const r = await TPKG.requestAuthorization({ supabase, rpc, communityId: cid, ownerEmail: g.ED_MAILBOX, fromMailbox: g.TESSA_MAILBOX, summary, send: (m) => OA.graphSendTracked(g, m) });
   console.log(JSON.stringify({ ok: true, ...r }, null, 2));
 }
