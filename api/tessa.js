@@ -402,6 +402,12 @@ router.post('/request', express.json({ limit: '16kb' }), async (req, res) => {
   try {
     const text = String((req.body || {}).request || '').trim();
     if (!text) return res.status(400).json({ error: 'request_required', detail: 'Tell Tessa what you need.' });
+    // A QUESTION is answered (shared answer engine as Tessa), not turned into a draft (Ed 2026-11-28).
+    const TR = require('../lib/ea/tessa_request');
+    if (TR.isQuestionForTessa(text)) {
+      const a = await TR.answerForEd(text, { supabase, owner });
+      return res.json({ answered: true, ok: !!a.ok, answer: a.ok ? a.answer : 'I could not finish looking that up just now, so I am not going to guess. It is on my open work.', resolved: !!a.resolved, needs: a.needs || [], evidence: a.evidence || [], asked: (a.handoffs || []).map((h) => ({ teammate: h.to, resolved: h.resolved })), proposed_actions: a.proposed_actions || [], tracked: !!(a.tracking && a.tracking.tracked), to: [], cc: [], questions: [] });
+    }
 
     const { runRequest, draftMeetingInvite, draftIntroEmail } = require('../lib/ea/tessa_request');
     const { searchMailbox } = require('../lib/email/graph_search');
