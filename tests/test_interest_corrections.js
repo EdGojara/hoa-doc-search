@@ -38,7 +38,9 @@ const facts = { community_id: 'c', cutover_date: '2026-08-01', accounts: { 1300:
   });
   await t('a late assessment charge is an undercharge; with an account needing review it is listed, not prepared', () => {
     const rows = [...open(), ...posted(), row('2026-07-31', 'assessment', 60000, { txn_type: 'balance_brought_forward', ...late })];
-    assert.deepStrictEqual(amounts(build(rows)), [['2026-09', 500], ['2026-10', 500], ['2026-11', 500]]);
+    // An additional charge is listed for a person, never prepared (Ed 2026-11-28).
+    const plain = build(rows); assert.strictEqual(plain.items.length, 0, 'no automatic charge');
+    assert.deepStrictEqual(plain.held.map((h) => [h.month, h.correction_cents]), [['2026-09', 500], ['2026-10', 500], ['2026-11', 500]]);
     const b = build(rows, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(b.items.length, 0); assert.ok(b.held.every((h) => /attorney/.test(h.reason)));
     const credit = build([...open(), ...posted(), pay('2026-09-10', 60000)], { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(credit.items.length, 2, 'a credit is still prepared');
   });
@@ -68,7 +70,8 @@ const facts = { community_id: 'c', cutover_date: '2026-08-01', accounts: { 1300:
   });
   await t('a fully credited month can be restored only by a correction, never a duplicate run', () => {
     const rows = [...open(), row('2026-09-01', 'interest', 1000), row('2026-11-20', 'interest', -1000, { txn_type: 'adjustment', corrects_month: '2026-09', ...late })];
-    assert.strictEqual(I.computeInterest({ ...base, rows, runDate: '2026-09-01', asOfDate: '2026-08-31' }).items[0].skip, true); assert.deepStrictEqual(amounts(build(rows)), [['2026-09', 1000]]);
+    assert.strictEqual(I.computeInterest({ ...base, rows, runDate: '2026-09-01', asOfDate: '2026-08-31' }).items[0].skip, true); const r9 = build(rows); assert.strictEqual(r9.items.length, 0, 're-adding interest a correction removed is never prepared');
+    assert.deepStrictEqual(r9.held.map((h) => [h.month, h.correction_cents]), [['2026-09', 1000]]); assert.ok(/earlier correction removed/.test(r9.held[0].reason));
   });
   await t('waived interest, a former owner, and a month with no clear owner are listed, never prepared', () => {
     const w = build([...open(), ...posted(), row('2026-09-15', 'interest', -1000, { txn_type: 'adjustment' }), pay('2026-08-10', 60000)]); assert.ok(w.held.some((h) => /waived/.test(h.reason)) && !w.items.some((i) => i.homeowner.corrects_month === '2026-09'));
