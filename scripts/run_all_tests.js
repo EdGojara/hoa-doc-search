@@ -142,6 +142,7 @@ const CHECKS = [
   'tests/test_interest_effective_dates.js',
   'tests/test_interest_corrections.js',
   'tests/test_autopay_open_payable.js',
+  'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
   'tests/test_ap_accrual_at_intake.js',
   'tests/test_kat_event_driven.js',

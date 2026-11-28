@@ -2202,6 +2202,13 @@ router.post('/:id/to-gl', express.json(), async (req, res) => {
         detail: `This payment matches an open bill in Payables (${(b.vendors && b.vendors.name) || 'vendor'}${b.vendor_invoice_number ? ' #' + b.vendor_invoice_number : ''}, $${(cents / 100).toFixed(2)}). Record it on that bill with Mark paid (ACH) so the bill clears. Posting it here would count the expense twice.`,
       });
     }
+    if (out.error === 'paid_in_payables') {
+      const p = (out.payments || [])[0] || {};
+      return res.status(409).json({
+        error: 'paid_in_payables', payments: out.payments, invoices: out.invoices,
+        detail: `This payment is already recorded in Payables (${(p.vendors && p.vendors.name) || 'a vendor'}, ${p.payment_method || 'payment'} on ${p.payment_date || 'a nearby date'}, $${(cents / 100).toFixed(2)}). Posting it here would count the expense twice. Check it in Payables; nothing was posted.`,
+      });
+    }
     if (out.error === 'suspected_duplicate') {
       const when = out.existing && out.existing.posting_date ? out.existing.posting_date : 'recently';
       return res.status(409).json({
@@ -2226,6 +2233,7 @@ router.post('/:id/to-gl', express.json(), async (req, res) => {
       await learnMapping({ accountNumber: (m.extracted && m.extracted.account_number) || null, vendorId: m.resolved_vendor_id || null, vendorName: m.sender_name || null, communityId: m.community_id, glAccountId: out.gl_account_id, taughtByUserId: admin && admin.user ? admin.user.id : null, taughtByName: admin ? admin.full_name : null });
     } catch (e) { console.warn('[email_triage] learn mapping skipped:', e.message); }
     await supabase.from('email_messages').update({ triage_status: 'handled', reviewed_by: b.reviewed_by || 'staff', reviewed_at: new Date().toISOString() }).eq('id', m.id);
+    if (out.linked) return res.json({ ok: true, amount_cents: cents, linked_ap_payment_id: out.ap_payment_id, posted: false, detail: 'Already recorded in Payables; linked to that payment, nothing posted.' });
     res.json({ ok: true, amount_cents: cents, needs_review: true });
   } catch (err) { console.error('[email_triage] to-gl failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
@@ -2255,7 +2263,10 @@ router.post('/vendor-process', express.json(), async (req, res) => {
     const { autoIntake } = require('../lib/ap/intake');
     const glErrDetail = (e) => e === 'no_account' ? 'couldn\'t confidently pick an expense account'
       : e === 'no_cash' ? 'no Operating Cash account on this chart'
-      : e === 'period_closed' ? 'that accounting period is closed' : 'could not record to the GL';
+      : e === 'period_closed' ? 'that accounting period is closed'
+      : e === 'paid_in_payables' ? 'already recorded in Payables; check it there (nothing posted)'
+      : e === 'open_payable' ? 'pays an open bill in Payables; Mark paid (ACH) on that bill'
+      : 'could not record to the GL';
     const now = new Date().toISOString();
     const results = [];
 
@@ -2277,7 +2288,8 @@ router.post('/vendor-process', express.json(), async (req, res) => {
           if (out.error) { results.push({ id: m.id, label, action: 'needs_manual', disposition: cls.disposition, method: cls.method, reason: glErrDetail(out.error) }); continue; }
           if (m.resolved_vendor_id) { try { await supabase.from('vendors').update({ auto_pay_ach: true }).eq('id', m.resolved_vendor_id); } catch (_) { /* flag is best-effort */ } }
           await supabase.from('email_messages').update({ triage_status: 'handled', reviewed_by: b.reviewed_by || 'emma-bulk', reviewed_at: now }).eq('id', m.id);
-          results.push({ id: m.id, label, action: 'recorded_paid', method: cls.method, amount_cents: cents });
+          results.push(out.linked ? { id: m.id, label, action: 'linked_to_payables', method: cls.method, amount_cents: cents, ap_payment_id: out.ap_payment_id }
+            : { id: m.id, label, action: 'recorded_paid', method: cls.method, amount_cents: cents });
         } else if (cls.disposition === 'payable') {
           if (!m.has_attachments || !m.graph_id) { results.push({ id: m.id, label, action: 'needs_manual', disposition: cls.disposition, method: cls.method, reason: 'reads as a payable but has no attached bill to load' }); continue; }
           // Pick the ONE invoice PDF (metadata-first: don't download 24 jobsite
