@@ -1,0 +1,192 @@
+{
+  "migration": "596_delegated_authority.sql",
+  "summary": "Standing delegated authority for the AI team, as data (Ed Gojara 2026-11-28 instruction; applying this migration is the authenticated owner act that activates it). Adds delegated_authorities (append-only, versioned; restricted classes can never be granted) and delegated_authority_restricted_classes, seeds version 1 for Kat (journal entries, accruals, recognition, reclassifications, corrections, assessment charges, interest under the configured policy, bank and account reconciliations, check receipts and allocations, closing-package accounting), Reese (ownership transfers from settlement documents), Emma (recording cleared automatic drafts; AP intake mapped) and Amanda (independent review; oversight and internal correspondence mapped), plus Annie's routine ACC authority mapped. Adds accounting_run_approve_standing() (approves one prepared Kat run under an active authority, inside its scope and limits, approver = the AI employee under authority <id>, never a person's identity), owner_authorizations status 'superseded' with owner_authorization_supersede(), delegated_authority_revoke(), and authorization_events.delegated_authority_id. Also adds the owner_chat channel (owner_authorization_record_chat: the owner's own words in his authenticated Claude Code session, verified line by line by the recorder; the evidence shape is a CHECK), owner-authorized policy versions (owner_authorization_request_policy, delegated_authority_apply_authorized), and truthful approver labels for owner-authorized runs (owner_authorization_approver_label; accounting_run_approve_delegated and 595's accounting_run_approve_closing_package redefined with only the label and evidence id changed). No journal entries, ledger rows, balances, payments or authorizations are created or changed.",
+  "requires": [
+    "510_accounting_runs.sql",
+    "555_owner_authorization_reply_identity.sql",
+    "566_owner_authorized_accounting_runs.sql",
+    "577_owner_authorization_service.sql",
+    "593_still_creek_native_interest.sql",
+    "595_closing_package_resales.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the delegated authority table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'delegated_authorities' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "the owner_authorizations status check has the name this migration replaces",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_status_check' AND conrelid = 'owner_authorizations'::regclass",
+      "expect": 1
+    },
+    {
+      "name": "the authorized-evidence shape constraint exists (replaced in place)",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_authorized_shape' AND conrelid = 'owner_authorizations'::regclass",
+      "expect": 1
+    },
+    {
+      "name": "no owner authorization is already superseded",
+      "sql": "SELECT count(*)::int FROM owner_authorizations WHERE status NOT IN ('requested', 'authorized', 'executed', 'expired', 'revoked')",
+      "expect": 0
+    },
+    {
+      "name": "the authorization ledger channel check exists (replaced in place)",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'authorization_events_channel_check'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "Adds tables delegated_authorities and delegated_authority_restricted_classes (RLS on; service_role SELECT only).",
+    "Seeds 17 restricted classes and 19 delegated authorities (version 1): 12 Kat, 1 Reese, 2 Emma, 3 Amanda, 1 Annie; 15 execute, 4 map existing module authority.",
+    "Adds accounting_run_approve_standing(uuid, uuid, text, bigint, bigint, jsonb, jsonb), owner_authorization_supersede(uuid, uuid, jsonb) and delegated_authority_revoke(uuid, text, text), executable by service_role only.",
+    "owner_authorizations: adds superseded_at and superseded_by_authority_id; the status check also allows 'superseded'; the authorized-evidence shape also exempts 'superseded'; the guard allows requested|authorized -> superseded once.",
+    "authorization_events: adds delegated_authority_id (nullable, FK RESTRICT).",
+    "authorization_events_channel_check also allows owner_chat; owner_authorizations_scope_check also allows delegated_authority_policy; the authorized-evidence shape accepts verified owner_chat evidence (request never emailed).",
+    "Adds owner_authorization_record_chat, owner_authorization_request_policy, delegated_authority_apply_authorized, delegated_authority_spec_sha256 and owner_authorization_approver_label (service_role only); replaces accounting_run_approve_delegated and accounting_run_approve_closing_package (label and evidence id only)."
+  ],
+  "objects": {
+    "added": [
+      "column:authorization_events.delegated_authority_id",
+      "column:delegated_authorities.action_class",
+      "column:delegated_authorities.conditions",
+      "column:delegated_authorities.description",
+      "column:delegated_authorities.escalate_if",
+      "column:delegated_authorities.executes",
+      "column:delegated_authorities.granted_at",
+      "column:delegated_authorities.granted_by",
+      "column:delegated_authorities.granted_evidence",
+      "column:delegated_authorities.granted_via",
+      "column:delegated_authorities.id",
+      "column:delegated_authorities.per_day_cents",
+      "column:delegated_authorities.per_transaction_cents",
+      "column:delegated_authorities.persona",
+      "column:delegated_authorities.revoke_reason",
+      "column:delegated_authorities.revoked_at",
+      "column:delegated_authorities.revoked_by",
+      "column:delegated_authorities.scope_all_communities",
+      "column:delegated_authorities.scope_community_ids",
+      "column:delegated_authorities.superseded_at",
+      "column:delegated_authorities.superseded_by",
+      "column:delegated_authorities.version",
+      "column:delegated_authority_restricted_classes.action_class",
+      "column:delegated_authority_restricted_classes.reason",
+      "column:owner_authorizations.superseded_at",
+      "column:owner_authorizations.superseded_by_authority_id",
+      "constraint:authorization_events.authorization_events_delegated_authority_id_fkey",
+      "constraint:delegated_authorities.delegated_authorities_action_class_check",
+      "constraint:delegated_authorities.delegated_authorities_conditions_check",
+      "constraint:delegated_authorities.delegated_authorities_description_check",
+      "constraint:delegated_authorities.delegated_authorities_escalate_if_check",
+      "constraint:delegated_authorities.delegated_authorities_granted_by_check",
+      "constraint:delegated_authorities.delegated_authorities_granted_evidence_check",
+      "constraint:delegated_authorities.delegated_authorities_granted_via_check",
+      "constraint:delegated_authorities.delegated_authorities_not_restricted",
+      "constraint:delegated_authorities.delegated_authorities_per_day_cents_check",
+      "constraint:delegated_authorities.delegated_authorities_per_transaction_cents_check",
+      "constraint:delegated_authorities.delegated_authorities_persona_check",
+      "constraint:delegated_authorities.delegated_authorities_pkey",
+      "constraint:delegated_authorities.delegated_authorities_revoke_shape",
+      "constraint:delegated_authorities.delegated_authorities_scope_shape",
+      "constraint:delegated_authorities.delegated_authorities_superseded_by_fkey",
+      "constraint:delegated_authorities.delegated_authorities_version_check",
+      "constraint:delegated_authorities.delegated_authorities_version_unique",
+      "constraint:delegated_authority_restricted_classes.delegated_authority_restricted_classes_action_class_check",
+      "constraint:delegated_authority_restricted_classes.delegated_authority_restricted_classes_pkey",
+      "constraint:delegated_authority_restricted_classes.delegated_authority_restricted_classes_reason_check",
+      "constraint:owner_authorizations.owner_authorizations_superseded_by_authority_id_fkey",
+      "constraint:owner_authorizations.owner_authorizations_superseded_shape",
+      "function:accounting_run_approve_standing",
+      "function:delegated_authorities_guard",
+      "function:delegated_authority_apply_authorized",
+      "function:delegated_authority_revoke",
+      "function:delegated_authority_spec_sha256",
+      "function:owner_authorization_approver_label",
+      "function:owner_authorization_record_chat",
+      "function:owner_authorization_request_policy",
+      "function:owner_authorization_supersede",
+      "index:delegated_authorities_pkey",
+      "index:delegated_authorities_version_unique",
+      "index:delegated_authority_restricted_classes_pkey",
+      "index:idx_authorization_events_delegated",
+      "index:uq_delegated_authorities_active",
+      "index:uq_owner_authorizations_chat_message_scope",
+      "table:delegated_authorities",
+      "table:delegated_authority_restricted_classes",
+      "trigger:delegated_authorities.trg_delegated_authorities_guard"
+    ],
+    "changed": [
+      "constraint:authorization_events.authorization_events_channel_check",
+      "constraint:owner_authorizations.owner_authorizations_authorized_shape",
+      "constraint:owner_authorizations.owner_authorizations_scope_check",
+      "constraint:owner_authorizations.owner_authorizations_status_check",
+      "function:accounting_run_approve_closing_package",
+      "function:accounting_run_approve_delegated",
+      "function:owner_authorizations_guard"
+    ],
+    "removed": []
+  },
+  "verify": [
+    {
+      "name": "19 version-1 delegated authorities are active",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE version = 1 AND revoked_at IS NULL AND superseded_at IS NULL",
+      "expect": 19
+    },
+    {
+      "name": "Kat holds 12 executing authorities",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE persona = 'kat' AND executes",
+      "expect": 12
+    },
+    {
+      "name": "17 restricted classes are recorded",
+      "sql": "SELECT count(*)::int FROM delegated_authority_restricted_classes",
+      "expect": 17
+    },
+    {
+      "name": "no authority grants a restricted class",
+      "sql": "SELECT count(*)::int FROM delegated_authorities d JOIN delegated_authority_restricted_classes r ON r.action_class = d.action_class",
+      "expect": 0
+    },
+    {
+      "name": "the status check allows superseded and keeps executed",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_status_check' AND pg_get_constraintdef(oid) LIKE '%superseded%' AND pg_get_constraintdef(oid) LIKE '%executed%'",
+      "expect": 1
+    },
+    {
+      "name": "the standing functions are not executable by authenticated users",
+      "sql": "SELECT (has_function_privilege('authenticated', 'accounting_run_approve_standing(uuid, uuid, text, bigint, bigint, jsonb, jsonb)', 'EXECUTE')::int + has_function_privilege('authenticated', 'owner_authorization_supersede(uuid, uuid, jsonb)', 'EXECUTE')::int + has_function_privilege('authenticated', 'delegated_authority_revoke(uuid, text, text)', 'EXECUTE')::int)",
+      "expect": 0
+    },
+    {
+      "name": "the server cannot insert or update a delegated authority",
+      "sql": "SELECT (has_table_privilege('service_role', 'delegated_authorities', 'INSERT')::int + has_table_privilege('service_role', 'delegated_authorities', 'UPDATE')::int + has_table_privilege('service_role', 'delegated_authorities', 'DELETE')::int)",
+      "expect": 0
+    },
+    {
+      "name": "the delegated authority guard trigger is installed",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_delegated_authorities_guard'",
+      "expect": 1
+    },
+    {
+      "name": "the chat recorder is not executable by authenticated users",
+      "sql": "SELECT (has_function_privilege('authenticated', 'owner_authorization_record_chat(uuid, text, text, jsonb, integer)', 'EXECUTE')::int + has_function_privilege('authenticated', 'delegated_authority_apply_authorized(uuid, text)', 'EXECUTE')::int)",
+      "expect": 0
+    }
+  ],
+  "row_changes": {
+    "delegated_authorities": 19,
+    "delegated_authority_restricted_classes": 17,
+    "owner_authorizations": 0,
+    "authorization_events": 0,
+    "accounting_runs": 0,
+    "journal_entries": 0,
+    "journal_entry_lines": 0,
+    "homeowner_transactions": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    }
+  ]
+}

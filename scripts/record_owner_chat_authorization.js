@@ -1,0 +1,162 @@
+#!/usr/bin/env node
+// ============================================================================
+// scripts/record_owner_chat_authorization.js  (Ed 2026-11-28, migration 596)
+// ----------------------------------------------------------------------------
+// Records the owner's explicit authorization, given in his own words in his
+// authenticated Claude Code session, through the EXISTING owner-authorization
+// architecture (lib/authorization/owner_chat.js explains the rules and the threat note).
+//
+//   node --env-file=.env scripts/record_owner_chat_authorization.js \
+//     --session <session-id> --message <uuid> --quote "<exact words>" \
+//     --scope <accounting_runs|check_receipt_records|check_receipt_allocations|ap_autodraft_records|
+//              closing_packages|legal_posting_reversals|delegated_authority_policy> \
+//     --items <json array or comma list> [--summary "..."] [--transcript <path>] [--max-age-hours 24]
+//     [--as ai-team:claude] [--apply] [--execute]
+//
+//   default     verify only: the line, the quote, the age, the chain, the scope; prints the evidence.
+//   --apply     creates the request through the module's own request function (exact items and
+//               fingerprints built in the database, no email) and records the owner_chat authorization
+//               (owner_authorization_record_chat re-checks the evidence, the age and duplicates).
+//   --execute   with --apply: runs the authorization through the module's executor (lib/authorization
+//               executeAuthorized, channel owner_chat) or, for a policy change, delegated_authority_apply_authorized.
+//
+// Items per scope:
+//   accounting_runs             [{ "run_id": "...", "include": [..] }] or run ids
+//   check_receipt_records / check_receipt_allocations   receipt ids
+//   ap_autodraft_records        [{ "invoice_id": "...", "bank_transaction_id": "..." }]
+//   closing_packages            [community id]
+//   legal_posting_reversals     [{ "posting_id": "...", "reason": "...", "reversal_date"?: "YYYY-MM-DD" }]
+//   delegated_authority_policy  [{ "op": "grant"|"revoke", "persona", "action_class", ...row spec }]
+// The authorized_by email is the owner address from the owner config (lib/auth/owner_email), never typed here.
+// ============================================================================
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const readline = require('readline');
+const OC = require('../lib/authorization/owner_chat');
+
+function args(argv) {
+  const out = {}; for (let i = 2; i < argv.length; i++) { const a = argv[i]; if (!a.startsWith('--')) continue; const k = a.slice(2); const v = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true; out[k] = v; }
+  return out;
+}
+const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'delegated_authority_policy'];
+
+function parseItems(raw) {
+  if (!raw || raw === true) return [];
+  const s = String(raw).trim();
+  if (s.startsWith('[')) return JSON.parse(s);
+  return s.split(',').map((x) => x.trim()).filter(Boolean);
+}
+/** The identifiers the owner's words (or the question they answer) must name. */
+function refsOf(scope, items) {
+  if (scope === 'delegated_authority_policy') return items.map((i) => String(i.action_class || ''));
+  return items.map((i) => (typeof i === 'string' ? i : i.run_id || i.receipt_id || i.invoice_id || i.posting_id || i.community_id || '')).map(String);
+}
+
+/** Locate the transcript file for a session under ~/.claude/projects. */
+function findTranscript(sessionId) {
+  const root = path.join(os.homedir(), '.claude', 'projects');
+  for (const d of fs.readdirSync(root)) { const f = path.join(root, d, `${sessionId}.jsonl`); if (fs.existsSync(f)) return f; }
+  return null;
+}
+
+/**
+ * Stream the transcript (sessions run to gigabytes) into the compact line list verifyLine reads: every line's
+ * identity and chain, full JSON only for the target, and assistant text only where it matters (the nearest
+ * assistant ancestor, and whether an earlier assistant line contains the quote).
+ */
+async function loadLines(file, messageUuid, quote) {
+  const compact = []; let target = null; let prevRaw = '';
+  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
+  let index = 0; let lastRaw = '';
+  for await (const raw of rl) {
+    if (!raw.trim()) { index++; continue; }
+    let j = null; try { j = JSON.parse(raw); } catch (_) { j = null; }
+    if (j && j.uuid === messageUuid && !target) { target = { raw, index, json: j }; prevRaw = lastRaw; }
+    if (j && j.uuid) {
+      const c = { type: j.type, uuid: j.uuid, parentUuid: j.parentUuid || null, timestamp: j.timestamp, sessionId: j.sessionId };
+      if (j.type === 'assistant' && !target) {
+        const t = (Array.isArray(j.message && j.message.content) ? j.message.content : []).filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n');
+        c.message = { content: [{ type: 'text', text: t.length > 8000 ? (t.includes(quote) ? quote : t.slice(0, 8000)) : t }] };
+      }
+      compact.push({ raw: '', index, json: c });
+    }
+    lastRaw = raw; index++;
+  }
+  if (!target) return { lines: compact, found: false };
+  const lines = compact.map((l) => (l.json.uuid === messageUuid ? target : l));
+  // The line before the target, raw, for its hash.
+  const at = lines.findIndex((l) => l.json.uuid === messageUuid);
+  if (at > 0) lines[at - 1] = { ...lines[at - 1], raw: prevRaw };
+  return { lines, found: true };
+}
+
+async function createRequest(supabase, rpc, scope, items, { subject, summary, ownerEmail, requestedBy, hours }) {
+  if (scope === 'accounting_runs') {
+    const list = items.map((i) => (typeof i === 'string' ? { run_id: i } : i));
+    const v = await require('../lib/accounting/owner_run_authorization').verifyPackage(supabase, list);
+    const bad = v.filter((x) => !x.ok); if (bad.length) throw new Error('runs fail verification: ' + bad.map((x) => `${x.run.id.slice(0, 8)} ${x.problems.join('; ')}`).join(' | '));
+    return rpc('owner_authorization_request_runs', { p_subject: subject, p_summary: summary, p_runs: v.map((x) => ({ run_id: x.run.id, include: x.include })), p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  }
+  if (scope === 'check_receipt_records') return rpc('owner_authorization_request_check_records', { p_subject: subject, p_summary: summary, p_receipts: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours, p_treatments: {} });
+  if (scope === 'check_receipt_allocations') return rpc('owner_authorization_request_check_allocations', { p_subject: subject, p_summary: summary, p_receipts: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  if (scope === 'ap_autodraft_records') return rpc('owner_authorization_request_ap_autodrafts', { p_subject: subject, p_summary: summary, p_items: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  if (scope === 'legal_posting_reversals') return rpc('owner_authorization_request_legal_reversals', { p_subject: subject, p_summary: summary, p_postings: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  if (scope === 'closing_packages') {
+    const TP = require('../lib/home_sales/transfer_package');
+    const pkg = await TP.buildPackage(supabase, { communityId: items[0] });
+    if (!pkg.rows.length) throw new Error('no completed builder closings are pending');
+    return rpc('owner_authorization_request_closing_package', { p_subject: subject, p_summary: summary, p_community_id: items[0], p_items: TP.authorizationItems(pkg), p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  }
+  if (scope === 'delegated_authority_policy') return rpc('owner_authorization_request_policy', { p_subject: subject, p_summary: summary, p_items: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  throw new Error(`unknown scope ${scope}`);
+}
+
+async function main() {
+  const a = args(process.argv);
+  for (const k of ['session', 'message', 'quote', 'scope']) if (!a[k] || a[k] === true) throw new Error(`--${k} is required`);
+  if (!SCOPES.includes(a.scope)) throw new Error(`--scope must be one of ${SCOPES.join(', ')}`);
+  const items = parseItems(a.items);
+  if (!items.length) throw new Error('--items is required: an authorization binds to explicit items');
+  const file = a.transcript && a.transcript !== true ? a.transcript : findTranscript(a.session);
+  if (!file) throw new Error(`no transcript for session ${a.session} under ~/.claude/projects`);
+  const { lines, found } = await loadLines(file, a.message, a.quote);
+  if (!found) throw new Error('the message is not in the transcript');
+  const maxAge = Number(a['max-age-hours'] || 24);
+  const v = OC.verifyLine(lines, { sessionId: a.session, messageUuid: a.message, quote: a.quote, scope: { items: refsOf(a.scope, items) }, maxAgeHours: maxAge });
+  if (!v.ok) { console.error('REFUSED:\n- ' + v.problems.join('\n- ')); process.exit(2); }
+  const evidence = { ...v.evidence, scope_name: a.scope, scope: { ...v.evidence.scope, items }, os_user: os.userInfo().username, host: os.hostname(), transcript_file: path.basename(file),
+    recorded_by: a.as && a.as !== true ? String(a.as) : 'ai-team:claude', recorded_at: new Date().toISOString() };
+  console.log(JSON.stringify({ verified: true, evidence: { ...evidence, instruction_text: `${evidence.instruction_text.slice(0, 300)}${evidence.instruction_text.length > 300 ? '...' : ''}` } }, null, 2));
+  if (!a.apply) { console.log('\nVerify only. Add --apply to record it.'); return; }
+
+  const { createClient } = require('@supabase/supabase-js');
+  const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+  const rpc = async (name, args) => { const { data, error } = await supabase.rpc(name, args); if (error) throw new Error(`${name}: ${error.message}`); return data; };
+  // Refused when this message is already the owner's authorization of this scope (the database refuses it too).
+  const { data: dup, error: dErr } = await supabase.from('owner_authorizations').select('id, status').eq('scope', a.scope).in('status', ['authorized', 'executed']).eq('evidence->>message_uuid', a.message).limit(1);
+  if (dErr) throw new Error(dErr.message);
+  if ((dup || []).length) { console.error(`REFUSED: message ${a.message} is already recorded as authorization ${dup[0].id}`); process.exit(2); }
+  const { OWNER_EMAIL } = require('../lib/auth/owner_email');
+  const ownerId = await require('../lib/amanda/context').ownerUserId(supabase);
+  if (!ownerId) throw new Error('the owner user profile was not found');
+  const code = require('crypto').randomBytes(4).toString('hex').toUpperCase();
+  const subject = `Owner authorization ${code} (chat ${String(evidence.message_timestamp).slice(0, 16)}): ${a.scope.replace(/_/g, ' ')}, ${items.length} item${items.length === 1 ? '' : 's'}`;
+  const summary = a.summary && a.summary !== true ? String(a.summary) : `Authorized by the owner in chat: "${a.quote.slice(0, 400)}"`;
+  const r = await createRequest(supabase, rpc, a.scope, items, { subject, summary, ownerEmail: OWNER_EMAIL, requestedBy: evidence.recorded_by, hours: 24 });
+  await rpc('owner_authorization_record_chat', { p_id: r.id, p_user_id: ownerId, p_email: OWNER_EMAIL, p_evidence: evidence, p_max_age_hours: maxAge });
+  const AZ = require('../lib/authorization');
+  const { data: auth } = await supabase.from('owner_authorizations').select('*').eq('id', r.id).single();
+  // The executor records the 'authorized' events when it runs; recorded here only when it does not run now.
+  if (!a.execute || a.scope === 'delegated_authority_policy') await AZ.recordEvents(supabase, (auth.items || []).map((i) => ({ community_id: i.community_id || null, authority_kind: 'request', authorization_id: auth.id, action_type: a.scope, target_id: i.run_id || i.receipt_id || i.invoice_id || i.proposal_id || i.posting_id || i.action_class || null,
+    fingerprint: i.fingerprint || null, event: 'authorized', channel: 'owner_chat', requested_by: evidence.recorded_by, authorized_by_user_id: ownerId, authorized_by_email: OWNER_EMAIL,
+    evidence: { session_id: evidence.session_id, message_uuid: evidence.message_uuid, message_timestamp: evidence.message_timestamp, quote: evidence.quote, line_sha256: evidence.line_sha256 } })));
+  console.log(`Recorded owner_chat authorization ${auth.id} (${auth.scope}, ${auth.items.length} items).`);
+  if (!a.execute) { console.log('Not executed. Add --execute to carry it out through the module executor.'); return; }
+  if (a.scope === 'delegated_authority_policy') { console.log(JSON.stringify(await rpc('delegated_authority_apply_authorized', { p_authorization: auth.id, p_agent: evidence.recorded_by }), null, 2)); return; }
+  const out = await AZ.executeAuthorized({ supabase, rpc, approveAndPost: require('../lib/accounting/monthly_runs').approveAndPost }, auth, { channel: 'owner_chat' });
+  console.log(out.summary, JSON.stringify(out.results));
+}
+
+if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });
+module.exports = { loadLines, refsOf, parseItems };
