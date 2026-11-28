@@ -212,6 +212,11 @@ router.post('/log', upload.single('file'), async (req, res) => {
       uploaded_at: new Date().toISOString(),
     }).select('id').single();
     if (dErr) throw dErr;
+    // A teammate's request waiting on this piece of mail resumes (lib/team/work_requests.onRecordAppeared). Never blocks filing.
+    if (meta.community_id) {
+      const _scanCls = meta.classification || {};
+      setImmediate(() => require('../lib/team/work_requests').onRecordAppeared(supabase, { kind: 'scanned_mail', communityId: meta.community_id, documentId: doc.id, text: [meta.subject, _scanCls.propertyAddress || meta.propertyAddress, meta.summary].filter(Boolean).join(' ') }).catch(() => {}));
+    }
 
     // Drop it onto the Status board so it can't sit on a desk. Safe helper —
     // returns null (won't fail the filing) if work_items isn't live yet.

@@ -164,6 +164,8 @@ router.post('/scan', uploading(upload.fields([{ name: 'files', maxCount: 30 }, {
         try {
           const r = await CR.intakeCheck(supabase, { communityId, front: pg, back: pages.length === 1 ? (backs[i] || null) : null, scanBatchId, actor: who(actor) });
           results.push({ ...label, ...(r.receipt ? summarize(r.receipt) : { duplicate: true, receipt_id: r.receipt_id || null, status: r.status || null, detail: r.detail }) });
+          // A teammate's request waiting on this check resumes (lib/team/work_requests.onRecordAppeared). Off the response path; never throws.
+          if (r.receipt) { const rc = r.receipt; setImmediate(() => require('../lib/team/work_requests').onRecordAppeared(supabase, { kind: 'check_receipt', communityId, propertyId: rc.property_id || (((rc.match_candidates || [])[0]) || {}).property_id || null, receiptId: rc.id }).then((x) => { if (x.handled) console.log(`[check_receipts] resumed ${x.handled} waiting request(s) on receipt ${rc.id}`); }).catch(() => {})); }
         } catch (e) {
           if (/migration|does not exist|schema cache/i.test(e.message)) return fail(res, e, 'scan');
           results.push({ ...label, error: e.code === 'extract_failed' ? 'This check could not be read. Rescan it and try again.' : e.message });
