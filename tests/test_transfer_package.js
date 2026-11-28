@@ -18,6 +18,7 @@ function fakeDb(tables, rpcs = {}) {
       is(c, v) { rows = rows.filter((r) => (r[c] == null) === (v == null)); return api; },
       ilike(c, v) { const re = new RegExp('^' + String(v).replace(/%/g, '.*') + '$', 'i'); rows = rows.filter((r) => re.test(String(r[c] || ''))); return api; },
       gte(c, v) { rows = rows.filter((r) => String(r[c]) >= String(v)); return api; },
+      like(c, v) { const parts = String(v).split('%').filter(Boolean); rows = rows.filter((r) => { const s = String(r[c] || ''); let i = 0; return parts.every((p) => { const j = s.indexOf(p, i); if (j < 0) return false; i = j + p.length; return true; }); }); return api; },
       order() { return api; }, limit(n) { rows = rows.slice(0, n); return api; },
       single() { one = 'single'; return api; }, maybeSingle() { one = 'maybe'; return api; },
       then(res, rej) {
