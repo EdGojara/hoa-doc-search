@@ -280,6 +280,13 @@ check('inbox door: a staff question goes to the engine; "draft a reply" and "rev
   assert.strictEqual(IA.isQuestion(mail(), 'Can you check whether the IRS was paid?'), true, 'an inquiry phrased as a request is answered');
   assert.strictEqual(IA.isEngineMail(mail({ has_attachments: true }), 'This is set to auto draft', 'emma'), true, 'a teammate with workflows reads attachments');
   assert.strictEqual(IA.isEngineMail(mail({ has_attachments: true }), 'see attached', 'annie'), false);
+  // An out-of-office or other automatic reply from an internal sender is never a question or a request.
+  const ooo = 'The office is closed in observance of the holiday. I will respond when I return. Can you check whether the IRS was paid?';
+  for (const subject of ['Automatic reply: Payment', 'Auto-Reply: Payment', 'Out of Office: Payment', 'Undeliverable: Payment']) {
+    assert.strictEqual(IA.isEngineMail(mail({ subject }), ooo, 'kat'), false, `"${subject}" opens no request`);
+    assert.strictEqual(IA.isQuestion(mail({ subject }), ooo), false, `"${subject}" is not a question`);
+  }
+  assert.strictEqual(IA.isEngineMail(mail({ subject: 'RE: Payment' }), 'Can you check whether the IRS was paid?', 'kat'), true, 'an ordinary reply still reaches the engine');
 });
 
 function staffDb(extra = {}) { return memDb({ user_profiles: [{ id: 'u-1', email: 'cm@bedrocktx.com', role: 'staff', is_active: true, full_name: 'Casey Manager' }], ...extra }); }
