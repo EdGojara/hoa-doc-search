@@ -48,7 +48,8 @@ function fakeDb(seed) {
       is(k, v) { st.filters.push((r) => (get(r, k) == null) === (v === null)); return b; },
       in(k, vs) { st.filters.push((r) => vs.includes(get(r, k))); return b; },
       like(k, p) { const pre = p.replace(/%$/, ''); st.filters.push((r) => String(get(r, k) || '').startsWith(pre)); return b; },
-      order() { return b; }, limit() { return b; },
+      ilike(k, p) { const sub = String(p).replace(/%/g, '').toLowerCase(); st.filters.push((r) => String(get(r, k) || '').toLowerCase().includes(sub)); return b; },
+      order() { return b; }, limit() { return b; }, range() { return b; },
       single() { st.one = true; return b; }, maybeSingle() { st.maybe = true; return b; },
       then(res, rej) { return Promise.resolve(run()).then(res, rej); },
     };
@@ -450,7 +451,12 @@ t('descriptions: privileged or identifying line text never reaches the owner, an
 t('descriptions: a missing or unusable invoice number shows no reference, invents none, and is flagged for staff', async () => {
   for (const num of [null, '', '   ', 'per our call w/ Smith: see memo re lien strategy']) {
     const db = fakeDb(seed()); const d = withLines(db, fourOwners(num)); const P = posters(db);
-    const out = await approve(db, d, P); assert.ok(out.ok, JSON.stringify(out));
+    // No usable number: prior billing cannot be checked by number, so the owner confirms first (lib/legal/prior_billing.js).
+    const first = await approve(db, d, P);
+    assert.strictEqual(first.error, 'prior_billing_unverified'); assert.ok(first.prior_billing.reasons.some((r) => r.code === 'no_invoice_number'));
+    assert.strictEqual(P.calls.charge.length, 0, 'nothing posts before the confirmation');
+    const out = await approve(db, d, P, { priorBillingConfirmation: { confirmed: true, reason: 'Checked the owner ledger and legacy history; not billed before.', fingerprint: first.prior_billing.fingerprint } });
+    assert.ok(out.ok, JSON.stringify(out));
     for (const c of P.calls.charge) {
       assert.ok(!/Inv\.|Smith|memo/.test(c.description), c.description);
       assert.ok(/^Legal Fees - Collections: /.test(c.description));

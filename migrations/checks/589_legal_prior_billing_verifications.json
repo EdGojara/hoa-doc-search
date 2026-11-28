@@ -1,0 +1,101 @@
+{
+  "migration": "589_legal_prior_billing_verifications.sql",
+  "summary": "Legal Review prior billing verification. Creates legal_prior_billing_verifications: one append-only row per owner confirmation that an attorney invoice flagged by the prior billing check (lib/legal/prior_billing.js: a prior Legal Review posting or ledger charge carrying the invoice number, legacy or conversion source history for the account, or an invoice dated on or before the conversion cutoff) is not a repeat charge. Records who, when, the reason, the detector reasons and an evidence snapshot with its fingerprint. RLS on; SELECT, INSERT to service_role only; an update/delete guard trigger. Changes no existing row; posts nothing.",
+  "requires": [
+    "508_legal_review_approval.sql"
+  ],
+  "preflight": [
+    {
+      "name": "legal_prior_billing_verifications does not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'legal_prior_billing_verifications'",
+      "expect": 0
+    },
+    {
+      "name": "legal_invoice_postings exists (508)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'legal_invoice_postings'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "Creates legal_prior_billing_verifications (community, AP invoice, review, review revision, property ids, invoice number and date, detector status verify / error, reasons, evidence snapshot, evidence fingerprint sha256, confirmed by / user id / at, reason of 10+ characters). FKs RESTRICT. Indexes on (ap_invoice_id, review_revision), review_id and community_id.",
+    "Adds legal_prior_billing_verifications_guard() and trigger trg_legal_prior_billing_verifications_guard: rows cannot be updated or deleted.",
+    "RLS on; nothing for anon / authenticated; SELECT, INSERT to service_role.",
+    "No existing row changes; no posting, journal entry or homeowner charge is written."
+  ],
+  "objects": {
+    "added": [
+      "column:legal_prior_billing_verifications.ap_invoice_id",
+      "column:legal_prior_billing_verifications.community_id",
+      "column:legal_prior_billing_verifications.confirmed_at",
+      "column:legal_prior_billing_verifications.confirmed_by",
+      "column:legal_prior_billing_verifications.confirmed_by_user_id",
+      "column:legal_prior_billing_verifications.detector_status",
+      "column:legal_prior_billing_verifications.evidence",
+      "column:legal_prior_billing_verifications.evidence_fingerprint",
+      "column:legal_prior_billing_verifications.id",
+      "column:legal_prior_billing_verifications.invoice_date",
+      "column:legal_prior_billing_verifications.invoice_number",
+      "column:legal_prior_billing_verifications.property_ids",
+      "column:legal_prior_billing_verifications.reason",
+      "column:legal_prior_billing_verifications.reasons",
+      "column:legal_prior_billing_verifications.review_id",
+      "column:legal_prior_billing_verifications.review_revision",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_ap_invoice_id_fkey",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_community_id_fkey",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_confirmed_by_check",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_detector_status_check",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_evidence_check",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_evidence_fingerprint_check",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_pkey",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_reason_check",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_reasons_check",
+      "constraint:legal_prior_billing_verifications.legal_prior_billing_verifications_review_id_fkey",
+      "function:legal_prior_billing_verifications_guard",
+      "index:idx_legal_prior_billing_verifications_community",
+      "index:idx_legal_prior_billing_verifications_invoice",
+      "index:idx_legal_prior_billing_verifications_review",
+      "index:legal_prior_billing_verifications_pkey",
+      "table:legal_prior_billing_verifications",
+      "trigger:legal_prior_billing_verifications.trg_legal_prior_billing_verifications_guard"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "legal_invoice_postings": 0,
+    "legal_invoice_reviews": 0,
+    "homeowner_transactions": 0
+  },
+  "protected": [
+    {
+      "table": "legal_invoice_postings",
+      "order_by": "id"
+    },
+    {
+      "table": "legal_invoice_reviews",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the verification table exists",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'legal_prior_billing_verifications'",
+      "expect": 1
+    },
+    {
+      "name": "the append-only guard trigger is present",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_legal_prior_billing_verifications_guard' AND NOT tgisinternal",
+      "expect": 1
+    },
+    {
+      "name": "service_role can insert",
+      "sql": "SELECT has_table_privilege('service_role', 'legal_prior_billing_verifications', 'INSERT')::int",
+      "expect": 1
+    },
+    {
+      "name": "authenticated cannot read",
+      "sql": "SELECT has_table_privilege('authenticated', 'legal_prior_billing_verifications', 'SELECT')::int",
+      "expect": 0
+    }
+  ]
+}
