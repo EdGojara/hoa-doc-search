@@ -1,0 +1,88 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Journal Entry Register — Bedrock</title>
+<link rel="stylesheet" href="/brand.css">
+<style>
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 22px 20px 70px; }
+  .back { display:inline-flex; gap:6px; color:#5a7390; text-decoration:none; font-size:13px; font-weight:600; margin-bottom:12px; }
+  h1 { font-size:26px; color:var(--navy,#0B1D34); margin:6px 0 4px; }
+  .sub { color:#5a7390; font-size:14px; max-width:860px; margin-bottom:18px; }
+  .bar { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:14px; }
+  label { display:block; font-size:11px; font-weight:700; color:#475569; text-transform:uppercase; letter-spacing:.04em; margin-bottom:4px; }
+  select, input { padding:9px 11px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; background:#fff; font-family:inherit; }
+  .btn { background:var(--navy,#0B1D34); color:var(--gold,#C6A15B); border:0; border-radius:8px; padding:10px 16px; font-weight:700; font-size:13px; cursor:pointer; text-decoration:none; display:inline-block; }
+  .btn.ghost { background:#fff; border:1px solid #cbd5e1; color:#475569; }
+  table { width:100%; border-collapse:collapse; background:#fff; border:1px solid #e2e8f0; border-radius:12px; font-size:12.5px; }
+  th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:#475569; padding:8px; border-bottom:1px solid #e2e8f0; background:#f8fafc; }
+  td { padding:8px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
+  td.num { text-align:right; white-space:nowrap; }
+  .tag { display:inline-block; font-size:10.5px; font-weight:700; padding:2px 8px; border-radius:20px; background:#eef2f7; color:#334155; }
+  .tag.standing { background:#e0f2fe; color:#075985; }
+  .tag.owner_chat, .tag.owner_email, .tag.in_app, .tag.owner_grant { background:#fef3c7; color:#92400e; }
+  .muted { color:#64748b; font-size:11.5px; }
+  .summary { margin:10px 0 14px; font-size:13px; color:#334155; }
+  .err { color:#991b1b; font-weight:600; }
+</style>
+<div class="wrap">
+  <a class="back" href="/admin/accounting">&larr; Accounting</a>
+  <h1>Journal Entry Register</h1>
+  <div class="sub">Every posted entry by association: date, accounts, amounts, explanation, supporting documents, the responsible AI employee and the authority it was posted under (standing authority, the owner's authorization by email or chat, in-app approval, or a module posting). Read only. Kat maintains it; it is the ledger itself, not a copy.</div>
+  <div class="bar">
+    <div><label for="community">Association</label><select id="community"></select></div>
+    <div><label for="from">From</label><input id="from" type="date"></div>
+    <div><label for="to">To</label><input id="to" type="date"></div>
+    <div><label for="authority">Authority</label><select id="authority">
+      <option value="">All</option><option value="standing">Standing authority</option><option value="owner_chat">Owner (chat)</option><option value="owner_email">Owner (email)</option>
+      <option value="in_app">Owner (in-app)</option><option value="owner_grant">Owner grant</option><option value="module">Module postings</option></select></div>
+    <div><button class="btn" id="load" type="button">Show</button></div>
+    <div><a class="btn ghost" id="csv" href="#">Export CSV</a></div>
+    <div><a class="btn ghost" id="review" href="#" target="_blank" rel="noopener">Monthly review (print)</a></div>
+  </div>
+  <div class="summary" id="summary"></div>
+  <table><thead><tr><th>Date</th><th>Reference</th><th>Explanation</th><th>Accounts</th><th>Amount</th><th>Responsible</th><th>Authority</th><th>Support</th><th>Corrections</th></tr></thead><tbody id="rows"></tbody></table>
+</div>
+<script>
+(function () {
+  var el = function (id) { return document.getElementById(id); };
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var money = function (c) { var n = Number(c || 0) / 100; return (n < 0 ? '-' : '') + '$' + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
+  var now = new Date(); var first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)); var last = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
+  el('from').value = first.toISOString().slice(0, 10); el('to').value = last.toISOString().slice(0, 10);
+  function query() {
+    var p = ['from=' + encodeURIComponent(el('from').value), 'to=' + encodeURIComponent(el('to').value)];
+    if (el('authority').value) p.push('authority=' + encodeURIComponent(el('authority').value));
+    return p.join('&');
+  }
+  function links() {
+    var cid = el('community').value; if (!cid) return;
+    el('csv').href = '/api/gl/' + cid + '/journal-register?' + query() + '&format=csv';
+    el('review').href = '/api/financial-statements/' + cid + '/render?format=print&statements=journal_review&period_end=' + encodeURIComponent(el('to').value);
+  }
+  function load() {
+    var cid = el('community').value; if (!cid) return; links();
+    el('summary').textContent = 'Loading...'; el('rows').innerHTML = '';
+    fetch('/api/gl/' + cid + '/journal-register?' + query(), { credentials: 'same-origin' }).then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); }).then(function (x) {
+      if (!x.ok) { el('summary').innerHTML = '<span class="err">' + esc(x.j.error || 'could not load') + '</span>'; return; }
+      var rows = x.j.entries || []; var by = {}; var total = 0;
+      rows.forEach(function (r) { by[r.authority] = (by[r.authority] || 0) + 1; if (r.status === 'posted') total += r.amount_cents; });
+      el('summary').textContent = rows.length + ' entries, ' + money(total) + ' in debits. ' + Object.keys(by).map(function (k) { return k.replace(/_/g, ' ') + ': ' + by[k]; }).join(' · ');
+      el('rows').innerHTML = rows.map(function (r) {
+        return '<tr><td>' + esc(r.posting_date) + '</td><td>' + esc(r.reference) + (r.status === 'voided' ? ' <span class="muted">(voided)</span>' : '') + '</td><td>' + esc(r.explanation) + '<div class="muted">' + esc(r.source_module) + '</div></td>'
+          + '<td>' + r.lines.map(function (l) { return esc(l.account_number) + ' ' + (l.debit_cents ? 'Dr ' + money(l.debit_cents) : 'Cr ' + money(l.credit_cents)); }).join('<br>') + '</td>'
+          + '<td class="num">' + money(r.amount_cents) + '</td><td>' + esc(r.responsible) + '</td>'
+          + '<td><span class="tag ' + esc(r.authority) + '">' + esc(r.authority.replace(/_/g, ' ')) + '</span><div class="muted">' + esc(r.authority_label) + '</div></td>'
+          + '<td>' + (r.documents.length ? r.documents.map(function (d) { return d.url ? '<a href="' + esc(d.url) + '">' + esc(d.kind.replace(/_/g, ' ')) + '</a>' : esc(d.kind.replace(/_/g, ' ')) + (d.text ? ': ' + esc(d.text) : ''); }).join('<br>') : '<span class="muted">none</span>') + '</td>'
+          + '<td>' + (r.corrections.length ? r.corrections.map(function (c) { return esc(c.role.replace(/_/g, ' ')) + ' ' + esc(String(c.other_je_id).slice(0, 8)); }).join('<br>') : '') + '</td></tr>';
+      }).join('');
+    }).catch(function (e) { el('summary').innerHTML = '<span class="err">' + esc(e.message) + '</span>'; });
+  }
+  fetch('/api/gl/communities', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (j) {
+    el('community').innerHTML = (j.communities || []).map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.name) + '</option>'; }).join('');
+    var want = new URLSearchParams(location.search).get('community'); if (want) el('community').value = want;
+    load();
+  });
+  el('load').addEventListener('click', load);
+  ['community', 'from', 'to', 'authority'].forEach(function (id) { el(id).addEventListener('change', links); });
+})();
+</script>

@@ -53,4 +53,43 @@ router.get('/policy', async (req, res) => {
   } catch (err) { fail(res, 'policy', err); }
 });
 
+// ---- Standing delegated authority (Ed 2026-11-28, migration 596, lib/authorization/standing) ----------
+//   GET  /standing/policy                 the active delegated authorities and restricted classes
+//   GET  /standing/report                 Amanda's management report (volume, reviews, escalations, aging)
+//   GET  /standing/reviews                open independent reviews
+//   POST /standing/reviews/:id/clear      { note }  clears it; it executes under the teammate's authority
+//   POST /standing/reviews/:id/escalate   { note }  sends it to Ed as ONE executive decision (Tessa's request)
+// Owner only. The reviewer recorded is the signed-in person; nothing here records the owner as the
+// approver of a standing-authority posting (the posting stays "<AI employee> under standing authority").
+const SA = require('../lib/authorization/standing');
+router.get('/standing/policy', async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    const p = await SA.loadPolicy(supabase);
+    res.json({ active: p.active, reason: p.reason || null, authorities: p.authorities, restricted: [...SA.RULES.RESTRICTED] });
+  } catch (err) { fail(res, 'standing policy', err); }
+});
+router.get('/standing/report', async (req, res) => {
+  try { const u = await requireOwner(req, res); if (!u) return; res.json(await SA.managementReport(supabase)); } catch (err) { fail(res, 'standing report', err); }
+});
+router.get('/standing/reviews', async (req, res) => {
+  try { const u = await requireOwner(req, res); if (!u) return; res.json({ reviews: await SA.listReviews(supabase) }); } catch (err) { fail(res, 'standing reviews', err); }
+});
+for (const action of ['clear', 'escalate']) {
+  router.post(`/standing/reviews/:id/${action}`, express.json({ limit: '16kb' }), async (req, res) => {
+    try {
+      const u = await requireOwner(req, res); if (!u) return;
+      if (!isUuid(req.params.id)) return res.status(400).json({ error: 'id_required' });
+      const note = String((req.body && req.body.note) || '').trim();
+      if (note.length < 20) return res.status(400).json({ error: 'note_required', detail: 'a review note of 20+ characters' });
+      const by = `${u.email || u.user && u.user.email || 'owner'} (signed in)`;
+      const out = action === 'clear' ? await SA.clearReview(supabase, req.params.id, { note, by }) : await SA.escalateReview(supabase, req.params.id, { note, by });
+      res.json(out);
+    } catch (err) {
+      if (['invalid_input', 'invalid_state', 'not_found'].includes(err.code)) return res.status(err.code === 'not_found' ? 404 : 409).json({ error: err.message });
+      fail(res, `standing review ${action}`, err);
+    }
+  });
+}
+
 module.exports = router;

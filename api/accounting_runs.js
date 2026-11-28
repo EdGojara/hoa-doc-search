@@ -144,6 +144,8 @@ router.post('/community/:cid/prepare', express.json(), async (req, res) => {
     const r = await R.prepare(supabase, { community_id: req.params.cid, process: b.process, period_month: b.period_month, run_date: b.run_date || null, subject_id: b.process === 'bank_reconciliation' ? b.subject_id : null, actor: `${R.KAT} (requested by ${u.email || 'staff'})`, codings: codings.list, follow_up: b.follow_up === true, items: ['reclassification', 'journal_entry'].includes(b.process) ? b.items : [] });
     if (r.skipped) return res.status(409).json({ error: r.skipped, code: 'not_enabled' });
     if (r.failed) return res.status(500).json({ error: r.error, run_id: r.run_id });
+    // Standing authority (migration 596): Kat posts what her authority covers; the rest waits as before.
+    if (r.run && !r.existing) r.standing = await require('../lib/authorization/standing').afterPrepared(supabase, r.run, { evidence: { explanation: `Prepared at the request of ${u.email || 'staff'}`, source: `staff_request:${u.email || 'staff'}` } });
     res.json(r);
   } catch (err) { fail(res, 'prepare', err); }
 });

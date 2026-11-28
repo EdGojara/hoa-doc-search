@@ -1368,6 +1368,10 @@ app.get('/admin/newfirst-integration', (req, res) => {
 app.get('/admin/lockbox', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'lockbox.html'));
 });
+// The journal entry register (Ed 2026-11-28): read-only, data from /api/gl/:cid/journal-register (staff-scoped).
+app.get('/admin/journal-register', (req, res) => {
+  res.sendFile(require('path').join(__dirname, 'public', 'journal-register.html'));
+});
 app.get('/admin/statements', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'statements.html'));
 });

@@ -12,6 +12,8 @@
 //        (balance sheet by fund, each fund's income statement, non-operating fund activity)
 //   GET  /:cid/render?format=html|print|pdf|xlsx&statements=balance_sheet,income_budget,reserve_activity
 //        &as_of=..&period_end=..[&view=..&fund=..]                          rendered output
+//   GET  /:cid/render?format=..&statements=journal_review&period_end=..   Kat's monthly journal entry review (also
+//        the last section of board_package unless journal_review=0)
 //   GET  /:cid/drill/account?kind=balance_sheet|income_budget&account_id=..[&fund_id=..]
 //        &as_of=.. | &period_start=..&period_end=..                         line -> transactions
 //   GET  /:cid/drill/entry/:jeId                                            transaction -> source
@@ -67,6 +69,9 @@ async function modelsFor(cid, q) {
     const out = [await M.buildBalanceSheetModel(supabase, { community_id: cid, as_of: period_end, view: 'fund' })];
     for (const f of ordered) out.push(await M.buildIncomeBudgetModel(supabase, { community_id: cid, period_end, fund: f }));
     for (const f of ordered.filter((c) => c !== 'OPR')) out.push(await M.buildReserveActivityModel(supabase, { community_id: cid, period_end, fund: f }));
+    // Kat's consolidated journal entry review closes the monthly package (Ed 2026-11-28): the month's entries by
+    // authority, with exceptions and reviewer notes (lib/accounting/journal_register). journal_review=0 leaves it out.
+    if (String(q.journal_review || '1') !== '0') out.push(await require('../lib/accounting/journal_register').buildJournalReviewModel(supabase, { community_id: cid, period_end }));
     return out;
   }
   // The proposed budget package (Ed 2026-10-11): Operating summary, then every
@@ -102,6 +107,7 @@ async function modelsFor(cid, q) {
       }
       for (const f of list) out.push(await M.buildIncomeBudgetModel(supabase, { community_id: cid, period_end, fund: f }));
     } else if (s === 'reserve_activity') out.push(await M.buildReserveActivityModel(supabase, { community_id: cid, period_end, fund: q.fund || 'RES' }));
+    else if (s === 'journal_review') out.push(await require('../lib/accounting/journal_register').buildJournalReviewModel(supabase, { community_id: cid, period_end }));
     else throw Object.assign(new Error(`unknown_statement:${s}`), { code: 'invalid_input' });
   }
   return out;

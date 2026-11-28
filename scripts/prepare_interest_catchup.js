@@ -29,4 +29,6 @@ const usd = (c) => `$${(Number(c) / 100).toFixed(2)}`;
   const r = await M.prepare(supabase, { community_id, process: 'journal_entry', period_month: `${through}-01`, actor: `${M.KAT} (interest catch-up ${plan.months[0].run_date.slice(0, 7)} to ${through})`, items: C.runItems(plan) });
   if (r.failed || r.skipped) throw new Error(`prepare: ${r.error || r.skipped}`);
   console.log(`${r.existing ? 'existing' : 'prepared'} run ${r.run.id} (${r.run.status}); exceptions ${(r.run.exceptions || []).length}`);
+  // Standing authority (migration 596): the catch-up posts under Kat's interest authority, or waits for review / Ed.
+  if (!r.existing) { const sa = await require('../lib/authorization/standing').afterPrepared(supabase, r.run, { evidence: { explanation: `Interest catch-up under the configured policy through ${through}`, source: 'policy:community_accounting_automation.interest' } }); console.log(`standing authority: ${sa.decision}${sa.results && sa.results[0] ? ' (' + (sa.results[0].reasons || []).map((x) => x.text).join('; ') + ')' : ''}`); }
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });
