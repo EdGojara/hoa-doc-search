@@ -42,6 +42,13 @@ const facts = { community_id: 'c', cutover_date: '2026-08-01', accounts: { 1300:
     const b = build(rows, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(b.items.length, 0); assert.ok(b.held.every((h) => /attorney/.test(h.reason)));
     const credit = build([...open(), ...posted(), pay('2026-09-10', 60000)], { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(credit.items.length, 2, 'a credit is still prepared');
   });
+  await t('interest charged on special terms by an owner-authorized journal entry is never corrected to the monthly formula', () => {
+    const special = row('2026-08-20', 'interest', 90000, { interest_source: 'kat_journal_entry' });
+    assert.deepStrictEqual(build([...open(), ...posted(), special]), { items: [], held: [] });
+    const corr = row('2026-11-20', 'interest', -500, { interest_source: 'kat_journal_entry', corrects_month: '2026-10', ...late });
+    const b = build([...open(), ...posted(), pay('2026-09-10', 60000), corr]);
+    assert.deepStrictEqual(amounts(b), [['2026-11', -500]], 'a tagged correction still nets into its month');
+  });
   await t('a returned payment restores the interest, held for review', () => {
     const rows = [...open(), row('2026-09-01', 'interest', 1000), row('2026-10-01', 'interest', 500), pay('2026-09-10', 60000), row('2026-09-12', 'payment_reversal', 60000, late)];
     const b = build(rows); assert.strictEqual(b.items.length, 0); assert.deepStrictEqual(b.held.map((h) => [h.month, h.correction_cents]), [['2026-10', 500]]);
