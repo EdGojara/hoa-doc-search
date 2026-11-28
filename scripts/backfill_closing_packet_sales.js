@@ -15,6 +15,8 @@
 //
 //   node scripts/backfill_closing_packet_sales.js <community_id> --dry-run   shows what it would write
 //   node scripts/backfill_closing_packet_sales.js <community_id> --apply     writes it
+//   add --notify to also run the shared completion hook (lib/team/work_requests onRecordsCompleted),
+//   which may send the staff notice of any open work request carrying these packets. Off by default.
 // ============================================================================
 const { createClient } = require('@supabase/supabase-js');
 const SALE = require('../lib/home_sales/closing_sale');
@@ -37,6 +39,7 @@ async function main() {
     if (r.action === 'created') {
       const a = await CC.advance(supabase, d.id, { wakeReason: 'closing_recorded' });
       line.stage = a && a.stage; line.objective = a && a.objective;
+      if (args.includes('--notify')) line.completion = await require('../lib/team/work_requests').onRecordsCompleted(supabase, { closingDocumentIds: [d.id] });
     }
     out.push(line);
   }

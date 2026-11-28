@@ -672,7 +672,11 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
       capitalization = { status: 'pending', error: safeErrorMessage(e) };
     }
     // The packet this closing came from is now recorded: Reese's item advances (Amanda oversees).
-    if (saleFields.source_document_id) await require('../lib/home_sales/closing_completion').advance(supabase, saleFields.source_document_id, { wakeReason: 'closing_recorded' }).catch((e) => console.warn('[home-sales] packet follow-through not refreshed:', e.message));
+    if (saleFields.source_document_id) {
+      await require('../lib/home_sales/closing_completion').advance(supabase, saleFields.source_document_id, { wakeReason: 'closing_recorded' }).catch((e) => console.warn('[home-sales] packet follow-through not refreshed:', e.message));
+      // The shared send gate (lib/team/work_requests): open requests carrying this packet verify and notify there.
+      await require('../lib/team/work_requests').onRecordsCompleted(supabase, { closingDocumentIds: [saleFields.source_document_id] });
+    }
 
     // The transfer records the sum of the seller's ledger rows, which is 0 when there
     // are none. No balance on file is UNKNOWN: clear it so history never reads "cleared".

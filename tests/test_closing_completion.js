@@ -127,9 +127,9 @@ function prePlan(over = {}) {
     };
   }
   function deps(extra = {}) {
-    const gateCalls = []; const after = []; const staged = []; const advanced = []; const recog = [];
+    const gateCalls = []; const after = []; const staged = []; const advanced = []; const recog = []; const completed = [];
     return {
-      gateCalls, after, staged, advanced, recog,
+      gateCalls, after, staged, advanced, recog, completed,
       cutover: async () => CUT,
       firstOpenDate: async () => CUT,
       legacyBuilderBilling: async () => ({ cents: 10930, rows: [{ id: 'h-legacy', amount_cents: 10930 }] }),
@@ -147,6 +147,7 @@ function prePlan(over = {}) {
       },
       advance: async (_s, id) => { advanced.push(id); return { stage: 'executed' }; },
       ensureRecognition: async (_s, a) => { recog.push(a.row.proposal_id); return { status: 'created' }; },
+      onRecordsCompleted: async (_s, a) => { completed.push(...a.closingDocumentIds); return { handled: 0 }; },
       ...extra,
     };
   }
@@ -235,6 +236,7 @@ function prePlan(over = {}) {
     assert.deepStrictEqual(prepared[0].items.map((i) => i.id).sort(), ['capfee-prop-held', 'capfee-prop-pre', 'capfee-prop-std', 'clospro-prop-pre']);
     assert.deepStrictEqual(d.recog, ['prop-pre']);
     assert.deepStrictEqual(d.advanced, ['doc-pre']);
+    assert.deepStrictEqual(d.completed, ['doc-pre']);   // the shared send gate (work_requests) is told, never a send from here
     assert.strictEqual(out.results.find((r) => r.proposal_id === 'prop-pre').proration, 'package_entry');
   });
 
@@ -364,6 +366,10 @@ function prePlan(over = {}) {
     const api = fs.readFileSync(path.join(__dirname, '..', 'api', 'home_sales.js'), 'utf8');
     assert.ok(/TPKG\.prepareClosingCapitalization\(supabase/.test(api), 'record-closing prepares the fee');
     assert.ok(/SALE\.openClosingSale\(supabase/.test(api), 'record-closing opens its sale through the shared helper');
+    assert.ok(/work_requests'\)\.onRecordsCompleted\(supabase, \{ closingDocumentIds/.test(api), 'record-closing tells the shared send gate');
+    // The shared build verifies through advance() and sends its notice: the interface it relies on.
+    const WR = fs.readFileSync(path.join(__dirname, '..', 'lib', 'team', 'work_requests.js'), 'utf8');
+    assert.ok(/CC\.advance\(supabase, id\)/.test(WR) && typeof CC.advance === 'function');
   });
 
   await check('migration 591: the package approval adds the pre-cutover buyer share under exact checks; nothing else is accepted', () => {
