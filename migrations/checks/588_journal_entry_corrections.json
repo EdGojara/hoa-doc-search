@@ -1,0 +1,76 @@
+{
+  "migration": "588_journal_entry_corrections.sql",
+  "summary": "Extends journal_entry_corrections (503) to corrections made through an owner-authorized accounting run: kind run_correction, nullable accounting_run_id (FK accounting_runs, RESTRICT) and run_item_id, a check that a run_correction row cites its run and item and names a correcting entry different from the corrected one, and an insert guard that both entries belong to the row's community and are not drafts. The monthly bank reconciliation pairs a linked correction with the entry it corrects when opposite and equal on the cash account. No rows are added, removed or changed; no trigger on journal_entries or journal_entry_lines.",
+  "requires": [
+    "503_journal_entry_corrections.sql"
+  ],
+  "preflight": [
+    {
+      "name": "journal_entry_corrections exists",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'journal_entry_corrections'",
+      "expect": 1
+    },
+    {
+      "name": "no row uses an unknown kind",
+      "sql": "SELECT count(*)::int FROM journal_entry_corrections WHERE kind NOT IN ('ap_recode', 'ap_line_recode', 'ap_hold_prior_periods')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds nullable columns journal_entry_corrections.accounting_run_id (FK accounting_runs ON DELETE RESTRICT) and run_item_id.",
+    "journal_entry_corrections_kind_check also allows run_correction; adds journal_entry_corrections_run_check.",
+    "Adds the BEFORE INSERT guard trg_journal_entry_corrections_run_guard (run_correction rows only) and index idx_journal_entry_corrections_run.",
+    "No rows are added, removed or changed."
+  ],
+  "objects": {
+    "added": [
+      "column:journal_entry_corrections.accounting_run_id",
+      "column:journal_entry_corrections.run_item_id",
+      "constraint:journal_entry_corrections.journal_entry_corrections_run_fk",
+      "constraint:journal_entry_corrections.journal_entry_corrections_run_check",
+      "function:journal_entry_corrections_run_guard",
+      "index:idx_journal_entry_corrections_run",
+      "trigger:journal_entry_corrections.trg_journal_entry_corrections_run_guard"
+    ],
+    "changed": [
+      "constraint:journal_entry_corrections.journal_entry_corrections_kind_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "journal_entry_corrections": 0,
+    "journal_entries": 0,
+    "journal_entry_lines": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_corrections",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the kind check allows run_correction",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%run_correction%'",
+      "expect": 1
+    },
+    {
+      "name": "the run guard trigger is present",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_journal_entry_corrections_run_guard'",
+      "expect": 1
+    },
+    {
+      "name": "still append-only",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_journal_entry_corrections_append_only'",
+      "expect": 1
+    }
+  ]
+}
