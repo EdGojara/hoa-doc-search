@@ -219,6 +219,7 @@ const CHECKS = [
   'tests/test_legal_billback.js',
   'tests/test_legal_evidence_store.js',
   'tests/test_legal_treatment.js',
+  'tests/test_legal_prior_billing.js',
   'tests/test_ledger_line.js',
   'tests/test_reply_send_safeguards.js',
   'tests/test_reply_inline_images.js',

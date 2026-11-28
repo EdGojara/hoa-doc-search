@@ -39,6 +39,7 @@ function db0(seed) {
       is(k, v) { st.f.push((r) => (get(r, k) == null) === (v === null)); return q; },
       in(k, vs) { st.f.push((r) => vs.includes(get(r, k))); return q; },
       like(k, p) { const pre = p.replace(/%$/, ''); st.f.push((r) => String(get(r, k) || '').startsWith(pre)); return q; },
+      ilike(k, p) { const sub = String(p).replace(/%/g, '').toLowerCase(); st.f.push((r) => String(get(r, k) || '').toLowerCase().includes(sub)); return q; },
       gt() { return q; }, order() { return q; }, limit() { return q; }, range() { return q; },
       single() { st.one = true; return q; }, maybeSingle() { st.maybe = true; return q; },
       then(res, rej) { return Promise.resolve(run()).then(res, rej); },

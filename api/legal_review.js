@@ -26,7 +26,14 @@
 //   GET  /invoices/:id/treatment      what Approve Treatment would post, or
 //                                     why it can't, plus postings so far
 //   POST /invoices/:id/approve-treatment  OWNER: lock the reviewed revision
-//                                     and post its accounting (migration 508)
+//                                     and post its accounting (migration 508).
+//                                     When the prior billing check (lib/legal/
+//                                     prior_billing.js) finds the invoice may
+//                                     already have been billed, or it predates
+//                                     the conversion, 409 with the evidence until
+//                                     the body carries prior_billing_confirmation
+//                                     { confirmed, reason, fingerprint } (recorded,
+//                                     migration 589)
 //   POST /postings/:id/reverse        OWNER: reverse one posting, with reason
 //   POST /postings/:id/cancel         OWNER: cancel a pending posting that cannot
 //                                     finish (reverses anything it wrote)
@@ -48,6 +55,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { safeErrorMessage } = require('./_safe_error');
 const { requireStaff, requireOwner } = require('./_require_admin');
 const T = require('../lib/legal/treatment');
+const PB = require('../lib/legal/prior_billing');
 const R = require('../lib/legal/review_data');
 const ES = require('../lib/legal/evidence_store');
 
@@ -201,7 +209,14 @@ async function treatmentPayload(d, postingDate) {
   const plan = await T.planTreatment(supabase, d, { postingDate: postingDate || undefined });
   const ready = await T.postingsReady(supabase);
   const postings = ready ? await T.loadPostings(supabase, d.invoice.id) : [];
-  return { plan, postings, migration_508: ready, billback: await billbackSummary(d, plan, postings) };
+  // Prior billing (lib/legal/prior_billing.js): the evidence the owner confirms
+  // before approving. checkInvoice never throws; an error requires verification.
+  const approved = plan.review && plan.review.status === 'approved';
+  const prior_billing = approved ? null : await PB.checkInvoice(supabase, d, plan.postings);
+  let verifications = [];
+  try { verifications = await PB.loadVerifications(supabase, d.invoice.id); } catch (e) { console.warn('[legal-review] prior billing verifications unreadable:', e.message); }
+  const migration_589 = await PB.verificationsReady(supabase).catch(() => false);
+  return { plan, postings, migration_508: ready, migration_589, prior_billing, prior_billing_verifications: verifications, billback: await billbackSummary(d, plan, postings) };
 }
 
 // The homeowner bill-back as AP staff see it on the invoice screen (Ed 2026-10-12):
@@ -296,9 +311,14 @@ router.post('/invoices/:id/approve-treatment', express.json({ limit: '4kb' }), a
     const out = await T.approveTreatment(supabase, d, {
       actor: admin.email, actorUserId: admin.user && admin.user.id, baseRevision: Number(req.body && req.body.revision),
       postingDate: req.body && req.body.posting_date ? String(req.body.posting_date) : undefined,
+      // The reviewer is the signed-in owner (admin.email), never a name from the body.
+      priorBillingConfirmation: req.body && req.body.prior_billing_confirmation && typeof req.body.prior_billing_confirmation === 'object'
+        ? { confirmed: req.body.prior_billing_confirmation.confirmed === true, reason: String(req.body.prior_billing_confirmation.reason || '').slice(0, 2000), fingerprint: String(req.body.prior_billing_confirmation.fingerprint || '').slice(0, 64) }
+        : null,
     });
-    console.log('[legal-review] approve-treatment', JSON.stringify({ invoice: d.invoice.id, actor: admin.email, ok: out.ok, error: out.error || null, posted: (out.posted || []).length }));
-    if (!out.ok) return res.status(out.error === 'migration_pending' ? 409 : out.error === 'stale' ? 409 : 400).json(out);
+    console.log('[legal-review] approve-treatment', JSON.stringify({ invoice: d.invoice.id, actor: admin.email, ok: out.ok, error: out.error || null, posted: (out.posted || []).length,
+      prior_billing: out.prior_billing ? { status: out.prior_billing.status, reasons: (out.prior_billing.reasons || []).map((r) => r.code) } : null }));
+    if (!out.ok) return res.status(T.approveHttpStatus(out)).json(out);
     const fresh = await R.loadInvoice(supabase, req.params.id);
     res.json(Object.assign({ approved: true, result: out }, await treatmentPayload(fresh)));
   } catch (err) {

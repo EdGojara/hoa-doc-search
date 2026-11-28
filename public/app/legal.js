@@ -333,7 +333,44 @@
     var r = await TX.get('/api/legal-review/invoices/' + encodeURIComponent(id) + '/treatment');
     if (!state.detail || state.detail.invoice.id !== id) return;
     if (!r.ok) { box.innerHTML = '<div class="tx-err">' + icon('alert', { size: 16 }) + '<span>Couldn’t load the treatment: ' + esc(r.error) + '.</span></div>'; return; }
-    state.treatment = r.data; renderTreatment();
+    state.pbConfirm = null; state.treatment = r.data; renderTreatment();
+  }
+  // Prior billing check (lib/legal/prior_billing.js). Verification, never a block: when the
+  // invoice may already have been billed to the owner (here or before the conversion), the
+  // owner reads the evidence and confirms with a reason; the server records it and refuses
+  // the posting (409) without it.
+  var PB_KIND = { trusted_posting: 'Legal Review posting', trusted_charge: 'Homeowner ledger', legacy_charge: 'Legacy ledger (before conversion)', conversion_source: 'Conversion source history' };
+  function priorBillingHtml(t, props, isApproved) {
+    var html = '';
+    var vs = t.prior_billing_verifications || [];
+    if (vs.length) html += '<div style="margin-top:10px;font-size:13px"><span class="tx-lbl">Prior billing confirmations</span>' + vs.map(function (v) {
+      return '<div style="margin-top:4px">' + pill('ok', 'Confirmed') + ' ' + esc(v.confirmed_by) + ', ' + esc(fmtTime(v.confirmed_at)) + ' (revision ' + esc(String(v.review_revision)) + '): ' + esc(v.reason) + '</div>'; }).join('') + '</div>';
+    var pb = t.prior_billing;
+    if (isApproved || !pb || pb.status === 'not_applicable') return html;
+    if (!pb.required) return html + '<div class="tx-muted" style="font-size:13px;margin-top:10px">' + pill('ok', 'Prior billing check') + ' No earlier billing of this invoice was found for these owners, and the invoice is dated after the conversion cutoff.</div>';
+    var reasons = '<ul class="lg-reasons">' + (pb.reasons || []).map(function (r) { return '<li>' + (r.property_id ? '<strong>' + esc(props[r.property_id] || 'Property') + ':</strong> ' : '') + esc(r.text) + '</li>'; }).join('') + '</ul>';
+    var rows = (pb.findings || []).map(function (f) {
+      return '<tr><td>' + esc(props[f.property_id] || 'Property') + '</td><td>' + esc(PB_KIND[f.kind] || f.kind) + (f.detail ? '<div class="tx-muted" style="font-size:12px">' + esc(f.detail) + '</div>' : '') + '</td><td>' + esc(f.date ? fmtDate(f.date) : '') + '</td><td>' + esc(f.description || '') +
+        '<div class="tx-muted" style="font-size:12px">' + (f.match === 'reference' ? 'Carries the invoice number' : 'Same amount, no invoice number on the row') + '</div></td><td style="text-align:right">' + money(f.amount_cents) + '</td></tr>'; }).join('');
+    var table = rows ? '<table class="tx-table" style="margin-top:8px"><thead><tr><th>Property</th><th>Where</th><th>Date</th><th>Description</th><th style="text-align:right">Amount</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+      (pb.findings_total > (pb.findings || []).length ? '<div class="tx-muted" style="font-size:12px">Showing ' + pb.findings.length + ' of ' + pb.findings_total + ' matches.</div>' : '') : '';
+    var cut = pb.cutover && pb.cutover.cutoff_date ? '<div class="tx-muted" style="font-size:12px;margin-top:6px">Conversion cutoff ' + esc(fmtDate(pb.cutover.cutoff_date)) + '. Invoice dated ' + esc(pb.invoice && pb.invoice.date ? fmtDate(pb.invoice.date) : 'unknown') + '.</div>' : '';
+    var notes = (pb.notes || []).map(function (n) { return '<div class="tx-muted" style="font-size:12px">' + esc(n) + '</div>'; }).join('');
+    var c = state.pbConfirm || {};
+    var form = user.role === 'admin' && t.migration_508 && !(state.detail && state.detail.read_only) ?
+      '<label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin-top:10px"><input type="checkbox" id="lg-pb-ok"' + (c.confirmed ? ' checked' : '') + '><span>I checked this owner&#39;s history, including the legacy history from before the conversion, and this invoice has not already been billed to them.</span></label>' +
+      '<label style="display:block;font-size:13px;margin-top:8px"><span class="tx-lbl">What you checked (kept on the audit trail)</span><input type="text" class="lg-in" id="lg-pb-reason" style="width:100%" value="' + esc(c.reason || '') + '"></label>' +
+      (t.migration_589 ? '' : '<div class="tx-muted" style="font-size:12px;margin-top:6px">Confirmations are recorded once migration 589 is applied. Until then this invoice cannot post.</div>') : '';
+    return html + '<div class="lg-pb" style="margin-top:12px;padding:12px;border:1px solid var(--tx-warn,#b45309);border-radius:8px">' +
+      '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">' + pill('warn', pb.status === 'error' ? 'Prior billing check could not run' : 'Verify before billing') + '<strong style="font-size:13.5px">This invoice may already have been billed to the owner</strong></div>' +
+      '<div class="tx-muted" style="font-size:13px;margin:6px 0">This does not stop a legitimate charge. Review what was found, then confirm with a reason to post.</div>' +
+      reasons + table + cut + notes + form + '</div>';
+  }
+  function pbConfirmReady() {
+    var pb = state.treatment && state.treatment.prior_billing;
+    if (!pb || !pb.required) return true;
+    var c = state.pbConfirm || {};
+    return !!(c.confirmed && String(c.reason || '').trim().length >= 10 && state.treatment.migration_589);
   }
   function renderTreatment() {
     var box = $('lg-treat'), t = state.treatment, d = state.detail; if (!box || !t) return;
@@ -357,7 +394,7 @@
     var btns = '';
     if (owner && t.migration_508 && !d.read_only) {
       if (!isApproved) btns = (p.postings && p.postings.length ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-right:auto"><span class="tx-lbl">Posting date</span><input type="date" class="lg-in" id="lg-postdate" value="' + esc(state.postDate || p.posting_date || '') + '"></label>' : '') +
-        '<button type="button" class="tx-btn tx-btn--pri" id="lg-approve"' + (p.ready && !state.dirty && !state.approving ? '' : ' disabled') + '>' + (state.approving ? 'Posting…' : 'Approve treatment') + '</button>';
+        '<button type="button" class="tx-btn tx-btn--pri" id="lg-approve"' + (p.ready && !state.dirty && !state.approving && pbConfirmReady() ? '' : ' disabled') + '>' + (state.approving ? 'Posting…' : 'Approve treatment') + '</button>';
       else if (live.some(function (x) { return x.status === 'pending'; })) btns = '<button type="button" class="tx-btn tx-btn--pri" id="lg-approve"' + (state.approving ? ' disabled' : '') + '>' + (state.approving ? 'Posting…' : 'Finish posting') + '</button>';
       else if (!live.length) btns = '<button type="button" class="tx-btn tx-btn--sec" id="lg-reopen">Reopen review (correction)</button>';
     }
@@ -372,9 +409,16 @@
         (ask.kind === 'reverse' ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:8px"><span class="tx-lbl">Reversal date</span><input type="date" class="lg-in" id="lg-ask-date" value="' + esc(ask.date || '') + '"><span class="tx-muted">the posting’s own date keeps the correction in the same month</span></label>' : '') +
         '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px"><button type="button" class="tx-btn tx-btn--sec" id="lg-ask-no">Keep it</button><button type="button" class="tx-btn tx-btn--pri" id="lg-ask-go"' + (state.asking ? ' disabled' : '') + '>' + (state.asking ? 'Working…' : esc(askLabel)) + '</button></div></div>';
     }
-    box.innerHTML = head + sums + blocking + planned + posted + migration + askHtml + (state.treatErr ? '<div class="tx-err">' + icon('alert', { size: 16 }) + '<span>' + esc(state.treatErr) + '</span></div>' : '') +
+    box.innerHTML = head + sums + blocking + planned + priorBillingHtml(t, props, isApproved) + posted + migration + askHtml + (state.treatErr ? '<div class="tx-err">' + icon('alert', { size: 16 }) + '<span>' + esc(state.treatErr) + '</span></div>' : '') +
       (btns ? '<div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:12px">' + btns + '</div>' : '');
     var ap = $('lg-approve'); if (ap) ap.addEventListener('click', approveTreatment);
+    var pbOk = $('lg-pb-ok'), pbWhy = $('lg-pb-reason');
+    var pbSync = function () {
+      state.pbConfirm = { confirmed: !!(pbOk && pbOk.checked), reason: pbWhy ? pbWhy.value : '' };
+      var b = $('lg-approve'); if (b && !isApproved) b.disabled = !(p.ready && !state.dirty && !state.approving && pbConfirmReady());
+    };
+    if (pbOk) pbOk.addEventListener('change', pbSync);
+    if (pbWhy) pbWhy.addEventListener('input', pbSync);
     var ro = $('lg-reopen'); if (ro) ro.addEventListener('click', reopenReview);
     var an = $('lg-ask-no'); if (an) an.addEventListener('click', function () { state.ask = null; state.treatErr = null; renderTreatment(); });
     var ag = $('lg-ask-go'); if (ag) ag.addEventListener('click', submitAsk);
@@ -393,10 +437,20 @@
     if (state.approving) return;
     if (!(await txConfirm('Approve this treatment and post it?\n\nOwners: ' + money(p.totals.homeowner_cents) + '\nAssociation: ' + money(p.totals.association_cents) + '\nBedrock: ' + money(p.totals.bedrock_cents) + '\n\nThis does not approve or pay the attorney’s bill.'))) return;
     state.approving = true; state.treatErr = null; renderTreatment();
-    var r = await TX.post('/api/legal-review/invoices/' + encodeURIComponent(d.invoice.id) + '/approve-treatment', { revision: d.revision, posting_date: state.postDate || undefined });
+    var pb = state.treatment.prior_billing, c = state.pbConfirm || {};
+    var body = { revision: d.revision, posting_date: state.postDate || undefined };
+    if (pb && pb.required) body.prior_billing_confirmation = { confirmed: !!c.confirmed, reason: String(c.reason || '').trim(), fingerprint: pb.fingerprint };
+    var r = await TX.post('/api/legal-review/invoices/' + encodeURIComponent(d.invoice.id) + '/approve-treatment', body);
     state.approving = false;
-    if (r.ok) { openInvoice(d.invoice.id, true); return; }
+    if (r.ok) { state.pbConfirm = null; openInvoice(d.invoice.id, true); return; }
     var b = r.body || {};
+    if (b.prior_billing) {
+      // The server's evidence is the one to confirm against (it may have changed since the page loaded).
+      if (b.error === 'prior_billing_changed') state.pbConfirm = { confirmed: false, reason: c.reason || '' };
+      state.treatment.prior_billing = b.prior_billing;
+      state.treatErr = 'Not posted: ' + (b.detail || 'confirm the prior billing check first.');
+      renderTreatment(); return;
+    }
     state.treatErr = b.blocking ? 'Not posted: ' + b.blocking.join(' ') : (b.detail && typeof b.detail === 'string' ? b.detail : 'Not posted (' + (b.error || r.error) + ').');
     renderTreatment();
   }
