@@ -126,6 +126,7 @@ const CHECKS = [
   'tests/test_home_sales_property_match.js',
   'tests/test_ownership_transfer_single_path.js',
   'tests/test_home_sales_closing_checks.js',
+  'tests/test_closing_payoff_receipt.js',
   'tests/test_graph_send_errors.js',
   'tests/test_budget_phase0.js',
   'tests/test_report_categories.js',

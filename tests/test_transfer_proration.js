@@ -323,9 +323,9 @@ check('a post failure after the transfer is reported pending, never thrown into 
 
 // ------------------------------------------------------------------ wiring
 const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
-check('wiring: Home Sales record-closing gates BEFORE the transfer and posts AFTER it (after the payoff)', () => {
+check('wiring: Home Sales record-closing gates BEFORE the transfer and posts AFTER it (after the payoff is prepared)', () => {
   const s = read('api/home_sales.js');
-  const g = s.indexOf('TP.gateTransferProration'), a = s.indexOf("rpc('approve_ownership_proposal'"), pay = s.indexOf('postTenurePayment(supabase, payoffArgs(b'), p = s.indexOf('TP.afterTransfer');
+  const g = s.indexOf('TP.gateTransferProration'), a = s.indexOf("rpc('approve_ownership_proposal'"), pay = s.indexOf('preparePayoff(b, checkPlan.payoff'), p = s.indexOf('TP.afterTransfer');
   assert.ok(g > 0 && a > g && p > a && p > pay, JSON.stringify({ g, a, pay, p }));
   assert.ok(/proration,\n/.test(s.replace(/\r\n/g, '\n')), 'the response carries the proration');
   assert.ok(/router\.post\('\/proration-preview'/.test(s) && /router\.post\('\/proration-retry'/.test(s));

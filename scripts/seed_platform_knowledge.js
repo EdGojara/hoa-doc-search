@@ -237,7 +237,7 @@ const FEATURES = [
   },
   {
     situation: 'How do I handle a resale request, a closing, or a new-owner ownership transfer?',
-    response: 'Home Sales (/admin/home-sales) handles resale requests before closing and closing packets after: scan the title company’s closing mail and the system records the ownership transfer from seller to buyer and the transfer fee. The seller named on the closing document must match the owner on file, so a lot sold twice (even on the same day) is entered one closing at a time, in order. Clicking a red DRV badge such as "1 open" shows that home’s violations read-only (category, opened date, status, most recent notice, next step), with a link to the full record in Homeowner 360.',
+    response: 'Home Sales (/admin/home-sales) handles resale requests before closing and closing packets after: scan the title company’s closing mail and the system records the ownership transfer from seller to buyer and the transfer fee. The seller named on the closing document must match the owner on file, so a lot sold twice (even on the same day) is entered one closing at a time, in order. Recording a closing never posts money: a check that pays the seller’s balance goes to Check Receipts (Accounting > Homeowners > Check Receipts), matched to the seller’s account and not posted, and it posts only when someone records it there (Undeposited Funds until the bank deposit). Clicking a red DRV badge such as "1 open" shows that home’s violations read-only (category, opened date, status, most recent notice, next step), with a link to the full record in Homeowner 360.',
   },
   {
     situation: 'Does Amanda answer emails from Bedrock staff and the AI team by herself? Why did Amanda not reply to my email?',

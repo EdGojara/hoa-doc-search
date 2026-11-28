@@ -27,7 +27,10 @@ const { resolveCurrentAR } = require('../lib/ar/resolve_current_ar');
 const { currentOwnerBalance } = require('../lib/ar/current_owner_ledger');
 const { matchAddress, normalizeAddress } = require('../lib/entity_resolution');
 const { fetchAllQuery } = require('../lib/db/fetch_all');
-const { planTenurePayment, postTenurePayment } = require('../lib/accounting/homeowner_payment');
+const { planTenurePayment } = require('../lib/accounting/homeowner_payment');
+// Recording a closing never posts money: the seller payoff becomes a Check Receipt and posts
+// only when it is recorded there (lib/payments/check_receipts recordReceipt).
+const CR = require('../lib/payments/check_receipts');
 const TP = require('../lib/accounting/transfer_proration');
 const CS = require('../lib/accounting/closing_statement');
 const CP = require('../lib/home_sales/closing_packets');
@@ -644,18 +647,21 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
       }
     }
 
-    // Seller payoff: posted to the SELLER tenure the transfer just closed, never the
-    // buyer. A failure here does not undo the transfer; it is reported as pending
+    // Seller payoff: PREPARED as a Check Receipt matched to the SELLER tenure the transfer
+    // just closed (never the buyer). Recording the closing does not post it: the GL entry and
+    // the owner-ledger payment are written only when the check is recorded in Check Receipts
+    // (an identified person, duplicate checks, Undeposited Funds, then deposit and bank
+    // reconciliation). A failure here does not undo the transfer; it is reported as pending
     // and retried idempotently from the sale (POST /payoff-retry).
     let payoff = null;
     if (checkPlan.payoff) {
       if (t.seller_tenure_id !== sellerTenureBefore) {
-        payoff = { status: 'pending', error: 'seller tenure changed during the transfer; payoff not posted' };
+        payoff = { status: 'pending', error: 'seller tenure changed during the transfer; payoff not prepared' };
       } else {
         try {
-          payoff = await postTenurePayment(supabase, payoffArgs(b, checkPlan.payoff, t.seller_tenure_id, saleId, prop.id));
+          payoff = await preparePayoff(b, checkPlan.payoff, t.seller_tenure_id, saleId, prop.id, saleFields.source_document_id || null);
         } catch (e) {
-          console.error('[home-sales] payoff post failed (transfer stands):', e.message);
+          console.error('[home-sales] payoff prepare failed (transfer stands):', e.message);
           payoff = { status: 'pending', error: safeErrorMessage(e) };
         }
       }
@@ -729,6 +735,15 @@ function validateClosingChecks(b) {
     return { error: 'payoff_check_number_and_date_required' };
   }
   return { checks, payoff, bedrockFeeCents, associationFeeCents };
+}
+
+// The seller payoff as a Check Receipt on the seller tenure (prepared, never posted here).
+function preparePayoff(b, payoff, sellerTenureId, saleId, proposalId, documentId) {
+  return CR.prepareClosingPayoff(supabase, {
+    communityId: b.community_id, propertyId: b.property_id, sellerTenureId, payoff, documentId, saleId, proposalId,
+    titleCompany: b.title_company_name || null, settlementDate: b.closing_date || null, documentName: b.source_document_name || null,
+    actor: b.reviewed_by || 'home_sales (staff confirmed the payoff)',
+  });
 }
 
 function payoffArgs(b, payoff, tenureId, saleId, proposalId) {
@@ -836,8 +851,9 @@ router.post('/proration-retry', express.json({ limit: '8kb' }), async (req, res)
 });
 
 // ----------------------------------------------------------------------------
-// POST /api/home-sales/payoff-retry — finish a seller payoff that did not post
-// after the transfer succeeded. Idempotent; always the sale's SELLER tenure.
+// POST /api/home-sales/payoff-retry — prepare a seller payoff Check Receipt that was
+// not prepared when the closing was recorded. Never posts. Idempotent; always the
+// sale's SELLER tenure.
 //   body: { home_sale_id, reviewed_by? }
 // ----------------------------------------------------------------------------
 router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) => {
@@ -845,7 +861,7 @@ router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) =>
     const b = req.body || {};
     if (!b.home_sale_id) return res.status(400).json({ error: 'home_sale_id_required' });
     const { data: sale, error } = await supabase.from('home_sales')
-      .select('id, community_id, property_id, status, closing_date, ownership_proposal_id, raw_extraction, properties(street_address)')
+      .select('id, community_id, property_id, status, closing_date, ownership_proposal_id, source_document_id, raw_extraction')
       .eq('id', b.home_sale_id).maybeSingle();
     if (error) throw error;
     if (!sale) return res.status(404).json({ error: 'home_sale_not_found' });
@@ -856,11 +872,10 @@ router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) =>
       .select('seller_tenure_id, status').eq('id', sale.ownership_proposal_id).maybeSingle();
     if (pe) throw pe;
     if (!pr || pr.status !== 'approved' || !pr.seller_tenure_id) return res.status(409).json({ error: 'seller_tenure_unknown' });
-    const r = await postTenurePayment(supabase, payoffArgs({
+    const r = await preparePayoff({
       community_id: sale.community_id, property_id: sale.property_id, closing_date: sale.closing_date, reviewed_by: b.reviewed_by,
-      property_label: sale.properties && sale.properties.street_address,
-      source_document_name: sale.raw_extraction.source_document_name,
-    }, payoff, pr.seller_tenure_id, sale.id, sale.ownership_proposal_id));
+      source_document_name: sale.raw_extraction.source_document_name, title_company_name: sale.raw_extraction.title_company_name,
+    }, payoff, pr.seller_tenure_id, sale.id, sale.ownership_proposal_id, sale.source_document_id || null);
     res.json({ payoff: r });
   } catch (err) {
     console.error('[home-sales] payoff-retry failed:', err.message);
