@@ -458,6 +458,13 @@
       "prior": null,
       "note": "Amanda acceptance tests (2026-11-28): grades a real conversation turn against facts the harness read independently. Engineering only, never in a live path."
     },
+    "team.answer_engine": {
+      "model": "tier:standard",
+      "fallback": "sonnet-4-6",
+      "consequence": "standard",
+      "prior": null,
+      "note": "The AI team's shared answer engine (2026-11-28, lib/team/answer_engine.js): any teammate answers a natural-language question from the records through a bounded, read-only tool loop under the asker's principal, and may ask another teammate (ask_teammate). One workflow for every persona; the persona supplies identity and tools, never a model."
+    },
     "team.amanda_greeting": {
       "model": "tier:standard",
       "fallback": "sonnet-4-6",
