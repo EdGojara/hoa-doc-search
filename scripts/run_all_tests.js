@@ -492,6 +492,7 @@ const CHECKS = [
   'tests/test_board_financials_gate.js',
   'tests/test_close_controls.js',
   'tests/test_close_policy.js',
+  'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
   'tests/test_run_approval_channel.js',
   'tests/test_cutoff_adjustments.js',
   'tests/test_source_controls_owner_model.js',
