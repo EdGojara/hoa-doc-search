@@ -1,0 +1,58 @@
+{
+  "migration": "593_still_creek_native_interest.sql",
+  "summary": "Still Creek Ranch: native late interest (Ed 2026-11-28: 10% per annum; Declaration Art. XIV.E.2; 30-day grace, assessment principal only, GL 4030, run-date calculation; builder and builder-closing charges are exceptions for review) and Kat bank reconciliation for Operating Checking (the interest run's verified-payment-history prerequisite). Enabled, auto_post false. Changes no journal entry, ledger row or balance.",
+  "requires": [
+    "510_accounting_runs.sql",
+    "559_kat_account_reconciliation.sql"
+  ],
+  "preflight": [
+    {
+      "name": "Still Creek has no interest or bank reconciliation automation yet",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND process IN ('interest', 'bank_reconciliation')",
+      "expect": 0
+    },
+    {
+      "name": "the Still Creek operating bank account exists and is active",
+      "sql": "SELECT count(*)::int FROM bank_accounts WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND id = '52cf2b77-4277-4b11-9e3f-60177f419f5f' AND is_active",
+      "expect": 1
+    },
+    {
+      "name": "interest income 4030, homeowner AR 1300 and bank charges 5010 exist and are active in the Still Creek chart",
+      "sql": "SELECT count(*)::int FROM chart_of_accounts WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND account_number IN ('4030', '1300', '5010') AND is_active",
+      "expect": 3
+    }
+  ],
+  "expected_changes": [
+    "Two community_accounting_automation rows for Still Creek Ranch (interest, bank_reconciliation), enabled, auto_post false.",
+    "No journal entry, ledger row or balance changes."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "community_accounting_automation": 2,
+    "accounting_runs": 0,
+    "journal_entries": 0,
+    "homeowner_transactions": 0
+  },
+  "protected": [
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "Still Creek interest: 10%, 30 days, 4030, run-date cutoff, closing-settled sources, never auto-posting",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'rate_bps' = '1000' AND settings->>'grace_days' = '30' AND settings->>'due_offset_days' = '0' AND settings->>'income_account_number' = '4030' AND settings->'calc_cutoff' IS NULL AND jsonb_array_length(settings->'closing_charge_sources') = 2 AND settings->>'authority' LIKE 'Ed Gojara 2026-11-28: 10% per annum confirmed%'",
+      "expect": 1
+    },
+    {
+      "name": "Still Creek bank reconciliation covers Operating Checking, never auto-posting",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND process = 'bank_reconciliation' AND enabled AND NOT auto_post AND settings->'bank_account_ids' = '[\"52cf2b77-4277-4b11-9e3f-60177f419f5f\"]'::jsonb",
+      "expect": 1
+    }
+  ]
+}
