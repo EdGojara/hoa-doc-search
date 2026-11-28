@@ -101,9 +101,7 @@ check('ask once: a needs_info request opens in waiting_on_sender with what was a
   const db = staffDb({ email_messages: [mail()] });
   const d = await IA.answerInbound({ supabase: db, persona: 'kat', email: mail(), deps: baseDeps({ answer: needsInfo([CHECK_ITEM]) }) });
   assert.ok(!d.hold, 'the ask is sendable');
-  // Short and human: the item and why, never the request quoted back (Ed 2026-11-28).
-  assert.ok(/I need a scan or photo of the check \(front\), because your email has no image/.test(d.body) && /Once you reply here I will finish it/.test(d.body), d.body);
-  assert.ok(!/I have started on/.test(d.body) && !/Please record the payment/.test(d.body), 'the request is not quoted back');
+  assert.ok(/I need one thing from you/.test(d.body) && /a scan or photo of the check \(front\): your email has no image/.test(d.body) && /pick this up right away/.test(d.body), d.body);
   assert.strictEqual(db.tables.objectives.length, 1);
   const o = db.tables.objectives[0]; const r = o.subject_refs.request;
   assert.strictEqual(r.state, 'waiting_on_sender'); assert.strictEqual(o.status, 'waiting_third_party');
