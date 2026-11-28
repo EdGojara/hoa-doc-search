@@ -1,0 +1,24 @@
+{
+  "migration": "591_prepaid_assessments_role_guard.sql",
+  "summary": "The account role guard accepts a credit-normal liability for the role 'prepaid_assessments' (as 524 did for 'unidentified_receipts'), so migration 590 can map each association's Prepaid Assessments liability (2400) to that role. Every other role still needs a debit-normal asset. Apply before 590. Function body only; no rows change.",
+  "requires": ["524_unidentified_receipts_account.sql"],
+  "preflight": [
+    { "name": "the guard does not yet accept prepaid_assessments", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'community_account_roles_guard' AND prosrc LIKE '%prepaid_assessments%'", "expect": 0 },
+    { "name": "the guard still accepts unidentified_receipts liabilities (524 in place)", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'community_account_roles_guard' AND prosrc LIKE '%unidentified_receipts%'", "expect": 1 }
+  ],
+  "expected_changes": [
+    "community_account_roles_guard: the credit-normal liability branch covers 'unidentified_receipts' and 'prepaid_assessments'; every other role still needs a debit-normal asset.",
+    "No role rows, accounts, journal entries, balances or homeowner ledger rows change."
+  ],
+  "objects": { "added": [], "changed": ["function:community_account_roles_guard"], "removed": [] },
+  "row_changes": { "community_account_roles": 0, "chart_of_accounts": 0, "journal_entries": 0, "homeowner_transactions": 0 },
+  "protected": [
+    { "table": "journal_entries", "order_by": "id" },
+    { "table": "homeowner_transactions", "order_by": "id" }
+  ],
+  "verify": [
+    { "name": "the guard accepts prepaid_assessments and keeps unidentified_receipts", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'community_account_roles_guard' AND prosrc LIKE '%prepaid_assessments%' AND prosrc LIKE '%unidentified_receipts%'", "expect": 1 },
+    { "name": "the guard still requires a debit-normal asset for every other role", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'community_account_roles_guard' AND prosrc LIKE '%needs a debit-normal asset account%'", "expect": 1 },
+    { "name": "the guard trigger is still attached", "sql": "SELECT count(*)::int FROM pg_trigger WHERE NOT tgisinternal AND tgname = 'trg_community_account_roles_guard'", "expect": 1 }
+  ]
+}
