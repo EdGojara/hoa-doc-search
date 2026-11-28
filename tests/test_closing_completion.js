@@ -173,19 +173,19 @@ function prePlan(over = {}) {
     assert.match(mail.text, /Capitalization fee: Dr 1300 \$600\.00; Cr 4020 \$600\.00/);
     assert.match(mail.text, /Proration held for a person: coverage has a gap/);
     assert.ok(!/—/.test(mail.text + mail.html), 'no em-dashes');
-    // The authorization item carries what migration 591 checks.
+    // The authorization item carries what migration 592 checks.
     const items = P.authorizationItems(pkg);
     const it = items.find((i) => i.proposal_id === 'prop-pre');
     assert.deepStrictEqual([it.accounting_path, it.proration_entry_cents, it.homeowner_due_cents, it.posting_date], ['package_entry', 38306, 38306, CUT]);
     assert.ok(!('accounting_path' in items.find((i) => i.proposal_id === 'prop-std')), 'a standard item is unchanged');
   });
 
-  await check('package: a pre-cutover closing without its packet, or before migration 591, stays excluded with the reason', async () => {
+  await check('package: a pre-cutover closing without its packet, or before migration 592, stays excluded with the reason', async () => {
     const w = world(); w.library_documents = [];
     const a = await P.buildPackage(fakeDb(w, ready), { communityId: CID, deps: deps() });
     assert.match(a.excluded.find((x) => x.proposal_id === 'prop-pre').reason, /before the GL cutover .*no closing packet is on file/);
     const b = await P.buildPackage(fakeDb(world()), { communityId: CID, deps: deps() });   // marker function missing
-    assert.match(b.excluded.find((x) => x.proposal_id === 'prop-pre').reason, /needs migration 591/);
+    assert.match(b.excluded.find((x) => x.proposal_id === 'prop-pre').reason, /needs migration 592/);
     const c = await P.buildPackage(fakeDb(world(), ready), { communityId: CID, deps: deps({ legacyBuilderBilling: async () => ({ cents: 0, rows: [] }) }) });
     assert.match(c.excluded.find((x) => x.proposal_id === 'prop-pre').reason, /no builder assessment/);
   });
@@ -372,8 +372,8 @@ function prePlan(over = {}) {
     assert.ok(/CC\.advance\(supabase, id\)/.test(WR) && typeof CC.advance === 'function');
   });
 
-  await check('migration 591: the package approval adds the pre-cutover buyer share under exact checks; nothing else is accepted', () => {
-    const sql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '591_closing_package_pre_cutover_entries.sql'), 'utf8');
+  await check('migration 592: the package approval adds the pre-cutover buyer share under exact checks; nothing else is accepted', () => {
+    const sql = fs.readFileSync(path.join(__dirname, '..', 'migrations', '592_closing_package_pre_cutover_entries.sql'), 'utf8');
     assert.ok(/'\^capfee-'/.test(sql) && /'\^clospro-'/.test(sql));
     assert.ok(/ELSE RAISE EXCEPTION 'entry % is not a capitalization fee or a pre-cutover buyer share/.test(sql), 'any other entry is refused');
     assert.ok(/item->>'accounting_path'.*'package_entry'/.test(sql));

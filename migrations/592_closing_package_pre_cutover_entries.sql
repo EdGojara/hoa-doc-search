@@ -1,4 +1,4 @@
--- 591: Pre-cutover builder closings in the owner closing package (Ed 2026-11-28)
+-- 592: Pre-cutover builder closings in the owner closing package (Ed 2026-11-28)
 --
 -- The closing package (lib/home_sales/transfer_package, migration 583) now carries a builder closing
 -- settled BEFORE the GL cutover whose packet is on file. The proration engine blocks it
