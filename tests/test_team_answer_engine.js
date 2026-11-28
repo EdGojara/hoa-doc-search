@@ -287,6 +287,14 @@ check('inbox door: a staff question goes to the engine; "draft a reply" and "rev
     assert.strictEqual(IA.isQuestion(mail({ subject }), ooo), false, `"${subject}" is not a question`);
   }
   assert.strictEqual(IA.isEngineMail(mail({ subject: 'RE: Payment' }), 'Can you check whether the IRS was paid?', 'kat'), true, 'an ordinary reply still reaches the engine');
+  // "check" as a noun is a payment, not "review my work" (a payment request fell through to the generic drafter).
+  for (const t of ['Please process this payment for 123 Example Lane. Please process with a date of 11/03/2026 (the date of the check) per Ed.',
+    'Please record check #1042 for $615 on the owner account.', 'We received a check for the 2027 assessment, please post it.']) {
+    assert.notStrictEqual(SA.classifyAsk({ subject: 'Payment', body_full: t }), 'review_my_work', `payment, not a review: ${t}`);
+    assert.strictEqual(IA.isEngineMail(mail({ subject: 'Payment' }), t, 'kat'), true, `reaches Kat's engine: ${t}`);
+  }
+  for (const t of ['Can you check my draft before I send it?', 'Please check this letter to the owner', 'Could you review my response?'])
+    assert.strictEqual(SA.classifyAsk({ subject: 'Draft', body_full: t }) === 'review_my_work' || SA.classifyAsk({ subject: 'Draft', body_full: t }) === 'draft_a_reply', true, `still a review: ${t}`);
 });
 
 function staffDb(extra = {}) { return memDb({ user_profiles: [{ id: 'u-1', email: 'cm@bedrocktx.com', role: 'staff', is_active: true, full_name: 'Casey Manager' }], ...extra }); }
