@@ -1,0 +1,8 @@
+{
+  "_comment": "Migration files that are on main but must never be applied, because another file replaced them before they were ever applied. The file stays (migration history is immutable: scripts/check_migration_immutability.js); the runner lists it as superseded instead of pending and the owner apply path refuses it. Only a file that was NEVER recorded as applied may be listed here.",
+  "594_closing_package_resales.sql": {
+    "superseded_by": "595_closing_package_resales.sql",
+    "reason": "594 failed to compile on apply (an unparenthesized CASE inside a PL/pgSQL IF condition) and rolled back; 595 is the same migration with that expression fixed, and is applied.",
+    "recorded": "2026-11-28"
+  }
+}
