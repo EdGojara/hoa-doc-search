@@ -475,6 +475,9 @@ const CHECKS = [
   'tests/test_acc_receipt.js',
   'tests/test_acc_work_views.js',
   'tests/test_acc_first_contact.js',
+  // Paint colors as ACC evidence + Annie answering the conversation (Ed 2026-11-29).
+  'tests/test_acc_paint_colors.js',
+  'tests/test_acc_correspondence.js',
   'tests/test_delivery_window.js',
   'tests/test_acc_annie_issue.js',
   'tests/test_acc_property_history.js',
