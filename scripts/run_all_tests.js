@@ -161,6 +161,7 @@ const CHECKS = [
   'tests/test_bank_rec_propay_channel.js',
   'tests/test_bank_rec_standing.js',
   'tests/test_bank_rec_completion_standard.js',
+  'tests/test_bank_rec_payout_named_date.js',
   'tests/test_bank_rec_prior_copy.js',
   'tests/test_bank_statement_versions.js',
   'tests/test_bank_statement_tie.js',
