@@ -31,13 +31,14 @@ const F4 = '603_gl_post_entry_header_totals.sql';
 const F5 = '604_engine_remaining_writers.sql';
 const F6 = '605_ap_records_only_closeout.sql';
 const F7 = '608_ap_fee_state_and_vendor_credits.sql';
+const F8 = '609_expense_subledgers.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F5, F4, F6, F7]) {
+for (const f of [F1, F2, F3, F5, F4, F6, F7, F8]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -382,6 +383,105 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   check('608: a vendor_credit payment must name its credit', /vendor_credit_check|same community and vendor/.test(await tryErr(`INSERT INTO ap_payments (community_id, amount_cents, payment_method, status) VALUES ('${WV}', 5, 'vendor_credit', 'completed')`) || ''));
   check('608: the credit record is append-only', /append-only/.test(await tryErr(`UPDATE ap_vendor_credits SET amount_cents = 1`) || '') && /append-only/.test(await tryErr(`DELETE FROM ap_vendor_credits`) || ''));
   check('608: voiding the application is allowed (status only)', !(await tryErr(`UPDATE ap_payments SET status = 'voided' WHERE id = '${pid1}'`)));
+}
+
+// ---- 609: accrued and prepaid expenses as subsidiary ledgers (item / schedule detail, exact history links, guarded registration)
+{
+  // The recognition engine as production has it (466 + 607), so 609's changes to it are measured against the real functions.
+  const m466 = lf(`${REPO}/migrations/466_recognition_schedules_controls.sql`); const m607 = lf(`${REPO}/migrations/607_recognition_attach_existing_postings.sql`);
+  const cut = (src, a, b) => src.slice(src.indexOf(a), src.indexOf(b, src.indexOf(a)));
+  await db.exec(`
+    ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS account_type text; ALTER TABLE chart_of_accounts ADD COLUMN IF NOT EXISTS account_name text;
+    ALTER TABLE accounting_periods ADD COLUMN IF NOT EXISTS fiscal_year integer; UPDATE accounting_periods SET fiscal_year = 2026;
+    CREATE TABLE IF NOT EXISTS account_funds (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, fund_code text);
+    CREATE TABLE recognition_schedules (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL REFERENCES communities(id), schedule_type text NOT NULL, description text, status text NOT NULL DEFAULT 'draft',
+      recognize_amount_cents bigint NOT NULL, balance_account_id uuid REFERENCES chart_of_accounts(id), recognition_account_id uuid REFERENCES chart_of_accounts(id), fund_id uuid, period_start date, approved_by text, approved_at timestamptz,
+      source_type text, source_id uuid, source_journal_entry_id uuid, source_document_id uuid);
+    CREATE TABLE recognition_schedule_periods (schedule_id uuid NOT NULL REFERENCES recognition_schedules(id), period_month date NOT NULL, scheduled_cents bigint NOT NULL, PRIMARY KEY (schedule_id, period_month));
+    CREATE TABLE recognition_schedule_segments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), schedule_id uuid NOT NULL REFERENCES recognition_schedules(id), income_account_number text NOT NULL, label text, monthly_amount_cents bigint NOT NULL);
+    CREATE TABLE recognition_postings (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), schedule_id uuid NOT NULL REFERENCES recognition_schedules(id), period_month date NOT NULL, journal_entry_id uuid NOT NULL REFERENCES journal_entries(id),
+      amount_cents bigint NOT NULL, kind text NOT NULL DEFAULT 'recognition', reverses_posting_id uuid REFERENCES recognition_postings(id), reversed_by_posting_id uuid REFERENCES recognition_postings(id), source_reference text, reason text, actor text, created_at timestamptz DEFAULT now());
+    CREATE TABLE recognition_events (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), schedule_id uuid NOT NULL REFERENCES recognition_schedules(id), community_id uuid NOT NULL, event text NOT NULL,
+      period_month date, posting_id uuid REFERENCES recognition_postings(id), journal_entry_id uuid REFERENCES journal_entries(id), amount_cents bigint, detail jsonb, actor text, created_at timestamptz NOT NULL DEFAULT now());
+    CREATE OR REPLACE FUNCTION next_je_reference(p_community_id uuid, p_fiscal_year integer) RETURNS text LANGUAGE sql AS $f$ SELECT 'JE-' || p_fiscal_year || '-R' || lpad((SELECT count(*) + 1 FROM journal_entries WHERE community_id = p_community_id)::text, 5, '0') $f$;
+    ${cut(m466, 'CREATE OR REPLACE FUNCTION recognition_flag(', '-- 1) Schedules:')}
+    ${cut(m607, 'CREATE OR REPLACE FUNCTION recognition_postings_guard()', 'CREATE OR REPLACE FUNCTION recognition_attach_existing_postings(')}
+    CREATE TRIGGER trg_recognition_postings_guard BEFORE INSERT OR UPDATE OR DELETE ON recognition_postings FOR EACH ROW EXECUTE FUNCTION recognition_postings_guard();
+    ${cut(m466, 'CREATE OR REPLACE FUNCTION post_recognition_period(', '\n-- 8) Reversal')}
+    ${cut(m466, 'CREATE OR REPLACE FUNCTION reverse_recognition_posting(', '\nREVOKE ALL ON FUNCTION post_recognition_period')}
+    INSERT INTO schema_migrations (filename, sha256) VALUES ('466_recognition_schedules_controls.sql', 'r'), ('607_recognition_attach_existing_postings.sql', 'r');
+  `);
+  const acct2 = async (n, type, name) => (await q1(`INSERT INTO chart_of_accounts (community_id, account_number, account_type, account_name) VALUES ($1, $2, $3, $4) RETURNING id`, [WV, n, type, name])).id;
+  const ACC = await acct2('2100', 'liability', 'Accrued Expenses'); const ACC2 = await acct2('2110', 'liability', 'Accrued Payroll');
+  const PPD = await acct2('1410', 'asset', 'Prepaid Expenses'); const LAWN = await acct2('5200', 'expense', 'Landscape'); const INS = await acct2('5600', 'expense', 'Insurance');
+  await db.query(`UPDATE chart_of_accounts SET account_type = 'expense' WHERE id = $1`, [W[4000]]);
+  const VEN = (await q1(`INSERT INTO vendors (name) VALUES ('Landscaper (e2e)') RETURNING id`)).id;
+  // before 609 and before registration: an accrual posted today (no item yet)
+  const pre = await post({ posting_date: '2026-08-31', source_module: 'manual', lines: [{ account_id: LAWN, debit_cents: 500000 }, { account_id: ACC, credit_cents: 500000 }] });
+  const other = await post({ posting_date: '2026-08-31', source_module: 'manual', lines: [{ account_id: LAWN, debit_cents: 1234 }, { account_id: ACC2, credit_cents: 1234 }] });
+  const plan609 = await A.planMigration({ ...ctx, filename: F8 });
+  const r609 = await A.applyMigration({ ...ctx, planToken: plan609.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ609', JSON.stringify(r609.detail && r609.detail.objects));
+  check('609 apply: applied and verified through the tool', plan609.status === 'ready' && r609.status === 'applied', JSON.stringify({ s: plan609.status, p: plan609.preflight, e: plan609.error, r: r609.status, re: r609.error, d: r609.detail && r609.detail.problems }).slice(0, 3000));
+  const preLine = (await lines(pre.entry.id)).find((l) => l.account_number === '2100');
+  const reg = (a) => tryErr(`SELECT gl_control_register_expense('${WV}', '${a}', 'e2e owner')`);
+  check('609: an account with an unsupported line is not registered (the error names the entry)', /not registered: 1 line/.test(await reg(ACC) || ''));
+  const basis = { method: 'contract', contract: 'monthly maintenance $5,000.00', evidence: 'contract on file' };
+  const link = (o) => tryErr(`SELECT gl_link_expense_history('${JSON.stringify({ community_id: WV, created_by: 'e2e', links: [o] })}'::jsonb)`);
+  check('609: a history link must support the whole line (never a partial link)', /linked in full or not at all/.test(await link({ journal_entry_line_id: preLine.id, position: 'accrued_expense', kind: 'accrual', amount_cents: -400000, evidence: { basis: 'x' },
+    new_item: { vendor_id: VEN, expense_account_id: LAWN, service_period_start: '2026-08-01', service_period_end: '2026-08-31', basis } }) || ''));
+  check('609: a history link needs evidence', /evidence/.test(await link({ journal_entry_line_id: preLine.id, position: 'accrued_expense', kind: 'accrual', amount_cents: -500000, evidence: {} }) || ''));
+  check('609: the exact history link records the item and supports the line', !(await link({ journal_entry_line_id: preLine.id, position: 'accrued_expense', kind: 'accrual', amount_cents: -500000, evidence: { basis: 'August maintenance accrued at the contract amount' },
+    new_item: { vendor_id: VEN, expense_account_id: LAWN, service_period_start: '2026-08-01', service_period_end: '2026-08-31', basis } })));
+  const item1 = (await q1(`SELECT id, original_amount_cents FROM accrued_expense_items WHERE account_id = $1`, [ACC]));
+  check('609: registration succeeds once the subsidiary ledger equals the GL', !(await reg(ACC)) && (await q1(`SELECT position FROM gl_control_accounts WHERE account_id = $1`, [ACC])).position === 'accrued_expense' && Number(item1.original_amount_cents) === 500000);
+  check('609: a second unsupported accrued account stays unregistered (registration is per account)', /not registered/.test(await reg(ACC2) || ''));
+  // after registration: the account is controlled
+  const manualErr = await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-30', reference: 'T-X1', description: 'x', source_module: 'manual', created_by: 'e2e', lines: [{ account_id: LAWN, debit_cents: 100 }, { account_id: ACC, credit_cents: 100 }] })}'::jsonb)`);
+  check('609: a manual line to a registered accrued-expense account is refused', /accrual subsidiary ledger/.test(manualErr || ''), manualErr);
+  const bal = async (id) => Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE accrued_expense_item_id = $1`, [id])).s);
+  const acc2 = await post({ posting_date: '2026-09-30', source_module: 'manual', lines: [{ account_id: LAWN, debit_cents: 510000 }, { account_id: ACC, credit_cents: 510000,
+    accrual: { new: { vendor_id: VEN, expense_account_id: LAWN, service_period_start: '2026-09-01', service_period_end: '2026-09-30', basis: { method: 'history', median_cents: 510000 } } } }] });
+  const item2 = acc2.lines.find((l) => l.accrued_expense_item_id) ? acc2.lines.find((l) => l.accrued_expense_item_id).accrued_expense_item_id : (await q1(`SELECT id FROM accrued_expense_items WHERE created_journal_entry_id = $1`, [acc2.entry.id])).id;
+  check('609: an accrual through the engine creates its item (vendor, expense account, service period, amount, basis)', !!item2 && await bal(item2) === -510000);
+  check('609: an accrual item without its basis is refused', /basis/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-30', reference: 'T-X2', description: 'x', source_module: 'manual', created_by: 'e2e', lines: [{ account_id: LAWN, debit_cents: 100 }, { account_id: ACC, credit_cents: 100, accrual: { new: { vendor_id: VEN, expense_account_id: LAWN, service_period_start: '2026-09-01', service_period_end: '2026-09-30', basis: {} } } }] })}'::jsonb)`) || ''));
+  // the invoice arrives: it clears the accrual and establishes AP; only the difference goes to expense
+  const inv = '61111111-2222-4333-8444-555555555555';
+  await post({ posting_date: '2026-10-05', source_module: 'ap_invoice', lines: [{ account_id: ACC, debit_cents: 510000, accrual: { item_id: item2, kind: 'accrual_invoice', ap_invoice_id: inv } }, { account_id: LAWN, debit_cents: 4000 }, { account_id: W[2000], credit_cents: 514000, ap_invoice_id: inv }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id: inv, community_id: WV, vendor_id: VEN, total_cents: 514000, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv, set: { posting_journal_entry_id: '$JE' } }] } });
+  check('609: the invoice clears the accrual (Dr accrual / Cr AP, the $40.00 difference to expense, never the expense twice)', await bal(item2) === 0
+    && Number((await q1(`SELECT count(*)::int AS n FROM gl_subledger_details WHERE accrued_expense_item_id = $1 AND kind = 'accrual_invoice' AND ap_invoice_id = $2`, [item2, inv])).n) === 1);
+  check('609: clearing more than the accrual holds is refused at commit', /clears more than accrual item/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-10-06', reference: 'T-X3', description: 'x', source_module: 'ap_invoice', created_by: 'e2e', lines: [{ account_id: ACC, debit_cents: 100, accrual: { item_id: item2, kind: 'accrual_payment' } }, { account_id: W[1000], credit_cents: 100 }] })}'::jsonb)`) || ''));
+  // a direct payment (an automatic draft) clears the August accrual
+  await post({ posting_date: '2026-09-10', source_module: 'payment_intake', lines: [{ account_id: ACC, debit_cents: 500000, accrual: { item_id: item1.id, kind: 'accrual_payment', evidence: { bank_line: 'draft 9/10' } } }, { account_id: W[1000], credit_cents: 500000 }] });
+  check('609: a direct payment clears the accrual against the payment', await bal(item1.id) === 0);
+  const acc3 = await post({ posting_date: '2026-10-31', source_module: 'manual', lines: [{ account_id: LAWN, debit_cents: 300000 }, { account_id: ACC, credit_cents: 300000,
+    accrual: { new: { vendor_id: VEN, expense_account_id: LAWN, service_period_start: '2026-10-01', service_period_end: '2026-10-31', basis: { method: 'contract' } } } }] });
+  const item3 = (await q1(`SELECT id FROM accrued_expense_items WHERE created_journal_entry_id = $1`, [acc3.entry.id])).id;
+  const v = (await q1(`SELECT gl_void_entry($1, 'estimate withdrawn', '2026-10-31', $2, 'T-VOID-609') AS r`, [acc3.entry.id, per])).r;
+  check('609: voiding an accrual reverses its item (the reversal names the same item)', await bal(item3) === 0 && Number((await q1(`SELECT count(*)::int AS n FROM gl_subledger_details WHERE accrued_expense_item_id = $1 AND kind = 'reversal'`, [item3])).n) === 1 && !!v);
+  check('609: accrual items are permanent (append-only)', /permanent/.test(await tryErr(`UPDATE accrued_expense_items SET original_amount_cents = 1`) || '') && /permanent/.test(await tryErr(`DELETE FROM accrued_expense_items`) || ''));
+  check('609: an item cannot be written outside the engine', /written only by the posting engine/.test(await tryErr(`INSERT INTO accrued_expense_items (community_id, account_id, vendor_id, expense_account_id, service_period_start, service_period_end, original_amount_cents, basis, source_type, created_by) VALUES ('${WV}', '${ACC}', '${VEN}', '${LAWN}', '2026-01-01', '2026-01-31', 1, '{"method":"x"}', 'x', 'x')`) || ''));
+  // prepaid expenses: the recognition schedule is the subsidiary record
+  check('609: an empty prepaid account registers (nothing to support)', !(await reg(PPD)) && (await q1(`SELECT position FROM gl_control_accounts WHERE account_id = $1`, [PPD])).position === 'prepaid_expense');
+  const sch = (await q1(`INSERT INTO recognition_schedules (community_id, schedule_type, description, status, recognize_amount_cents, balance_account_id, recognition_account_id, period_start, approved_by, approved_at, source_type)
+    VALUES ($1, 'prepaid_expense', 'Insurance (e2e)', 'active', 120000, $2, $3, '2026-09-01', 'e2e', now(), 'ap_invoice') RETURNING id`, [WV, PPD, INS])).id;
+  for (const [m, c] of [['2026-09-01', 40000], ['2026-10-01', 40000], ['2026-11-01', 40000]]) await db.query(`INSERT INTO recognition_schedule_periods VALUES ($1, $2, $3)`, [sch, m, c]);
+  check('609: a prepaid line without its schedule is refused', /recognition schedules/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-02', reference: 'T-X4', description: 'x', source_module: 'manual', created_by: 'e2e', lines: [{ account_id: PPD, debit_cents: 120000 }, { account_id: W[1000], credit_cents: 120000 }] })}'::jsonb)`) || ''));
+  const inv2 = '61111111-2222-4333-8444-555555555556';
+  await post({ posting_date: '2026-09-02', source_module: 'ap_invoice', lines: [{ account_id: PPD, debit_cents: 120000, prepaid: { schedule_id: sch, kind: 'prepaid_expenditure', evidence: { invoice: 'policy premium' } } }, { account_id: W[2000], credit_cents: 120000, ap_invoice_id: inv2 }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id: inv2, community_id: WV, vendor_id: VEN, total_cents: 120000, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv2, set: { posting_journal_entry_id: '$JE' } }] } });
+  const sbal = async () => Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE recognition_schedule_id = $1`, [sch])).s);
+  check('609: the original expenditure is recorded on its schedule', await sbal() === 120000);
+  const rp = (await q1(`SELECT post_recognition_period($1, '2026-09-01', 'e2e', '2026-09-30') AS id`, [sch])).id;
+  check('609: the monthly recognition writes its schedule detail as the engine (unamortized = 800.00)', !!rp && await sbal() === 80000);
+  const rv = (await q1(`SELECT reverse_recognition_posting($1, 'posted to the wrong month', 'e2e', '2026-09-30') AS id`, [rp])).id;
+  check('609: reversing a recognition mirrors its detail (unamortized back to 1,200.00)', !!rv && await sbal() === 120000);
+  const gl1410 = Number((await q1(`SELECT coalesce(sum(debit_cents - credit_cents), 0)::bigint AS s FROM journal_entry_lines WHERE account_id = $1`, [PPD])).s);
+  const gl2100 = Number((await q1(`SELECT coalesce(sum(debit_cents - credit_cents), 0)::bigint AS s FROM journal_entry_lines l JOIN journal_entries j ON j.id = l.journal_entry_id WHERE l.account_id = $1 AND (j.status = 'posted' OR (j.status = 'voided' AND j.void_reversal_je_id IS NOT NULL))`, [ACC])).s);
+  const sub2100 = Number((await q1(`SELECT coalesce(sum(g.amount_cents), 0)::bigint AS s FROM gl_subledger_details g WHERE g.account_id = $1`, [ACC])).s);
+  check('609: both subsidiary ledgers equal their GL accounts', gl1410 === await sbal() && gl2100 === sub2100, JSON.stringify({ gl1410, gl2100, sub2100 }));
+  check('609: the homeowner engine still runs (owner positions unaffected)', !!(await post({ lines: [{ account_id: W[4000], credit_cents: 100 }], owner_items: [{ property_id: p1, amount_cents: 100, charge_category: 'assessment', txn_type: 'charge', description: 'Assessment' }] })).entry);
 }
 
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to

@@ -201,7 +201,12 @@
       const asOf = $('bs-asof').value; if (!asOf) { $('bs-out').innerHTML='Pick a date.'; return; }
       $('bs-out').innerHTML = 'Loading…';
       try { const j = await (await fetch(`/api/books/balance-sheet?community_id=${CID}&as_of_date=${asOf}`)).json();
-        if (j.error) throw new Error(j.error); $('bs-out').innerHTML = bsHTML(j);
+        if (j.error) throw new Error(j.error);
+        // Accrued / prepaid expense accounts drill down to their subsidiary ledger (Ed 2026-11-29). A failed read
+        // only hides the links; the balance sheet itself never depends on it.
+        _bsExpAccts = new Set(); _bsAsOf = asOf;
+        try { const x = await (await fetch(`/api/books/expense-subledgers?community_id=${CID}&as_of=${asOf}`)).json(); if (!x.error) for (const a of x.accounts || []) _bsExpAccts.add(a.id); } catch (_) {}
+        $('bs-out').innerHTML = bsHTML(j);
       } catch (e) { $('bs-out').innerHTML = `<div style="color:var(--err)">Couldn't load: ${esc(e.message)}</div>`; }
     };
     $('bs-go').addEventListener('click', run); run();
@@ -417,6 +422,30 @@
     window.open(`/api/gl/${CID}/rolling-income-statement?end=${encodeURIComponent(end)}&months=12&format=html`, '_blank');
   }
 
+  let _bsExpAccts = new Set(); let _bsAsOf = null;
+  // Balance-sheet drill-down into the accrued / prepaid expense subsidiary ledger: items or schedules, their
+  // postings and documents, and any line without subsidiary detail (an exception, never a plug).
+  async function openExpenseDrill(accountId){
+    let box = document.getElementById('exp-drill');
+    if (!box) { box = document.createElement('div'); box.id = 'exp-drill'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+      box.style.cssText = 'position:fixed; inset:0; background:rgba(11,29,52,.45); z-index:9999; display:flex; align-items:flex-start; justify-content:center; padding:40px 12px; overflow:auto;';
+      document.body.appendChild(box); box.addEventListener('click', (e) => { if (e.target === box) box.remove(); }); }
+    box.innerHTML = `<div style="background:#fff; border-radius:12px; max-width:980px; width:100%; padding:18px 20px;"><div class="muted">Loading…</div></div>`;
+    try {
+      const d = await (await fetch(`/api/books/expense-subledgers/account?community_id=${CID}&account_id=${encodeURIComponent(accountId)}&as_of=${_bsAsOf}`)).json();
+      if (d.error) throw new Error(d.error);
+      const k = (x) => esc(String(x || '').replace(/_/g, ' '));
+      const apps = (list) => (list || []).map((a) => `<div style="font-size:12px;">${esc(a.posting_date)} ${esc(a.reference)} · ${k(a.kind)} · ${fmt(a.amount_cents)}${a.ap_invoice_id ? ` · <a href="/ap-invoices.html?community_id=${encodeURIComponent(CID)}&invoice_id=${encodeURIComponent(a.ap_invoice_id)}" target="_blank">invoice</a>` : ''}</div>`).join('');
+      const fund = (d.by_fund || []).map((f) => `${esc(f.fund_code)}: GL ${fmt(f.gl_cents)} · subsidiary ledger ${fmt(f.subledger_cents)}${f.ties ? ' ✓' : ` · difference ${fmt(f.difference_cents)}`}`).join(' | ');
+      const items = d.account.position === 'accrued_expense' ? `<h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Accrual items</h3>${(d.items || []).length ? `<table><thead><tr><th>Vendor</th><th>Expense account</th><th>Service period</th><th class="num">Original</th><th>Basis</th><th>Applied</th><th class="num">Open</th><th class="num">Age</th></tr></thead><tbody>${d.items.map((i) => `<tr${i.stale ? ' style="background:#fef3c7;"' : ''}><td>${esc(i.vendor || '')}</td><td>${esc(i.expense_account || '')}</td><td>${esc(i.service_period_start)} – ${esc(i.service_period_end)}</td><td class="num">${fmt(i.original_cents)}</td><td style="font-size:12px;">${k((i.basis || {}).method)}${(i.basis || {}).invoice_number ? ` #${esc(i.basis.invoice_number)}` : ''}${(i.basis || {}).text ? `: ${esc(String(i.basis.text).slice(0, 80))}` : ''}</td><td>${apps(i.applications)}</td><td class="num">${fmt(i.open_cents)}</td><td class="num">${esc(String(i.age_days))}d${i.stale ? `<div style="font-size:11px; color:#92400e;">${esc(i.stale_reason)}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No accrual items recorded.</div>'}`
+        : `<h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Recognition schedules</h3>${(d.schedules || []).length ? `<table><thead><tr><th>Schedule</th><th>Coverage</th><th class="num">Original</th><th class="num">Recognized</th><th class="num">Unamortized</th><th>Postings</th><th>Status</th></tr></thead><tbody>${d.schedules.map((x) => `<tr${x.flags.length ? ' style="background:#fee2e2;"' : ''}><td>${esc(x.description || '')}${x.source && x.source.document_id ? ` · <a href="/api/documents/${encodeURIComponent(x.source.document_id)}/download" target="_blank">document</a>` : ''}</td><td>${esc((x.coverage || {}).start || '')} – ${esc((x.coverage || {}).end || '')}</td><td class="num">${fmt(x.total_cents)}</td><td class="num">${fmt(x.recognized_cents)}</td><td class="num">${fmt(x.unamortized_cents)}</td><td>${apps(x.postings)}</td><td>${esc(x.status)}${x.flags.length ? `<div style="font-size:11px; color:#991b1b;">${esc(x.flags.join(', '))}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No recognition schedules recorded.</div>'}`;
+      const exc = (d.unsupported_lines || []).length ? `<h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Lines without subsidiary detail</h3><div class="muted" style="font-size:12px; margin-bottom:6px;">${d.proposed_links ? `${d.proposed_links} can be linked from exact evidence. ` : ''}The rest need Kat's evidence (never a plug).</div><table><thead><tr><th>Date</th><th>Entry</th><th class="num">Unsupported</th><th>Why</th></tr></thead><tbody>${d.unsupported_lines.map((u) => { const e = (d.exceptions || []).find((x) => x.reference === u.reference); return `<tr><td>${esc(u.posting_date)}</td><td>${esc(u.reference)}</td><td class="num">${fmt(u.unsupported_cents)}</td><td style="font-size:12px;">${esc(e ? e.why : 'can be linked from exact evidence')}</td></tr>`; }).join('')}</tbody></table>` : '';
+      box.innerHTML = `<div style="background:#fff; border-radius:12px; max-width:980px; width:100%; padding:18px 20px;">
+        <div style="display:flex; justify-content:space-between; gap:12px; align-items:center;"><h2 class="sec" style="margin:0;">${esc(d.account.account_number)} ${esc(d.account.account_name || '')} · subsidiary ledger</h2><button onclick="document.getElementById('exp-drill').remove()" style="border:1px solid var(--rule); background:#fff; border-radius:8px; padding:6px 12px; cursor:pointer;">Close</button></div>
+        <div class="muted" style="margin:6px 0;">As of ${esc(d.as_of)} · ${d.account.registered ? 'control account' : 'not yet a control account (transition)'} · ${fund}</div>${items}${exc}
+        <h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Postings</h3><table><thead><tr><th>Date</th><th>Entry</th><th>Source</th><th>Description</th><th class="num">Amount</th></tr></thead><tbody>${(d.postings || []).map((p) => `<tr><td>${esc(p.posting_date)}</td><td>${esc(p.reference)}</td><td>${k(p.source_module)}</td><td style="font-size:12px;">${esc(p.description)}</td><td class="num">${fmt(p.amount_cents)}</td></tr>`).join('')}</tbody></table></div>`;
+    } catch (e) { box.innerHTML = `<div style="background:#fff; border-radius:12px; padding:18px;"><div style="color:var(--err)">Couldn't load: ${esc(e.message)}</div><button onclick="document.getElementById('exp-drill').remove()">Close</button></div>`; }
+  }
   function bsHTML(j) {
     const funds = j.funds || [];
     const ncol = funds.length + 3; // acct, name, [funds], total
@@ -435,7 +464,7 @@
     const colgroup = `<colgroup><col style="width:56px"><col>${funds.map(()=>`<col style="width:${NUMW}px">`).join('')}<col style="width:${NUMW+8}px"></colgroup>`;
     const head = `<thead><tr><th>Acct</th><th>Account</th>${funds.map((f)=>`<th class="num" title="${esc(f.fund_name||f.fund_code)}">${esc(f.fund_code)}</th>`).join('')}<th class="num">Total</th></tr></thead>`;
     const sec = (title,rows,totalKey,grand) => `<h3 class="sec" style="font-size:14px; margin:16px 0 6px;">${esc(title)}</h3>
-      <table style="table-layout:fixed;">${colgroup}${head}<tbody>${(rows||[]).length ? rows.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number||'')}</td><td>${esc(r.account_name||'')}${r.is_computed?' <em class="muted" style="font-size:11px;">(computed)</em>':''}</td>${rowCells(r)}<td class="num">${fmt(r.balance_cents)}</td></tr>`).join('') : `<tr><td colspan="${ncol}" class="muted">— none —</td></tr>`}
+      <table style="table-layout:fixed;">${colgroup}${head}<tbody>${(rows||[]).length ? rows.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number||'')}</td><td>${esc(r.account_name||'')}${r.is_computed?' <em class="muted" style="font-size:11px;">(computed)</em>':''}${r.account_id && _bsExpAccts.has(r.account_id) ? ` <button onclick="openExpenseDrill('${esc(r.account_id)}')" style="border:1px solid var(--rule); background:#fff; border-radius:6px; font-size:11px; padding:1px 6px; cursor:pointer;" title="Accrual items or recognition schedules that make up this balance">Subsidiary ledger</button>` : ''}</td>${rowCells(r)}<td class="num">${fmt(r.balance_cents)}</td></tr>`).join('') : `<tr><td colspan="${ncol}" class="muted">— none —</td></tr>`}
         <tr class="total"><td colspan="2">Total ${esc(title)}</td>${funds.map((f)=>`<td class="num">${fmt((j.fund_totals[f.fund_code]||{})[totalKey]||0)}</td>`).join('')}<td class="num">${fmt(grand)}</td></tr></tbody></table>`;
     const t = j.totals;
     return `<div class="muted" style="margin-bottom:8px;">As of ${fmtDate(j.as_of_date)} · fund columns</div>

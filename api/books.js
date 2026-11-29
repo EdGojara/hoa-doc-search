@@ -92,6 +92,75 @@ router.post('/recognition-schedules/:id/attach-existing', express.json({ limit: 
   }
 });
 
+// ---- Accrued and prepaid expense subsidiary ledgers (Ed 2026-11-29, migration 609) ----------------------
+// GET /expense-subledgers?community_id&as_of — both ledgers vs GL by account and fund, the open items, the
+// schedules and the exceptions (lines that cannot be supported from exact evidence).
+router.get('/expense-subledgers', async (req, res) => {
+  try {
+    const { community_id } = req.query; if (!community_id) return res.status(400).json({ error: 'community_id_required' });
+    const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.as_of || '')) ? req.query.as_of : new Date().toISOString().slice(0, 10);
+    const X = require('../lib/accounting/expense_subledgers');
+    const F = await X.loadFacts(supabase, community_id);
+    const plan = X.historyLinkPlan(F);
+    const inv = X.invariant(F, asOf);
+    res.json({ as_of: asOf, accounts: F.accounts.map((a) => ({ id: a.id, account_number: a.account_number, account_name: a.account_name, position: a.position, registered: !!a.registered })),
+      accrued: inv.accrued, prepaid: inv.prepaid, stale_items: inv.stale_items, unsupported_lines: inv.unsupported_lines, exact_links: plan.links.length, exceptions: plan.exceptions, summary: X.summarize(inv), ok: inv.ok });
+  } catch (err) { console.error('[books] expense subledgers failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+
+// GET /expense-subledgers/account?community_id&account_id&as_of — the balance-sheet drill-down: the account's accrual
+// items (vendor, expense account, fund, service period, original amount and basis, applications, open balance, aging,
+// stale) or its recognition schedules (original expenditure and document, coverage, monthly recognition, unamortized
+// balance), every posting, and any line without subsidiary detail.
+router.get('/expense-subledgers/account', async (req, res) => {
+  try {
+    const { community_id, account_id } = req.query; if (!community_id || !account_id) return res.status(400).json({ error: 'community_id_and_account_id_required' });
+    const asOf = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.as_of || '')) ? req.query.as_of : new Date().toISOString().slice(0, 10);
+    const X = require('../lib/accounting/expense_subledgers');
+    const F = await X.loadFacts(supabase, community_id);
+    const d = X.drilldown(F, account_id, asOf);
+    if (!d) return res.status(404).json({ error: 'not_an_accrued_or_prepaid_expense_account' });
+    const coa = Object.fromEntries(F.coa.map((a) => [a.id, a]));
+    for (const i of d.items) i.expense_account = coa[i.expense_account_id] ? `${coa[i.expense_account_id].account_number} ${coa[i.expense_account_id].account_name || ''}`.trim() : null;
+    const plan = X.historyLinkPlan(F);
+    d.exceptions = plan.exceptions.filter((e) => d.postings.some((p) => p.reference === e.reference) && e.account_number === d.account.account_number);
+    d.proposed_links = plan.links.filter((k) => k.account_id === account_id).length;
+    res.json(d);
+  } catch (err) { console.error('[books] expense subledger drill-down failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+
+// POST /expense-subledgers/link { community_id, links: [...] } — Kat records, from evidence, the accrual item or
+// schedule that supports lines posted before the account was a control account (gl_link_expense_history: each
+// line in full, with its evidence; never partly, never a plug). Writes subsidiary detail only; posts nothing.
+router.post('/expense-subledgers/link', express.json({ limit: '256kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!b.community_id || !Array.isArray(b.links) || !b.links.length) return res.status(400).json({ error: 'community_id_and_links_required' });
+    const actor = (req.user && (req.user.email || req.user.name)) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const { data, error } = await supabase.rpc('gl_link_expense_history', { p: { community_id: b.community_id, created_by: actor, links: b.links } });
+    if (error) return res.status(409).json({ error: error.message });
+    res.json({ ok: true, ...data });
+  } catch (err) { console.error('[books] expense subledger link failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+
+// POST /expense-subledgers/clear-payment { community_id, item_id, cash_account_id, amount_cents, posting_date, evidence, bank_transaction_id? }
+// A direct payment or automatic draft of an accrued expense clears its accrual (Dr accrued / Cr cash, the difference to expense).
+router.post('/expense-subledgers/clear-payment', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.user && (req.user.email || req.user.name)) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/expense_postings').clearAccrualByPayment(supabase, { community_id: b.community_id, item_id: b.item_id, cash_account_id: b.cash_account_id, amount_cents: Number(b.amount_cents),
+      posting_date: b.posting_date, actor, evidence: b.evidence, bank_transaction_id: b.bank_transaction_id || null });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_input', 'invalid_state', 'period_closed', 'control_account'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[books] accrual payment clearing failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message });
+  }
+});
+
 router.get('/coa', async (req, res) => {
   try {
     const { community_id, account_type, include_inactive } = req.query;
