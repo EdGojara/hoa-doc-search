@@ -32,7 +32,8 @@ const aug = computeInterest({ rows, tenures: ten, properties: props, runDate: '2
 const it = (r, tid) => r.items.find((i) => i.tenure_id === tid);
 check('10% / 12 on assessment principal only (never on prior interest or late fees): $1,425 -> $11.88', it(aug, 't1').interest_cents === 1188 && it(aug, 't1').eligible_principal_cents === 142500);
 check('a former owner is never charged; the new owner of the lot has no principal of its own', !it(aug, 't3old') && !it(aug, 't3'));
-check('attorney fees and a payment plan are exceptions (proposed, not charged by default)', it(aug, 't2').exception && it(aug, 't4').exception && !it(aug, 't1').exception);
+check('attorney fees are an exception (proposed, not charged by default)', it(aug, 't2').exception && !it(aug, 't1').exception);
+check('a payment plan is charged under the policy (Ed 2026-11-29): flagged, not an exception', !it(aug, 't4').exception && it(aug, 't4').flags.some((f) => f.code === 'payment_plan') && it(aug, 't4').interest_cents > 0);
 check('a brought-forward balance with no owner is ignored, not an unmatched receipt', aug.unmatched.length === 0);
 const sep = computeInterest({ rows, tenures: ten, properties: props, runDate: '2026-09-01', cutoverDate: '2026-08-01', settings: S });
 check('receipts before the run date apply to delinquent assessments first: $1,425 - $500 = $925 -> $7.71', it(sep, 't1').eligible_principal_cents === 92500 && it(sep, 't1').interest_cents === 771);
