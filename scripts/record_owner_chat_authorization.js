@@ -132,7 +132,10 @@ async function main() {
     if (prior.status !== 'requested') throw new Error(`request ${existing} is ${prior.status}; only an open request is authorized`);
     const AC = require('../lib/authorization/actions');
     const act = AC.actionForScope(prior.scope);
-    if (!act || !act.executable) throw new Error(`${prior.scope} is not executable through an authorization`);
+    // A policy change is not an executable action; it applies through delegated_authority_apply_authorized,
+    // the same path the direct (non-request) mode uses for this scope (Ed 2026-11-28: requests are
+    // channel-independent, migration 597).
+    if (prior.scope !== 'delegated_authority_policy' && (!act || !act.executable)) throw new Error(`${prior.scope} is not executable through an authorization`);
     a.scope = prior.scope;
   } else if (!SCOPES.includes(a.scope)) throw new Error(`--scope must be one of ${SCOPES.join(', ')}`);
   const items = prior ? prior.items : parseItems(a.items);
