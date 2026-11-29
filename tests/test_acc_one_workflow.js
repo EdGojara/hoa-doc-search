@@ -99,10 +99,14 @@ const related = { type: 'acc_decision', id: 'c1', authority: 'acc_decision_autho
 (async () => {
   console.log('\nThe shared reply: in thread, once, files fail closed, guarded, recorded');
   {
-    const db = fakeDb({ email_messages: [{ id: 'in-1', internet_message_id: IMID, direction: 'inbound', community_id: 'comm-1', resolved_property_id: 'prop-1', extracted: {} }] });
+    // The same inbound reached two mailboxes; neither copy was resolved to a property at ingest.
+    const db = fakeDb({ email_messages: [
+      { id: 'in-0', mailbox: 'info@bedrocktx.com', internet_message_id: IMID, direction: 'inbound', community_id: 'comm-1', conversation_id: 'conv-info', extracted: {} },
+      { id: 'in-1', mailbox: ANNIE, internet_message_id: IMID, direction: 'inbound', community_id: 'comm-1', conversation_id: 'conv-annie', extracted: {} }] });
     const g = mailbox(); const e = engine(db, g);
-    const r1 = await R.reply({ persona: 'annie', inbound, body: 'Thank you for getting back to me.', key: 'acc_decision:c1', attachments: letter, related, engine: e });
+    const r1 = await R.reply({ persona: 'annie', inbound, body: 'Thank you for getting back to me.', key: 'acc_decision:c1', attachments: letter, related: { ...related, property_id: 'prop-1', contact_id: 'contact-1' }, engine: e });
     check('a native reply in the original thread was created and sent', g.M.created === 1 && g.M.sends === 1 && R.sent(r1), JSON.stringify(r1));
+    check('the sent message id is returned before Sent Items verification (for the finalization record)', /^<sent-d-1@/.test(r1.internet_message_id || ''), JSON.stringify(r1));
     const draft = Object.values(g.M.msgs)[0];
     check('the formal letter and the signature are on the reply', draft.attachments.some((a) => a.name === 'EXA-ARC-2026-0001.pdf') && draft.attachments.some((a) => a.name === 'headshot.png'));
     const r2 = await R.reply({ persona: 'annie', inbound, body: 'Thank you for getting back to me.', key: 'acc_decision:c1', attachments: letter, related, engine: e });
@@ -111,7 +115,8 @@ const related = { type: 'acc_decision', id: 'c1', authority: 'acc_decision_autho
     check('the receipt names its entity and files', rcpt.related_type === 'acc_decision' && rcpt.related_id === 'c1' && rcpt.attachments[0].storage_path === 'acc_decisions/c1/letter.pdf' && rcpt.policy.direct === true);
     await e.verify(await (async () => (await db.from('outbound_email_drafts').select('*').eq('id', rcpt.id).single()).data)());
     const out = db.T.email_messages.find((m) => m.direction === 'outbound');
-    check('verified in Sent Items and recorded on the homeowner record (property, case, in-reply-to)', out && out.resolved_property_id === 'prop-1' && out.extracted.related.id === 'c1' && out.extracted.in_reply_to === IMID && db.T.outbound_email_drafts[0].status === 'sent', JSON.stringify(out));
+    check('verified in Sent Items and recorded on the homeowner record (property, contact, case, in-reply-to)', out && out.resolved_property_id === 'prop-1' && out.resolved_contact_id === 'contact-1' && out.extracted.related.id === 'c1' && out.extracted.in_reply_to === IMID && db.T.outbound_email_drafts[0].status === 'sent', JSON.stringify(out));
+    check("the record carries the conversation of the teammate's own mailbox copy", out && out.conversation_id === 'conv-annie', out && out.conversation_id);
   }
   {
     const db = fakeDb(); const g = mailbox({ dropAttachment: true }); const e = engine(db, g);
