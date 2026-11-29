@@ -845,6 +845,76 @@ router.get('/communities/:communityId/builders', async (req, res) => {
 });
 
 // ----------------------------------------------------------------------------
+// Bedrock credit memos (migration 614, lib/billing/credit_memos). A credit memo is
+// the append-only correction to an issued invoice; the invoice itself never changes.
+// Every invoice view carries its credits and net. Before 614 is applied the credit
+// lookup fails and the views fall back to the invoice alone, saying so in the log.
+// ----------------------------------------------------------------------------
+const CreditMemos = require('../lib/billing/credit_memos');
+async function withCredits(invoices) {
+  try {
+    const memos = await CreditMemos.memosForInvoices(supabase, invoices.map((i) => i.id));
+    return invoices.map((i) => CreditMemos.netInvoice(i, memos.get(i.id) || []));
+  } catch (e) {
+    console.warn('[billing] credit memos unavailable; invoices shown without credits:', e.message);
+    return invoices.map((i) => ({ ...i, credits_unavailable: true }));
+  }
+}
+async function hasCreditMemo(invoiceId) {
+  const { data, error } = await supabase.from('bedrock_credit_memos').select('id').eq('invoice_id', invoiceId).limit(1);
+  if (error) { if (!/does not exist|schema cache/i.test(error.message)) console.warn('[billing] credit memo check failed:', error.message); return false; }
+  return (data || []).length > 0;
+}
+
+// POST /api/billing/invoices/:invoiceId/credit-memos   (owner only)
+// body: { amount_cents, memo_date, reason, evidence: {...}, link_vendor_credit_id?, credit_account_id?, idempotency_key?, dry_run? }
+// link_vendor_credit_id: the association already recorded this credit (ap_vendor_credits); the memo posts nothing there.
+router.post('/invoices/:invoiceId/credit-memos', express.json(), async (req, res) => {
+  const { requireOwner } = require('./_require_admin');
+  const owner = await requireOwner(req, res); if (!owner) return;
+  const b = req.body || {};
+  try {
+    const out = await CreditMemos.recordCreditMemo(supabase, {
+      invoiceId: req.params.invoiceId, amountCents: Number(b.amount_cents), memoDate: b.memo_date, reason: b.reason, evidence: b.evidence,
+      actorName: owner.email || (owner.profile && owner.profile.email) || 'owner', actorUserId: owner.id || null,
+      linkVendorCreditId: b.link_vendor_credit_id || null, creditAccountId: b.credit_account_id || null, idempotencyKey: b.idempotency_key || null, dryRun: !!b.dry_run,
+    });
+    res.json(out);
+  } catch (e) {
+    const status = e.code === 'not_found' ? 404 : e.code === 'invalid_input' ? 400 : 500;
+    if (status === 500) console.error('[billing] credit memo failed:', e.message);
+    res.status(status).json({ error: e.message, problems: e.problems || undefined, plan: e.plan || undefined });
+  }
+});
+
+// GET /api/billing/revenue-receivable?period_start=YYYY-MM-DD&period_end=YYYY-MM-DD[&community_id=]
+// Bedrock's revenue for the period (invoices less credit memos issued in it) and its receivable at
+// period end (open issued invoices net of their credits), by association.
+router.get('/revenue-receivable', async (req, res) => {
+  try {
+    const start = String(req.query.period_start || '').slice(0, 10);
+    const end = String(req.query.period_end || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) return res.status(400).json({ error: 'period_start_and_period_end_required' });
+    const invoices = [];
+    for (let from = 0; ; from += 1000) {
+      let q = supabase.from('invoices').select('id, community_id, invoice_number, invoice_type, status, total, invoice_date, service_period_start, community:communities(name)')
+        .eq('management_company_id', BEDROCK_MGMT_CO_ID).in('invoice_type', ['fixed', 'activity']).lte('invoice_date', end).order('id').range(from, from + 999);
+      if (req.query.community_id) q = q.eq('community_id', req.query.community_id);
+      const { data, error } = await q;
+      if (error) throw error;
+      invoices.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    const byInv = await CreditMemos.memosForInvoices(supabase, invoices.map((i) => i.id));
+    const memos = [...byInv.values()].flat();
+    res.json(CreditMemos.revenueAndReceivable({ invoices, memos, start, end }));
+  } catch (err) {
+    console.error('[billing] /revenue-receivable failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ----------------------------------------------------------------------------
 // GET /api/billing/invoices?status=draft&limit=50&community_id=...
 // ----------------------------------------------------------------------------
 router.get('/invoices', async (req, res) => {
@@ -871,7 +941,7 @@ router.get('/invoices', async (req, res) => {
 
     const { data, error } = await q;
     if (error) throw error;
-    res.json({ invoices: data || [] });
+    res.json({ invoices: await withCredits(data || []) });
   } catch (err) {
     console.error('[billing] /invoices failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -900,7 +970,10 @@ router.post('/invoices/:invoiceId/void', async (req, res) => {
       return res.status(400).json({ error: 'Invoice is already void' });
     }
     if (existing.status === 'paid') {
-      return res.status(400).json({ error: 'Cannot void a paid invoice. Issue a credit instead.' });
+      return res.status(400).json({ error: 'Cannot void a paid invoice. Issue a credit memo instead.' });
+    }
+    if (await hasCreditMemo(invoiceId)) {
+      return res.status(400).json({ error: 'This invoice has a credit memo; it is the issued record and is never voided. Issue another credit memo instead.' });
     }
 
     const { data: updated, error: updErr } = await supabase
@@ -1301,6 +1374,7 @@ router.delete('/invoices/:invoiceId', async (req, res) => {
         error: `Only draft invoices can be deleted. This one is '${existing.status}' — void it instead to keep the record.`
       });
     }
+    if (await hasCreditMemo(invoiceId)) return res.status(400).json({ error: 'This invoice has a credit memo and is never deleted.' });
     // Remove line items explicitly (in case the FK isn't ON DELETE CASCADE),
     // then the invoice (invoice_events cascade on the invoice FK).
     await supabase.from('invoice_line_items').delete().eq('invoice_id', invoiceId);
@@ -1344,6 +1418,10 @@ router.put('/invoices/:invoiceId/line-items', async (req, res) => {
       return res.status(400).json({
         error: `Cannot edit line items on invoice with status '${invoice.status}'. Only draft, review, or sent invoices are editable.`
       });
+    }
+
+    if (await hasCreditMemo(invoiceId)) {
+      return res.status(400).json({ error: 'This invoice has a credit memo: the issued invoice is never changed. Issue another credit memo instead.' });
     }
 
     // Replace existing items. Simpler than diffing — invoice is in draft state.
@@ -1769,10 +1847,12 @@ router.get('/invoices/:invoiceId', async (req, res) => {
       .order('occurred_at', { ascending: true });
     if (evErr) throw evErr;
 
+    const [credited] = await withCredits([invoice]);
     res.json({
-      invoice,
+      invoice: credited,
       line_items: lineItems || [],
-      events: events || []
+      events: events || [],
+      credit_memos: credited.credit_memos || [],
     });
   } catch (err) {
     console.error('[billing] /invoices/:id failed:', err.message);
