@@ -40,6 +40,7 @@ const path = require('path');
 const P = require('../lib/banking/newfirst_payor_file');
 const { lockboxFor, remittanceNumber } = require('../lib/payments/lockbox');
 const { holdFromState } = require('../lib/payments/legal_hold');
+const { ownerDisplayName } = require('../lib/contacts/owner_display_name');
 
 const BOOLEAN = new Set(['association-id-pending']);
 function args(argv = process.argv.slice(2)) {
@@ -87,7 +88,7 @@ async function forCommunity(s, name, o, today) {
 
   const rows = owners.map((w) => {
     const hold = holdFromState(stateBy.get(w.property_id) || null);
-    return { ref: w.property_id, remittance: remittanceNumber(w), name: w.owner_name, association_id: assocId, stop: false, _hold: hold, _state: (stateBy.get(w.property_id) || {}).state || null };
+    return { ref: w.property_id, remittance: remittanceNumber(w), name: ownerDisplayName(w.owner_name), association_id: assocId, stop: false, _hold: hold, _state: (stateBy.get(w.property_id) || {}).state || null };
   });
   const payor = P.buildPayorFile(rows, { pendingAssociation: pending });
   const stopRows = rows.filter((r) => r._hold).map((r) => ({ ...r, stop: true }));
