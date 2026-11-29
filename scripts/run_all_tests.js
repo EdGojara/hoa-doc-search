@@ -505,6 +505,8 @@ const CHECKS = [
   'tests/test_close_policy.js',
   'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
   'tests/test_expense_subledgers.js',        // accrued / prepaid expense subsidiary ledgers (Ed 2026-11-29, migration 609)
+  'tests/test_recognition_schedule_standing.js', // Kat approves supported draft recognition schedules under standing authority (Ed 2026-11-29)
+  'tests/test_ap_restore.js',               // restore a bill voided in error; attach a payment already in the GL (migration 610)
   'tests/test_gl_activity.js',               // one reporting source + cross-report consistency to the cent (Ed 2026-11-29)
   'tests/test_offset_recorded.js',           // an offset entry no longer records a bank line; autodraft cash account from the bank line (2026-11-29)
   'tests/test_ap_payment_void.js',           // ACH/autodraft payment void through the engine (2026-11-29)

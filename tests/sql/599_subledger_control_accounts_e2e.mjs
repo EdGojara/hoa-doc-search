@@ -32,13 +32,14 @@ const F5 = '604_engine_remaining_writers.sql';
 const F6 = '605_ap_records_only_closeout.sql';
 const F7 = '608_ap_fee_state_and_vendor_credits.sql';
 const F8 = '609_expense_subledgers.sql';
+const F9 = '610_ap_restore_and_attach_payment.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F5, F4, F6, F7, F8]) {
+for (const f of [F1, F2, F3, F5, F4, F6, F7, F8, F9]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -482,6 +483,61 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   const sub2100 = Number((await q1(`SELECT coalesce(sum(g.amount_cents), 0)::bigint AS s FROM gl_subledger_details g WHERE g.account_id = $1`, [ACC])).s);
   check('609: both subsidiary ledgers equal their GL accounts', gl1410 === await sbal() && gl2100 === sub2100, JSON.stringify({ gl1410, gl2100, sub2100 }));
   check('609: the homeowner engine still runs (owner positions unaffected)', !!(await post({ lines: [{ account_id: W[4000], credit_cents: 100 }], owner_items: [{ property_id: p1, amount_cents: 100, charge_category: 'assessment', txn_type: 'charge', description: 'Assessment' }] })).entry);
+}
+
+// ---- 610: restore a bill voided in error (through the engine); attach a payment already in the GL (posting nothing)
+{
+  await db.exec(`ALTER TABLE journal_entries ADD COLUMN IF NOT EXISTS prior_period_through date;
+    ALTER TABLE ap_payments ADD COLUMN IF NOT EXISTS check_number text; ALTER TABLE ap_payments ADD COLUMN IF NOT EXISTS bank_account_id uuid;`);
+  const plan610 = await A.planMigration({ ...ctx, filename: F9 });
+  const r610 = await A.applyMigration({ ...ctx, planToken: plan610.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ610', JSON.stringify(r610.detail && r610.detail.objects));
+  check('610 apply: applied and verified through the tool', plan610.status === 'ready' && r610.status === 'applied', JSON.stringify({ s: plan610.status, p: plan610.preflight, e: plan610.error, r: r610.status, re: r610.error, d: r610.detail && r610.detail.problems }).slice(0, 2500));
+  const VEN2 = (await q1(`INSERT INTO vendors (name) VALUES ('Landscape vendor (e2e)') RETURNING id`)).id;
+  const bill = async (id, total, date = '2026-09-02') => post({ posting_date: date, source_module: 'ap_invoice', lines: [{ account_id: W[4000], debit_cents: total }, { account_id: W[2000], credit_cents: total, ap_invoice_id: id }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id, community_id: WV, vendor_id: VEN2, total_cents: total, status: 'approved', invoice_date: date } }], updates: [{ table: 'ap_invoices', id, set: { posting_journal_entry_id: '$JE' } }] } });
+  // 1) a bill voided "as a duplicate" with no original
+  const vb = '71111111-2222-4333-8444-555555555555';
+  const vj = await bill(vb, 616478);
+  await q1(`SELECT gl_void_entry($1, 'Duplicate', '2026-09-03', $2, 'T-VOID-610') AS r`, [vj.entry.id, per]);
+  check('610: the bill is voided with its entry (the starting point)', (await q1(`SELECT status FROM ap_invoices WHERE id = $1`, [vb])).status === 'voided');
+  const restore = (o = {}) => post({ posting_date: '2026-09-10', source_module: 'ap_invoice', prior_period_through: o.ppt === undefined ? '2026-08-31' : o.ppt,
+    lines: [{ account_id: W[4000], debit_cents: o.amt || 616478 }, { account_id: W[2000], credit_cents: o.amt || 616478, ap_invoice_id: vb }],
+    ap: { updates: [{ table: 'ap_invoices', id: vb, set: { status: 'awaiting_approval', voided_at: null, voided_reason: null, posting_journal_entry_id: '$JE' } }],
+      after_inserts: [{ table: 'ap_invoice_restorations', row: { community_id: WV, invoice_id: vb, restoring_journal_entry_id: '$JE', voided_journal_entry_id: vj.entry.id, voided_reason: 'Duplicate', actor: 'ai-team:amanda', reason: 'voided in error; no original exists and the vendor sent a past-due notice', evidence: { notice: 'past-due notice', original: 'none found' } } }] } });
+  const err = async (f) => { try { await f(); return null; } catch (e) { return e.message; } };
+  check('610: a prior-period flag on or after the posting date is refused', /is not before the posting date/.test(await err(() => restore({ ppt: '2026-09-10' })) || ''));
+  check('610: a restoration whose entry does not credit AP the bill total is refused (nothing changes)', /not its total/.test(await err(() => restore({ amt: 600000 })) || '') && (await q1(`SELECT status FROM ap_invoices WHERE id = $1`, [vb])).status === 'voided');
+  const rj = await restore();
+  const inv = await q1(`SELECT status, posting_journal_entry_id FROM ap_invoices WHERE id = $1`, [vb]);
+  check('610: the bill is restored by its new posting (back in AP), the original void untouched and linked', inv.status === 'awaiting_approval' && inv.posting_journal_entry_id === rj.entry.id
+    && (await q1(`SELECT status FROM journal_entries WHERE id = $1`, [vj.entry.id])).status === 'voided'
+    && !!(await q1(`SELECT 1 AS ok FROM ap_invoice_restorations WHERE invoice_id = $1 AND voided_journal_entry_id = $2 AND restoring_journal_entry_id = $3 AND evidence ? 'notice'`, [vb, vj.entry.id, rj.entry.id])));
+  check('610: the restoring entry carries prior_period_through (its service period ended before)', (await q1(`SELECT prior_period_through::text AS d FROM journal_entries WHERE id = $1`, [rj.entry.id])).d === '2026-08-31');
+  check('610: a restoration record is never written outside the engine, and is permanent', /only through the posting engine/.test(await tryErr(`INSERT INTO ap_invoice_restorations (community_id, invoice_id, restoring_journal_entry_id, actor, reason, evidence) VALUES ('${WV}', '${vb}', '${rj.entry.id}', 'x', 'xxxxxxxxxxxx', '{"a":1}')`) || '')
+    && /permanent/.test(await tryErr(`DELETE FROM ap_invoice_restorations`) || ''));
+  // 2) a payment already in the GL: Dr AP / Cr cash posted before the engine, three bills still open
+  const b1 = '72111111-2222-4333-8444-555555555551', b2 = '72111111-2222-4333-8444-555555555552', b3 = '72111111-2222-4333-8444-555555555553';
+  await bill(b1, 21000); await bill(b2, 535000); await bill(b3, 29856);
+  await db.exec(`ALTER TABLE journal_entry_lines DISABLE TRIGGER trg_gl_control_jel; ALTER TABLE journal_entry_lines DISABLE TRIGGER trg_gl_entry_tie_jel;`);
+  const pj = (await q1(`INSERT INTO journal_entries (community_id, period_id, posting_date, reference, description, source_module, total_debits_cents, total_credits_cents, status) VALUES ($1, $2, '2026-10-01', 'T-PRE-ENGINE-PAY', 'Check 30 (pre-engine)', 'bank_reconciliation', 585856, 585856, 'posted') RETURNING id`, [WV, per])).id;
+  const pl = (await q1(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents, credit_cents) VALUES ($1, 1, $2, 585856, 0) RETURNING id`, [pj, W[2000]])).id;
+  await db.query(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents, credit_cents) VALUES ($1, 2, $2, 0, 585856)`, [pj, W[1000]]);
+  await db.exec(`ALTER TABLE journal_entry_lines ENABLE TRIGGER trg_gl_control_jel; ALTER TABLE journal_entry_lines ENABLE TRIGGER trg_gl_entry_tie_jel;`);
+  const attach = (apps, extra = {}) => tryErr(`SELECT gl_ap_attach_payment('${JSON.stringify({ community_id: WV, journal_entry_line_id: pl, payment: { payment_method: 'check', check_number: '30', payment_date: '2026-10-01' }, applications: apps, actor: 'ai-team:amanda', reason: 'the bank reconciliation posted check 30 straight to AP', evidence: { bank_line: 'check 30 10/1', bills: 3 }, ...extra })}'::jsonb)`);
+  const apps = [{ invoice_id: b1, applied_cents: 21000 }, { invoice_id: b2, applied_cents: 535000 }, { invoice_id: b3, applied_cents: 29856 }];
+  check('610: applications that do not equal the payment line are refused', /must be equal/.test(await attach(apps.slice(0, 2)) || ''));
+  check('610: an attachment without evidence is refused', /evidence is required/.test(await attach(apps, { evidence: {} }) || ''));
+  check('610: more than a bill has open is refused', /cents open/.test(await attach([{ invoice_id: b1, applied_cents: 556000 }, { invoice_id: b3, applied_cents: 29856 }]) || ''));
+  const jeBefore = Number((await q1(`SELECT count(*)::int AS n FROM journal_entries`)).n);
+  check('610: the payment is attached to its three bills', !(await attach(apps)));
+  const paid = (await db.query(`SELECT id, status, amount_paid_cents FROM ap_invoices WHERE id = ANY($1) ORDER BY id`, [[b1, b2, b3]])).rows;
+  check('610: posting nothing: the bills are paid from the subsidiary ledger, the entry gains its AP detail, no new entry', paid.every((r) => r.status === 'paid')
+    && Number((await q1(`SELECT count(*)::int AS n FROM journal_entries`)).n) === jeBefore
+    && Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE journal_entry_line_id = $1 AND kind = 'ap_payment'`, [pl])).s) === 585856
+    && (await q1(`SELECT payment_method, check_number, amount_cents::bigint AS a FROM ap_payments WHERE posting_journal_entry_id = $1`, [pj])).check_number === '30');
+  check('610: the same payment cannot be attached twice', /already/.test(await attach(apps) || ''));
+  check('610: attachment records are permanent', /permanent/.test(await tryErr(`DELETE FROM ap_payment_attachments`) || ''));
 }
 
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to
