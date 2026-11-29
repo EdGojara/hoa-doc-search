@@ -26,13 +26,14 @@ const require = createRequire(import.meta.url);
 const A = require(`${REPO}/lib/migrations/apply_one.js`);
 const F1 = '599_subledger_control_accounts.sql';
 const F2 = '600_subledger_control_enforcement.sql';
+const F3 = '602_owner_position_unstamped_rows.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2]) {
+for (const f of [F1, F2, F3]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -64,7 +65,7 @@ await db.exec(`
   CREATE TABLE journal_entry_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), journal_entry_id uuid NOT NULL REFERENCES journal_entries(id), line_number int NOT NULL, account_id uuid NOT NULL REFERENCES chart_of_accounts(id),
     fund_id uuid, debit_cents bigint NOT NULL DEFAULT 0, credit_cents bigint NOT NULL DEFAULT 0, memo text, property_id uuid, vendor_id uuid, bank_account_id uuid, created_at timestamptz DEFAULT now());
   CREATE TABLE properties (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, trusted_account_number text);
-  CREATE TABLE ownership_tenures (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, property_id uuid NOT NULL REFERENCES properties(id), kind text DEFAULT 'owner', start_date date NOT NULL, end_date date, vantaca_account_id text);
+  CREATE TABLE ownership_tenures (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, property_id uuid NOT NULL REFERENCES properties(id), kind text DEFAULT 'owner', start_date date, end_date date, vantaca_account_id text);
   CREATE TABLE property_ownerships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), property_id uuid, contact_id uuid, tenure_id uuid, is_primary boolean DEFAULT true, start_date date);
   CREATE TABLE transaction_upload_batches (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), management_company_id uuid NOT NULL, community_id uuid NOT NULL, period_label text NOT NULL, as_of_date date NOT NULL,
     source_format text NOT NULL DEFAULT 'csv', row_count int NOT NULL DEFAULT 0, account_count int NOT NULL DEFAULT 0, total_charges_cents bigint, total_payments_cents bigint,
@@ -240,6 +241,25 @@ const hl = (await q1(`SELECT gl_record_history_links($1::jsonb) AS r`, [JSON.str
 const hl2 = (await q1(`SELECT gl_record_history_links($1::jsonb) AS r`, [JSON.stringify({ created_by: 'e2e', links: [{ journal_entry_line_id: cl, homeowner_transaction_id: hr, amount_cents: 7000, kind: 'conversion_support', basis: 'conversion row' }] })])).r;
 check('history link recorded once (idempotent)', hl.linked === 1 && hl2.linked === 0 && hl2.already_linked === 1);
 check('detail is append-only', /permanent/.test(await tryErr(`DELETE FROM gl_subledger_details`) || '') && /posting engine/.test(await tryErr(`SET trusted.gl_subledger_writer = 'off'; INSERT INTO gl_subledger_details (community_id, journal_entry_id, journal_entry_line_id, account_id, position, kind, tenure_id, amount_cents, created_by) VALUES ('${WV}', '${cj}', '${cl}', '${W[1300]}', 'receivable', 'history_link', '${t2}', 1, 'x')`) || ''));
+
+// ---- 602: an owner's unstamped rows and tenures with no recorded start
+const nsP = await prop(); const nsT = (await q1(`INSERT INTO ownership_tenures (community_id, property_id, start_date, vantaca_account_id) VALUES ($1, $2, NULL, 'VNS') RETURNING id`, [WV, nsP])).id;
+const nsB = (await q1(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ($1, $2, 'conv', '2026-07-31', 'committed') RETURNING id`, [MC, WV])).id;
+await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, tenure_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 0, $2, 'VNS', $3, $4, '2026-07-31', 'bf', 'balance_brought_forward', 159628)`, [nsB, WV, nsP, nsT]);
+await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 1, $2, 'VNS', $3, '2026-08-24', 'deposit register payment, no tenure stamp', 'payment', -156064)`, [nsB, WV, nsP]);
+const before602 = await q1(`SELECT * FROM gl_owner_position($1, '2026-11-30')`, [nsT]);
+check('599 as written: an unstamped payment of a tenure with no recorded start is missed (the defect 602 fixes)', Number(before602.due_cents) === 159628);
+const plan602 = await A.planMigration({ ...ctx, filename: F3 });
+const r602 = await A.applyMigration({ ...ctx, planToken: plan602.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+check('602 apply: applied and verified through the tool', plan602.status === 'ready' && r602.status === 'applied', JSON.stringify({ s: plan602.status, p: plan602.preflight, r: r602.status, e: r602.error, d: r602.detail && { problems: r602.detail.problems, verify: r602.detail.verify } }).slice(0, 2000));
+const after602 = await q1(`SELECT * FROM gl_owner_position($1, '2026-11-30')`, [nsT]);
+check('602: the owner position includes the unstamped payment (owner owes 35.64, not 1,596.28)', Number(after602.due_cents) === 3564);
+check('602: a lot whose only tenure has no recorded start resolves to it', (await q1(`SELECT gl_owner_tenure($1, '2026-11-28') AS t`, [nsP])).t === nsT);
+x = await post({ posting_date: '2026-11-28', source_module: 'payment_intake', lines: [{ account_id: W[1000], debit_cents: 10000 }], owner_items: [{ property_id: nsP, amount_cents: -10000, charge_category: 'payment', txn_type: 'payment', receipt: { source_system: 'check', source_reference: 'CHK-NS' } }] });
+check('602: a receipt for that owner pays the 35.64 receivable and the rest is prepaid', net(await lines(x.entry.id), '1300') === -3564 && net(await lines(x.entry.id), '2400') === -6436);
+const vP = await prop(); const vT = await tenure(vP); await db.query(`UPDATE ownership_tenures SET vantaca_account_id = 'VONLY' WHERE id = $1`, [vT]);
+await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 2, $2, 'VONLY', '2026-07-31', 'no property', 'credit', -2500)`, [nsB, WV]);
+check('602: a row with no property but the one tenure carrying its Vantaca account belongs to that tenure', Number((await q1(`SELECT * FROM gl_owner_position($1, '2026-11-30')`, [vT])).due_cents) === -2500);
 
 // ---- 600: enforcement
 const plan2 = await A.planMigration({ ...ctx, filename: F2 });

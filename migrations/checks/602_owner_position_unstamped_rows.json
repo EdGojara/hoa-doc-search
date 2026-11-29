@@ -1,0 +1,30 @@
+{
+  "migration": "602_owner_position_unstamped_rows.sql",
+  "summary": "Follow-up to 599 (control accounts): the engine's owner position now finds every row of an owner, the same rule the close controls and Kat's check use. A tenure with no recorded start covers every date up to its end (gl_owner_tenure required start_date <= date, so about half the tenures in four associations covered no date and their unstamped rows were left out of the owner's position); a row with no property belongs to the one tenure carrying its Vantaca account. Replaces gl_owner_tenure, gl_row_owner(uuid, uuid, date) and gl_owner_position; adds gl_row_owner(uuid, uuid, date, text, uuid). No rows change. Apply right after 599 and before 600.",
+  "requires": ["599_subledger_control_accounts.sql"],
+  "preflight": [
+    { "name": "599 is applied (the owner position exists)", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_owner_position'", "expect": 1 },
+    { "name": "the five-argument row owner does not exist yet", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_row_owner' AND pronargs = 5", "expect": 0 }
+  ],
+  "expected_changes": [
+    "gl_owner_tenure: a tenure with no recorded start covers every date up to its end; the latest start wins, ties by id.",
+    "gl_owner_position: an owner's rows are its stamped rows plus every unstamped row whose owner (gl_row_owner) is that tenure, by property and date or by the Vantaca account one tenure carries.",
+    "Adds gl_row_owner(uuid, uuid, date, text, uuid) (service_role); gl_row_owner(uuid, uuid, date) uses the corrected tenure rule.",
+    "No rows change."
+  ],
+  "objects": {
+    "added": [],
+    "changed": ["function:gl_owner_position", "function:gl_owner_tenure", "function:gl_row_owner"],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "journal_entries", "order_by": "id" },
+    { "table": "homeowner_transactions", "order_by": "id" },
+    { "table": "gl_subledger_details", "order_by": "id" }
+  ],
+  "verify": [
+    { "name": "a tenure with no recorded start can cover a date", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_owner_tenure' AND prosrc LIKE '%start_date IS NULL OR%'", "expect": 1 },
+    { "name": "the owner position uses the row-owner rule", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_owner_position' AND prosrc LIKE '%gl_row_owner(NULL, h.property_id, h.transaction_date, h.vantaca_account_id, h.community_id)%'", "expect": 1 }
+  ]
+}
