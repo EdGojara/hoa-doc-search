@@ -27,13 +27,14 @@ const A = require(`${REPO}/lib/migrations/apply_one.js`);
 const F1 = '599_subledger_control_accounts.sql';
 const F2 = '600_subledger_control_enforcement.sql';
 const F3 = '602_owner_position_unstamped_rows.sql';
+const F4 = '603_gl_post_entry_header_totals.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3]) {
+for (const f of [F1, F2, F3, F4]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -289,5 +290,19 @@ check('600: the engine still voids', v2.original_entry.status === 'voided');
 const at2 = await tryErr(`SELECT gl_attach_owner_row('${JSON.stringify({ journal_entry_line_id: legLine, property_id: p1, amount_cents: 1, evidence: { basis: 'certified fee posted without its owner row' } })}'::jsonb)`);
 check('600: attach stays bounded', /without owner detail/.test(at2 || ''));
 
+// ---- 603: production's journal_entries checks (migration 170: totals balance and are > 0). 599's
+// gl_post_entry inserted its draft header at 0 / 0, which production refuses; this world lacked the check.
+await db.exec(`ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_total_debits_cents_check CHECK (total_debits_cents > 0) NOT VALID`);
+await db.exec(`ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_totals_balance_check CHECK (total_debits_cents = total_credits_cents) NOT VALID`);
+const e603 = (ref, cents) => JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-11-28', reference: ref, description: 'test', source_module: 'manual', created_by: 'e2e', lines: [{ account_id: W[1000], debit_cents: cents }, { account_id: W[1000], credit_cents: cents }] });
+{ const e = await tryErr(`SELECT gl_post_entry('${e603('T-603-A', 700)}'::jsonb)`);
+  check('603: before the fix, every engine posting is refused by the production header check', /journal_entries_total_debits_cents_check/.test(e || ''), e); }
+const plan603 = await A.planMigration({ ...ctx, filename: F4 });
+const r603 = await A.applyMigration({ ...ctx, planToken: plan603.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+check('603 apply: applied and verified through the tool', plan603.status === 'ready' && r603.status === 'applied', JSON.stringify({ s: plan603.status, p: plan603.preflight, r: r603.status, e: r603.error, d: r603.detail && { problems: r603.detail.problems, verify: r603.detail.verify } }).slice(0, 800));
+{ const ok = await q1(`SELECT gl_post_entry($1::jsonb) AS r`, [e603('T-603-B', 700)]);
+  check('603: after the fix the entry posts with its real totals', ok.r.entry.status === 'posted' && Number(ok.r.entry.total_debits_cents) === 700 && Number(ok.r.entry.total_credits_cents) === 700, JSON.stringify(ok.r.entry)); }
+{ const e = await tryErr(`SELECT gl_post_entry('${e603('T-603-C', 0)}'::jsonb)`);
+  check('603: a zero-total entry is still refused', !!e, e); }
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
