@@ -14,7 +14,7 @@ const money = (c) => (c == null ? 'n/a' : (Number(c) < 0 ? '-' : '') + '$' + (Ma
 (async () => {
   const args = process.argv.slice(2);
   const ji = args.indexOf('--json'); const jsonOut = ji >= 0 ? args[ji + 1] : null;
-  const months = args.filter((a, i) => /^\d{4}-\d{2}-\d{2}$/.test(a) && i !== ji + 1);
+  const months = args.filter((a, i) => /^\d{4}-\d{2}-\d{2}$/.test(a) && (ji < 0 || i !== ji + 1));
   if (!months.length) { console.error('usage: bank_rec_standard_dryrun.js <period_end>... [--json file]'); process.exit(2); }
   const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
   const all = [];
