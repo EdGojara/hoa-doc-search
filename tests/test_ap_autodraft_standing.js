@@ -28,6 +28,17 @@ check('a posting that is exactly its own accrual is fine', !AD.draftChecks(facts
 check('an approved, accrued bill is recorded (the existing path)', AD.draftChecks(facts({ bill: bill({ status: 'approved', posting_journal_entry_id: 'j9', is_ach_autopay: true }), accrual: { own: true } })).mode === 'record');
 check('a paid or voided bill is never recorded again', AD.draftChecks(facts({ bill: bill({ status: 'paid' }) })).problems.length > 0 && AD.draftChecks(facts({ bill: bill({ status: 'voided' }) })).problems.length > 0);
 
+// card purchases (2026-11-29): paid at the point of sale, often before the invoice is dated
+const cardBill = bill({ vendors: { name: 'Sky High Signs' }, invoice_date: '2026-10-10', due_date: '2026-11-09' });
+const cardLine = line({ posting_date: '2026-09-24', description: 'POS PURCHASE SKY HIGH SIGNS HOUSTON TX' });
+check('a card purchase 16 days before the invoice date, naming the vendor, is accepted', !AD.draftChecks(facts({ bill: cardBill, line: cardLine })).problems.length, JSON.stringify(AD.draftChecks(facts({ bill: cardBill, line: cardLine }))));
+check('the same timing on a non-card line is still outside the window', AD.draftChecks(facts({ bill: cardBill, line: line({ posting_date: '2026-09-24', description: 'ACH DEBIT SKY HIGH SIGNS' }) })).problems.some((p) => /date window/.test(p)));
+check('a card purchase more than 30 days before the invoice date is outside the window', AD.draftChecks(facts({ bill: cardBill, line: line({ ...cardLine, posting_date: '2026-09-05' }) })).problems.some((p) => /date window/.test(p)));
+check('a card purchase before the invoice must name the vendor', AD.draftChecks(facts({ bill: cardBill, line: line({ ...cardLine, description: 'POS PURCHASE 4411' }), priorDraftBills: 3 })).problems.some((p) => /name the vendor/.test(p)));
+check('a card purchase must still match the amount exactly', AD.draftChecks(facts({ bill: cardBill, line: line({ ...cardLine, amount_cents: -9816 }) })).problems.some((p) => /open amount/.test(p)));
+check('a card purchase still runs every duplicate check', AD.draftChecks(facts({ bill: cardBill, line: cardLine, duplicates: 1 })).problems.some((p) => /same vendor/.test(p)) && AD.draftChecks(facts({ bill: cardBill, line: cardLine, lineRecorded: 'JE-1' })).problems.some((p) => /already recorded/.test(p)));
+check('the card account makes a line a card purchase even without a POS description', AD.isCardLine({ description: 'SAMS CLUB 8123' }, { account_name: 'Operating Debit Card' }) && !AD.isCardLine({ description: 'SAMS CLUB 8123' }, { account_name: 'Operating 2449' }));
+check('a card line on the card account is accepted before the invoice date (facts.card)', !AD.draftChecks(facts({ bill: bill({ vendors: { name: "Sam's Club" }, invoice_date: '2026-10-10', due_date: '2026-10-10' }), line: line({ posting_date: '2026-09-30', description: 'SAMS CLUB 8123' }), card: true })).problems.length);
 const fs = require('fs');
 const src = fs.readFileSync(require.resolve('../lib/authorization/ap_autodrafts'), 'utf8');
 const st = fs.readFileSync(require.resolve('../lib/authorization/standing'), 'utf8');
