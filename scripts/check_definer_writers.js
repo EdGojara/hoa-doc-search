@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================================
-// scripts/check_definer_writers.js  (2026-11-29, migration 611)
+// scripts/check_definer_writers.js  (2026-11-29, migration 612)
 // ----------------------------------------------------------------------------
 // The engine's own tables (subsidiary detail, accrual items, AP restorations / attachments, the control-account
 // registry) are written only by the engine: service_role holds SELECT on them. A database function that writes one

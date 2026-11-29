@@ -3,7 +3,7 @@
 //      the invariant reads its owner from the owner row
 //   6. the correction of a conversion neutralization of an entry that never had lines: the exact mirror, dated
 //      the neutralization's date, each control line naming the line it corrects; anything else is refused
-// (1 is the 599 e2e 611 block + scripts/check_definer_writers.js; 2 is test_ap_as_of; 3 and 5 test_expense_subledgers.)
+// (1 is the 599 e2e 612 block + scripts/check_definer_writers.js; 2 is test_ap_as_of; 3 and 5 test_expense_subledgers.)
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost'; process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'x';
 const SC = require('../lib/accounting/subledger_control');
 const NC = require('../lib/accounting/neutralization_corrections');

@@ -1,5 +1,5 @@
 {
-  "migration": "611_recognition_engine_definer.sql",
+  "migration": "612_recognition_engine_definer.sql",
   "summary": "post_recognition_period and reverse_recognition_posting run as their owner (SECURITY DEFINER), like every other engine writer, so recognition on a registered prepaid-expense account can write its schedule detail (gl_subledger_details is engine-written; service_role has SELECT only). Bodies, flags and guards unchanged; EXECUTE stays service_role only. No rows change.",
   "requires": [
     "610_ap_restore_and_attach_payment.sql"

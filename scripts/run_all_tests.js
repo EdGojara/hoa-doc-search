@@ -502,7 +502,7 @@ const CHECKS = [
   'tests/test_close_controls.js',
   'tests/test_subledger_control.js',
   'tests/test_ap_autodraft_standing.js',                          // Emma: cleared drafts of bills awaiting approval (2026-11-28)
-  'scripts/check_definer_writers.js',                             // engine-table writers are SECURITY DEFINER (migration 611)
+  'scripts/check_definer_writers.js',                             // engine-table writers are SECURITY DEFINER (migration 612)
   'scripts/check_engine_writers.js',                              // no accounting writer outside the engine (2026-11-29)
   'scripts/check_schema_snapshot.js',                             // e2e accounting world carries production's NOT NULLs and CHECKs (2026-11-29)
   'tests/test_schema_snapshot.js',                              // control accounts: owner-level rules (2026-11-28)
