@@ -1882,7 +1882,9 @@ async function renderActivityDetailPdfBuffer(communityId, start, end) {
   // Resident ACC decisions billed by DECISION date (decided_at, mig 330) — the
   // date staff issued the decision, not the date the application arrived. Only
   // status='decided' is billable. (Ed 2026-07-24.)
-  const accDecisions = await fetchAll(() => supabase.from('acc_decisions').select('homeowner_address, homeowner_name, project_summary, decision_type, decided_at').eq('community_id', communityId).eq('status', 'decided').gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z'));
+  // One per APPLICATION (Ed 2026-11-29, lib/acc/fee): improvements split from one application, a
+  // re-review or a revised decision are one billable application, counted when first decided.
+  const accDecisions = await require('../lib/acc/fee').billableOncePerApplication(supabase, await fetchAll(() => supabase.from('acc_decisions').select('id, intake_source_ref, homeowner_address, homeowner_name, project_summary, decision_type, decided_at').eq('community_id', communityId).eq('status', 'decided').gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z')), start + 'T00:00:00Z');
   // Resident ACC decided through the public portal (community_applications) —
   // same billable work, counted by its decision date. 0 rows until the portal
   // goes live; additive, never double-counts acc_decisions. (Ed 2026-07-24.)
@@ -2720,7 +2722,7 @@ router.get('/activity-report', async (req, res) => {
       // Billed by DECISION date (decided_at, mig 330), not arrival, so a slow
       // approval isn't missed or billed to the wrong month (Ed 2026-07-24).
       let q = supabase.from('acc_decisions')
-        .select('community_id, decision_type, decided_at, homeowner_address, project_summary')
+        .select('id, intake_source_ref, community_id, decision_type, decided_at, homeowner_address, project_summary')
         .eq('status', 'decided')
         .gte('decided_at', start + 'T00:00:00Z')
         .lt('decided_at', endEx + 'T00:00:00Z');
@@ -2751,6 +2753,8 @@ router.get('/activity-report', async (req, res) => {
       }
       return out;
     };
+    // One per APPLICATION (Ed 2026-11-29, lib/acc/fee).
+    accDecisions = await require('../lib/acc/fee').billableOncePerApplication(supabase, accDecisions, start + 'T00:00:00Z');
     accDecisions = _distinctByComm(accDecisions, (d) => d.homeowner_address, (d) => d.project_summary, 'ACC');
     portalDecisions = _distinctByComm(portalDecisions, (d) => d.property_address, (d) => d.service_type, 'ACC');
 
@@ -2949,9 +2953,11 @@ router.get('/activity-detail', async (req, res) => {
       // staff issued + generated a letter for. Billed by DECISION date
       // (decided_at, mig 330), not arrival. (Ed 2026-07-24.)
       fetchAll(() => supabase.from('acc_decisions')
-        .select('id, homeowner_address, homeowner_name, project_summary, decision_type, decided_at, letter_pdf_storage_path')
+        .select('id, intake_source_ref, homeowner_address, homeowner_name, project_summary, decision_type, decided_at, letter_pdf_storage_path')
         .eq('community_id', communityId).eq('status', 'decided')
-        .gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z')),
+        .gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z'))
+        // One per APPLICATION (Ed 2026-11-29, lib/acc/fee).
+        .then((rows) => require('../lib/acc/fee').billableOncePerApplication(supabase, rows, start + 'T00:00:00Z')),
       // Payment plans set up in the period (Ed 2026-07-17). Keyed on start_date,
       // falling back to created_at when start_date is null — the SAME window the
       // activity-report counts by, so the detail reconciles with the count.

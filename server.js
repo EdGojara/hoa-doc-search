@@ -3203,6 +3203,23 @@ app.post('/acc-review/decisions/:id/reply', express.json({ limit: '256kb' }), as
     // One shared Annie signature everywhere (Ed 2026-07-25) — same builder the
     // decision email uses, so every Annie email carries the identical sign-off +
     // inline logo instead of a hand-rolled variant.
+    // IN THREAD (Ed 2026-11-29, lib/email/reply): when the recipient has written to Annie about this
+    // application, this is a reply to their latest message, sent once (the same text to the same
+    // person is one logical send) and recorded on the homeowner's email record.
+    let threaded = null;
+    try {
+      const conv = await require('./lib/acc/correspondence').caseConversation(supabase, d);
+      if (conv.latest_reply && String(conv.latest_reply.email || '').toLowerCase() === to.toLowerCase()) {
+        const target = await require('./lib/email/reply').replyTarget(supabase, graph.ANNIE_MAILBOX, conv);
+        if (target) {
+          const R = require('./lib/email/reply');
+          const key = `acc_reply:${d.id}:${require('crypto').createHash('sha256').update(`${to.toLowerCase()}\n${body}`).digest('hex').slice(0, 16)}`;
+          threaded = await R.reply({ persona: 'annie', inbound: target, body, key, related: { type: 'acc_decision', id: d.id, authority: 'acc_reply' }, communityName: d.community_name, communityId: d.community_id || null });
+          if (!R.sent(threaded)) return res.status(502).json({ error: `Not sent: ${threaded.last_error || threaded.error || threaded.status}`, receipt_id: threaded.receipt_id });
+        }
+      }
+    } catch (e) { console.warn('[acc-review reply] in-thread reply unavailable (sent as a new message):', e.message); threaded = null; }
+    if (threaded) return res.json({ ok: true, to, subject: null, in_thread: true, receipt_id: threaded.receipt_id, already_sent: !!threaded.existing });
     const { buildAnnieEmail } = require('./lib/email/annie_signature');
     const built = buildAnnieEmail(body, d.community_name);
     await graph.sendAs({ from: graph.ANNIE_MAILBOX, to, subject, html: built.html, attachments: built.attachments || [], accDecisionId: d.id });
@@ -3530,6 +3547,13 @@ async function _accFinalizeHandler(req, res) {
       bodyText = _accWithAppealNotice(bodyText);
     }
 
+    // The fee is part of the decision (Ed 2026-11-29): when the association bills one and it cannot
+    // post (the engine refuses it, the property does not resolve), nothing is recorded, claimed or sent.
+    if (isFinal) {
+      const dry = await require('./lib/acc/fee').chargeFee(supabase, dec, { decisionType, actorId: actor?.id || null, dryRun: true });
+      if (dry.attempted && !dry.would_post) return res.status(409).json({ code: 'acc_fee_cannot_post', error: `The application's processing fee cannot be posted (${dry.error}). Nothing was sent or marked done.`, fee: dry });
+    }
+
     // DECISION AUTHORITY (Ed 2026-10-20, lib/acc/decision_authority). An
     // approval or denial (by decision type OR by what the letter says) is issued
     // only for an authorized decision recorded on the case: Ed's, the
@@ -3649,13 +3673,38 @@ async function _accFinalizeHandler(req, res) {
         if (!ob) throw new Error(`the letter for ${o.reference_number || 'a related improvement'} could not be loaded`);
         files.push({ name: `${String(o.reference_number || 'decision').replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`, buf: ob });
       }
-      return { from: graph.ANNIE_MAILBOX, to: toEmail, subject: m.subject, text: m.text, html: built.html,
+      // IN THREAD (Ed 2026-11-29): when the homeowner has written to Annie about this application,
+      // the letter goes as a reply to their latest message (lib/email/reply: native reply in Annie's
+      // mailbox, quoted history, one send per case and decision, letter attached fail-closed).
+      // A reply to the recipient on file only; the several-improvement email keeps its own form.
+      let replyTo = null;
+      if (!companion && conversation && conversation.latest_reply && String(conversation.latest_reply.email || '').toLowerCase() === String(toEmail || '').toLowerCase()) {
+        try { replyTo = await require('./lib/email/reply').replyTarget(supabase, graph.ANNIE_MAILBOX, conversation); }
+        catch (e) { console.warn('[acc finalize] reply target lookup failed (sent as a new message):', e.message); }
+      }
+      const replyKey = isFinal ? `acc_decision:${id}` : `acc_info_request:${id}:${require('./lib/acc/decision_authority').reviewAt(dec) || 'initial'}`;
+      return { from: graph.ANNIE_MAILBOX, to: toEmail, subject: replyTo ? `RE: ${String(replyTo.subject || '').replace(/^\s*re:\s*/i, '')}` : m.subject, text: m.text, html: built.html,
         attachments: [...(built.attachments || []), ...files.map((f) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: f.name, contentType: 'application/pdf', contentBytes: f.buf.toString('base64') }))],
-        archive_attachments: files.map((f) => ({ name: f.name, content_type: 'application/pdf', sha256: _sha256(f.buf), bytes: f.buf.length })) };
+        archive_attachments: files.map((f) => ({ name: f.name, content_type: 'application/pdf', sha256: _sha256(f.buf), bytes: f.buf.length })),
+        reply: replyTo ? { inbound: replyTo, key: replyKey, in_reply_to: replyTo.internet_message_id } : null };
     };
     // accDecisionId: graph_send re-verifies this case's authorized decision
     // before any approval/denial email leaves (lib/acc/decision_authority).
-    const sendEmail = async (c) => { await graph.sendAs({ from: c.from, to: c.to, subject: c.subject, html: c.html, attachments: c.attachments, accDecisionId: id }); };
+    const sendEmail = async (c) => {
+      if (c.reply) {
+        const R = require('./lib/email/reply');
+        const r = await R.reply({ persona: 'annie', inbound: c.reply.inbound, body: c.text, key: c.reply.key,
+          attachments: [{ name: letterFileName, storage_path: letterStoragePath, mime: 'application/pdf' }],
+          related: { type: 'acc_decision', id, authority: 'acc_decision_authority' }, communityName: dec.community_name, communityId: dec.community_id || null,
+          reason: `ACC ${decisionType.replace(/_/g, ' ')} ${dec.reference_number || ''}`.trim() });
+        // Not sent (refused before /send, or an earlier attempt failed): nothing went out, so the
+        // case goes back exactly as it was. Sent or possibly sent: never sent again.
+        if (!R.sent(r)) throw Object.assign(new Error(`the reply was not sent (${r.status}${r.last_error || r.error ? ': ' + (r.last_error || r.error) : ''})`), { receipt: r });
+        return { internetMessageId: r.internet_message_id || null, receipt_id: r.receipt_id, in_reply_to: c.reply.in_reply_to, status: r.status };
+      }
+      const s = await graph.sendAs({ from: c.from, to: c.to, subject: c.subject, html: c.html, attachments: c.attachments, accDecisionId: id });
+      return { internetMessageId: (s && s.internetMessageId) || null };
+    };
     // The exact final letter + the complete ACC record (letter, application,
     // every supporting document, every photo), sealed write-once with sha256s.
     // Attempt-scoped archive paths: a failed attempt can never collide with the
@@ -3842,39 +3891,11 @@ async function _accFinalizeHandler(req, res) {
     // decision is already recorded above, so a fee failure never undoes it —
     // FAIL LOUD: if the address can't resolve to a property we DON'T post and we
     // flag it, never silently drop the fee.
+    // One fee per APPLICATION, never silent (Ed 2026-11-29, lib/acc/fee): checked by a rolled-back dry
+    // run before anything was claimed or sent (above); posted once here; a failure is recorded on the
+    // case and opens an Amanda exception. A re-review, reconsideration or revised decision adds nothing.
     let feeCharge = { attempted: false };
-    if (isFinal) {
-      try {
-        const { data: comm } = await supabase.from('communities')
-          .select('acc_fee_payer, acc_fee_cents').eq('id', dec.community_id).maybeSingle();
-        const feeCents = comm ? Number(comm.acc_fee_cents) || 0 : 0;
-        if (comm && comm.acc_fee_payer === 'homeowner' && feeCents > 0) {
-          feeCharge.attempted = true;
-          const { resolveProperty } = require('./lib/entity_resolution');
-          const prop = await resolveProperty(supabase, dec.community_id, dec.homeowner_address);
-          if (!prop || !prop.id) {
-            feeCharge.posted = false; feeCharge.reason = 'property_unresolved';
-            console.error(`[acc-finalize] ACC fee NOT posted — could not resolve "${dec.homeowner_address}" to a property (decision ${id}). Flag for manual charge.`);
-          } else {
-            const { createCharge } = require('./lib/accounting/ar_engine');
-            const today = new Date().toISOString().slice(0, 10);
-            const r = await createCharge({
-              community_id: dec.community_id, property_id: prop.id,
-              charge_type_code: 'acc_fee', amount_cents: feeCents,
-              due_date: today, charge_date: today,
-              description: `ACC decision ${dec.reference_number || ''} — ${String(decisionType).replace(/_/g, ' ')}`.replace(/\s+/g, ' ').trim(),
-              source_module: 'acc_decision', source_reference: id,
-              posted_by_user_id: actor?.id || null,
-            });
-            feeCharge.posted = true; feeCharge.charge_id = r.charge.id;
-            feeCharge.amount_cents = feeCents; feeCharge.property_id = prop.id;
-          }
-        }
-      } catch (e) {
-        feeCharge.posted = false; feeCharge.reason = e.message;
-        console.error('[acc-finalize] ACC fee charge failed (decision recorded; flag for manual):', e.message);
-      }
-    }
+    if (isFinal) feeCharge = await require('./lib/acc/fee').chargeFee(supabase, dec, { decisionType, actorId: actor?.id || null });
 
     res.json({
       status: 'ok',
