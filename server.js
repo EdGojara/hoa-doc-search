@@ -3695,7 +3695,7 @@ async function _accFinalizeHandler(req, res) {
         const R = require('./lib/email/reply');
         const r = await R.reply({ persona: 'annie', inbound: c.reply.inbound, body: c.text, key: c.reply.key,
           attachments: [{ name: letterFileName, storage_path: letterStoragePath, mime: 'application/pdf' }],
-          related: { type: 'acc_decision', id, authority: 'acc_decision_authority' }, communityName: dec.community_name, communityId: dec.community_id || null,
+          related: { type: 'acc_decision', id, authority: 'acc_decision_authority', property_id: propertyId || null, contact_id: await _accCurrentOwnerContact(propertyId) }, communityName: dec.community_name, communityId: dec.community_id || null,
           reason: `ACC ${decisionType.replace(/_/g, ' ')} ${dec.reference_number || ''}`.trim() });
         // Not sent (refused before /send, or an earlier attempt failed): nothing went out, so the
         // case goes back exactly as it was. Sent or possibly sent: never sent again.
@@ -3921,6 +3921,16 @@ app.use('/acc-review/decisions', require('./api/acc_reconsideration')({
   supabase, BEDROCK_MGMT_CO_ID, renderLetterPdfBuffer, screenForLeaks,
   withAppealNotice: (t) => _accWithAppealNotice(t), delegationFor: (id) => _accDelegation(id), resolveAuthorityDocument: (dec, rec) => _accResolveAuthorityDocument(dec, rec),
 }));
+
+// The current owner's contact for a property (the correspondence is recorded on it). Null when unknown.
+async function _accCurrentOwnerContact(propertyId) {
+  if (!propertyId) return null;
+  try {
+    const { data, error } = await supabase.from('property_ownerships').select('contact_id').eq('property_id', propertyId).is('end_date', null).limit(2);
+    if (error) { console.warn('[acc finalize] owner contact lookup failed:', error.message); return null; }
+    return data && data.length === 1 ? data[0].contact_id : null;
+  } catch (e) { console.warn('[acc finalize] owner contact lookup failed:', e.message); return null; }
+}
 
 // The required appeal notice for an ACC denial letter: the §209.00505 hearing
 // notice (GLOBAL_RULES) only, placed before the closing. Letters stay in the
