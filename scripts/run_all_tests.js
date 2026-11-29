@@ -508,6 +508,7 @@ const CHECKS = [
   'tests/test_schema_snapshot.js',                              // control accounts: owner-level rules (2026-11-28)
   'tests/test_close_policy.js',
   'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
+  'tests/test_fee_commencement_and_account_addition.js', // any-type account addition (owner only); management-fee commencement (2026-11-29)
   'tests/test_subledger_rollout_fixes.js',  // conversion owners without tenure, lineless neutralization corrections (2026-11-29)
   'tests/test_expense_subledgers.js',        // accrued / prepaid expense subsidiary ledgers (Ed 2026-11-29, migration 609)
   'tests/test_recognition_schedule_standing.js', // Kat approves supported draft recognition schedules under standing authority (Ed 2026-11-29)
