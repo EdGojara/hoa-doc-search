@@ -1,0 +1,44 @@
+{
+  "migration": "600_subledger_control_enforcement.sql",
+  "summary": "Migration B of two (control accounts, Ed 2026-11-28). Turns the six control checks of 599 from observe into ENFORCE (BEFORE triggers): a line on a subsidiary-ledger control account, a status change of an entry with control lines, an owner-ledger row or batch commit, a native charge change and an AP invoice posting / payment change are refused unless they come through the posting engine (gl_post_entry, gl_void_entry, gl_attach_owner_row, gl_record_history_links). Adds the commit-time proof (DEFERRABLE INITIALLY DEFERRED constraint triggers): every control line written in a transaction equals its subsidiary detail, and every engine owner-ledger row equals its GL detail. Applies only after a full day with no write observed outside the engine. No rows change.",
+  "requires": ["599_subledger_control_accounts.sql"],
+  "preflight": [
+    { "name": "599 is applied (the posting engine exists)", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_post_entry'", "expect": 1 },
+    { "name": "no write outside the engine in the last 24 hours (every writer is on the engine)", "sql": "SELECT count(*)::int FROM gl_control_observations WHERE observed_at > now() - interval '24 hours'", "expect": 0 },
+    { "name": "the six observation triggers are in place", "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_gl_control_jel', 'trg_gl_control_je', 'trg_gl_control_ht', 'trg_gl_control_tub', 'trg_gl_control_arc', 'trg_gl_control_api') AND NOT tgisinternal", "expect": 6 }
+  ],
+  "expected_changes": [
+    "The six gl_control_guard triggers are recreated BEFORE the write with mode 'enforce' (refuse) instead of AFTER with mode 'observe' (record).",
+    "Adds gl_entry_tie_check() and two DEFERRABLE INITIALLY DEFERRED constraint triggers: trg_gl_entry_tie_jel (journal_entry_lines) and trg_gl_entry_tie_ht (homeowner_transactions).",
+    "No journal entry, line, owner-ledger row, charge or invoice changes."
+  ],
+  "objects": {
+    "added": [
+      "constraint:homeowner_transactions.trg_gl_entry_tie_ht",
+      "constraint:journal_entry_lines.trg_gl_entry_tie_jel",
+      "function:gl_entry_tie_check",
+      "trigger:homeowner_transactions.trg_gl_entry_tie_ht",
+      "trigger:journal_entry_lines.trg_gl_entry_tie_jel"
+    ],
+    "changed": [
+      "trigger:ap_invoices.trg_gl_control_api",
+      "trigger:ar_charges.trg_gl_control_arc",
+      "trigger:homeowner_transactions.trg_gl_control_ht",
+      "trigger:journal_entries.trg_gl_control_je",
+      "trigger:journal_entry_lines.trg_gl_control_jel",
+      "trigger:transaction_upload_batches.trg_gl_control_tub"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "journal_entries", "order_by": "id" },
+    { "table": "journal_entry_lines", "order_by": "id" },
+    { "table": "homeowner_transactions", "order_by": "id" },
+    { "table": "gl_subledger_details", "order_by": "id" }
+  ],
+  "verify": [
+    { "name": "the six control triggers enforce, before the write", "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_gl_control_jel', 'trg_gl_control_je', 'trg_gl_control_ht', 'trg_gl_control_tub', 'trg_gl_control_arc', 'trg_gl_control_api') AND NOT tgisinternal AND pg_get_triggerdef(oid) LIKE '%BEFORE%' AND pg_get_triggerdef(oid) LIKE '%enforce%'", "expect": 6 },
+    { "name": "the commit-time proof is deferred", "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_gl_entry_tie_jel', 'trg_gl_entry_tie_ht') AND tgdeferrable AND tginitdeferred", "expect": 2 }
+  ]
+}
