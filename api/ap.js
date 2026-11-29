@@ -1954,6 +1954,55 @@ router.post('/payments', express.json(), async (req, res) => {
   }
 });
 
+// Vendor activity (Ed 2026-11-29): the vendor subsidiary ledger and transaction history, a read model over
+// bills, payments, credits, the GL, the accrued / prepaid ledgers and the bank reconciliation
+// (lib/accounting/vendor_activity). Read-only; every field links its source or says "not available".
+//   GET /vendor-activity?community_id=&from=YYYY-MM-DD&to=YYYY-MM-DD[&vendor_id=][&format=csv|pdf]
+//   GET /vendor-activity/portfolio?from=&to=     every association: the rollforward tie and exception counts
+const vaDay = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? String(d) : null);
+const vaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+router.get('/vendor-activity', async (req, res) => {
+  try {
+    const VA = require('../lib/accounting/vendor_activity');
+    const { community_id, vendor_id } = req.query;
+    if (!community_id) return res.status(400).json({ error: 'community_id_required' });
+    const { data: com, error: ce } = await supabase.from('communities').select('id, gl_cutover_date').eq('id', community_id).maybeSingle();
+    if (ce) throw ce;
+    if (!com) return res.status(404).json({ error: 'community_not_found' });
+    const to = vaDay(req.query.to) || vaToday();
+    const from = vaDay(req.query.from) || (com.gl_cutover_date ? String(com.gl_cutover_date).slice(0, 10) : `${to.slice(0, 4)}-01-01`);
+    if (from > to) return res.status(400).json({ error: 'from_after_to' });
+    const r = await VA.vendorActivity(supabase, { communityId: community_id, from, to, vendorId: vendor_id || null });
+    const fmt = String(req.query.format || 'json');
+    const name = `vendor-activity-${String(r.community.name || 'association').replace(/[^A-Za-z0-9]+/g, '-')}-${from}-to-${to}`;
+    if (fmt === 'csv') { res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `attachment; filename="${name}.csv"`); return res.send(VA.toCsv(r)); }
+    if (fmt === 'pdf') { const buf = await VA.toPdf(r); res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `attachment; filename="${name}.pdf"`); return res.send(buf); }
+    res.json({ ...r, summary_text: VA.summarize(r) });
+  } catch (err) {
+    console.error('[ap] vendor activity failed:', err.message);
+    res.status(err.code === 'invalid_input' ? 400 : 500).json({ error: safeErrorMessage(err) });
+  }
+});
+router.get('/vendor-activity/portfolio', async (req, res) => {
+  try {
+    const VA = require('../lib/accounting/vendor_activity');
+    const to = vaDay(req.query.to) || vaToday();
+    const out = [];
+    for (const c of await VA.liveCommunities(supabase)) {
+      const from = vaDay(req.query.from) || String(c.gl_cutover_date).slice(0, 10);
+      try {
+        const r = await VA.vendorActivity(supabase, { communityId: c.id, from, to });
+        out.push({ community_id: c.id, name: c.name, from, to, ties: r.summary.ties, ending_cents: r.summary.ending_cents, gl_cents: r.control && r.control.ending ? r.control.ending.gl_cents : null,
+          difference_cents: r.control && r.control.ending ? r.control.ending.difference_cents : null, exceptions: r.summary.exceptions, blocking: r.summary.blocking });
+      } catch (e) { out.push({ community_id: c.id, name: c.name, from, to, error: e.message }); }
+    }
+    res.json({ to, associations: out });
+  } catch (err) {
+    console.error('[ap] vendor activity portfolio failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 router.get('/aging', async (req, res) => {
   try {
     const { community_id } = req.query;
