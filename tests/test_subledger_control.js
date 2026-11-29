@@ -31,6 +31,10 @@ check('owner detail that does not equal the owner balance is reported, never mov
 const x = P.ownerLinesToItems({ lines: [{ account_id: 'ar', debit_cents: 0, credit_cents: 500, property_id: 'p', owner: { charge_category: 'payment', homeowner_transaction_id: 'h' } }, { account_id: 'cash', debit_cents: 500, credit_cents: 0 }] });
 check('a receivable line tagged with its owner becomes an owner item (signed), never a journal line', x.lines.length === 1 && x.owner_items.length === 1 && x.owner_items[0].amount_cents === -500 && x.owner_items[0].homeowner_transaction_id === 'h');
 
+const J = require('../lib/accounting/journal_entry_runs');
+const facts = { community_id: 'c', cutover_date: '2026-08-01', accounts: { 2400: { id: 'pp', is_active: true }, 1000: { id: 'cash', is_active: true } }, posted_refs: new Set(), control: { pp: 'prepaid' }, controlInstalled: false };
+const pre = J.buildProposals(facts, [{ id: 'x', posting_date: '2026-11-28', description: 'move prepaid', evidence: { basis: 'an AI-prepared manual entry' }, lines: [{ account_number: '2400', debit_cents: 100 }, { account_number: '1000', credit_cents: 100 }] }]);
+check('before migration 599 a Kat entry with a direct 2400 line is refused at preparation (derived control accounts)', pre.exceptions.length === 1 && /control account/.test(pre.exceptions[0].text));
 const fs = require('fs');
 const jr = fs.readFileSync(require.resolve('../lib/accounting/journal_entry_runs'), 'utf8');
 check('Kat runs refuse a direct control-account line, with the redirect, before anything posts', /is a control account supported by the homeowner subsidiary ledger; no direct journal entry is permitted \(standing authority does not override this\)/.test(jr));

@@ -1,0 +1,53 @@
+{
+  "migration": "603_gl_post_entry_header_totals.sql",
+  "summary": "gl_post_entry inserted its draft header with zero totals, which journal_entries_total_debits_cents_check (migration 170) refuses, so every engine posting failed. The draft header now carries a balanced 1/1 placeholder replaced by the real totals in the same transaction. No rows change.",
+  "requires": [
+    "602_owner_position_unstamped_rows.sql"
+  ],
+  "preflight": [
+    {
+      "name": "gl_post_entry exists and still inserts a zero-total header",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_post_entry' AND prosrc LIKE '%0, 0, nullif(p->>''reverses_je_id''%'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "gl_post_entry: the draft header is inserted with total_debits_cents = total_credits_cents = 1 and updated to the real totals when the entry posts; nothing else changes.",
+    "No journal entry, line, owner-ledger or subsidiary-detail rows change."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [
+      "function:gl_post_entry"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "journal_entries": 0,
+    "journal_entry_lines": 0,
+    "homeowner_transactions": 0,
+    "gl_subledger_details": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "gl_post_entry no longer inserts a zero-total header",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_post_entry' AND prosrc NOT LIKE '%0, 0, nullif(p->>''reverses_je_id''%' AND prosrc LIKE '%1, 1, nullif(p->>''reverses_je_id''%'",
+      "expect": 1
+    },
+    {
+      "name": "gl_post_entry is still executable only by service_role",
+      "sql": "SELECT (has_function_privilege('authenticated', 'gl_post_entry(jsonb)', 'EXECUTE'))::int",
+      "expect": 0
+    }
+  ]
+}
