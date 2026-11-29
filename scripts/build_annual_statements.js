@@ -19,9 +19,13 @@
 //        --sample 20 --out <dir>          (bank scanline read-test proofs)
 //
 // A FINAL billing batch REFUSES to build unless:
-//   * the association's budget for --year is APPROVED in TrustEd
-//     (community_budgets.status = 'approved'), and --rate-cents is given (the
-//     approved per-lot annual assessment; never inferred from a prior year);
+//   * --rate-cents is given and equals the association's CONFIRMED annual
+//     assessment for --year in community_assessment_rate_history (homeowner
+//     class, with its source citation). Ed 2026-11-28: the rate is confirmed
+//     separately from the budget, and budget review must not delay statement
+//     preparation, so the budget's status is reported, never a gate. Without a
+//     confirmed rate, an approved budget for the year is accepted instead.
+//     Never inferred from a prior year;
 //   * --due YYYY-MM-DD is given;
 //   * the statement notice (delinquency wording from the association's
 //     collection policy) is given: --notice-text, or notice_text in --announce;
@@ -30,7 +34,9 @@
 //   * with --announce: the announcement validates with NO placeholders, every
 //     listed portal feature is live, and the association's payment fees are
 //     configured (communities.portal_module_config.payment_fees).
-// --preview skips ONLY the approved-budget refusal and allows announcement
+// Building a batch is never authorization to mail it: distribution is a separate,
+// owner-only release (hold_reason below).
+// --preview skips ONLY the confirmed-rate refusal and allows announcement
 // placeholders and the proposed (pending) fee schedule; every page is
 // watermarked PREVIEW - NOT FOR MAILING and the output is never cleared for
 // mailing. Every other gate still applies.
@@ -128,18 +134,26 @@ function counselNotices(held, firms, defer = new Map()) {
 
 // The billing gates, pure (tested in tests/test_annual_statement_run.js).
 // -> { blockers: [], warnings: [], billing, announcement, noticeText }
-function billingGates({ opts, community, budget, lockbox, announcementRaw = null }) {
+function billingGates({ opts, community, budget, lockbox, announcementRaw = null, confirmedRate = null }) {
   const { resolveAnnouncement } = require('../lib/statements/assessment_statement');
   const preview = !!opts.preview;
   const blockers = []; const warnings = [];
   const year = Number(opts.year);
   if (!year) blockers.push('--year is required for a billing batch');
-  if (!budget || budget.status !== 'approved') {
-    const why = `${year} budget is ${budget ? budget.status : 'not in TrustEd'}; the annual assessment is not approved`;
-    if (preview) warnings.push(`PREVIEW: ${why}`); else blockers.push(why);
-  }
   const rate = Math.round(Number(opts['rate-cents']));
-  if (!(rate > 0)) blockers.push('--rate-cents (the approved per-lot annual assessment) was not given');
+  if (!(rate > 0)) blockers.push('--rate-cents (the confirmed per-lot annual assessment) was not given');
+  // The rate's authority: the confirmed rate for the year (with its citation), else an approved budget.
+  const confirmed = confirmedRate && Number(confirmedRate.annual_amount_cents) > 0 && String(confirmedRate.source_citation || '').trim() ? confirmedRate : null;
+  if (confirmed && rate > 0 && Number(confirmed.annual_amount_cents) !== rate) {
+    blockers.push(`--rate-cents ${rate} is not the confirmed ${year} assessment ${Number(confirmed.annual_amount_cents)} (community_assessment_rate_history)`);
+  } else if (!confirmed) {
+    if (!budget || budget.status !== 'approved') {
+      const why = `no confirmed ${year} assessment in community_assessment_rate_history and the ${year} budget is ${budget ? budget.status : 'not in TrustEd'}; the annual assessment is not authorized`;
+      if (preview) warnings.push(`PREVIEW: ${why}`); else blockers.push(why);
+    }
+  } else if (!budget || budget.status !== 'approved') {
+    warnings.push(`${year} budget is ${budget ? budget.status : 'not in TrustEd'} (under review); the assessment comes from the confirmed rate: ${String(confirmed.source_citation).slice(0, 160)}`);
+  }
   if (opts['activity-from'] && !/^\d{4}-\d{2}-\d{2}$/.test(String(opts['activity-from']))) blockers.push('--activity-from must be YYYY-MM-DD');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(String(opts.due || ''))) blockers.push('--due YYYY-MM-DD (the assessment due date) was not given');
   if (!lockbox && !opts['office-remit']) blockers.push('no verified lockbox for this association; pass --office-remit to have checks mailed c/o Bedrock office');
@@ -263,7 +277,14 @@ async function main() {
       if (be) throw be;
       budget = data;
     }
-    gates = billingGates({ opts: o, community: comm, budget, lockbox, announcementRaw });
+    let confirmedRate = null;
+    if (year) {
+      const { data: cr, error: ce } = await s.from('community_assessment_rate_history').select('fiscal_year, owner_class, annual_amount_cents, source_citation, effective_date').eq('community_id', comm.id).eq('fiscal_year', year).eq('owner_class', 'homeowner');
+      if (ce) throw ce;
+      if ((cr || []).length > 1) throw new Error(`${(cr || []).length} confirmed ${year} homeowner rates for ${comm.name}; resolve before building`);
+      confirmedRate = (cr || [])[0] || null;
+    }
+    gates = billingGates({ opts: o, community: comm, budget, lockbox, announcementRaw, confirmedRate });
     billing = gates.billing;
   }
   if (gates.blockers.length) {
@@ -384,7 +405,7 @@ async function main() {
     ocr_a_font_embedded: ocrLoaded,
     warnings: gates.warnings,
     cleared_for_mailing: false,
-    hold_reason: (preview ? 'PREVIEW for review only; final run still requires the approved budget. ' : '') + 'built only; Ed authorizes distribution' + (lockbox && !lockbox.scanline_verified ? '; bank has not yet read-tested this association scanline' : ''),
+    hold_reason: (preview ? 'PREVIEW for review only; a final run still requires the confirmed rate. ' : '') + 'built only; Ed authorizes distribution' + (lockbox && !lockbox.scanline_verified ? '; bank has not yet read-tested this association scanline' : ''),
     exceptions_detail: exc,
   };
   fs.writeFileSync(path.join(out, `${stem}_summary.json`), JSON.stringify(summary, null, 2));
