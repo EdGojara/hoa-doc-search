@@ -45,5 +45,18 @@ check('Kat runs refuse a direct control-account line, with the redirect, before 
 const sql = fs.readFileSync(require.resolve('../migrations/599_subledger_control_accounts.sql'), 'utf8');
 check('the engine mirrors the rules (receivable first; prepaid applied when due; not-yet-due stays receivable)', /part_rec := -least\(-amt, greatest\(0, due\)\)/.test(sql) && /part_pre := least\(amt, greatest\(0, -due\)\)/.test(sql) && /IF d > pdate THEN part_pre := 0/.test(sql));
 
+// Accrued / prepaid expense control lines (migration 609) are not AP lines: a manual entry naming its
+// recognition schedule or accrual item passes the pre-check; one naming neither is refused with the right ledger.
+{
+  const E = P.expenseControlLineError;
+  check('manual prepaid line naming its schedule passes', E('prepaid_expense', { prepaid: { schedule_id: 's1', kind: 'prepaid_recognition' } }, true, '1410') === null);
+  const e1 = E('prepaid_expense', { ap_invoice_id: 'inv' }, true, '1410');
+  check('manual prepaid line without a schedule is refused, naming the prepaid ledger', !!e1 && e1.code === 'control_account' && /prepaid-expense subsidiary ledger/.test(e1.message) && !/AP subsidiary/.test(e1.message));
+  check('manual accrual line naming its item passes', E('accrual', { accrual: { item_id: 'i1', kind: 'accrual_adjustment' } }, true, '2100') === null);
+  const e2 = E('accrual', {}, true, '2100');
+  check('manual accrual line without an item is refused, naming the accrual ledger', !!e2 && /accrued-expense subsidiary ledger/.test(e2.message));
+  check('module postings are left to the engine', E('prepaid_expense', {}, false, '1410') === null);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
