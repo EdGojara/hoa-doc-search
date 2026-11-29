@@ -273,7 +273,9 @@ for (const [cid, code, label] of [['cg', 'CGACR', 'Canyon Gate'], ['lpf', 'LPF',
     }
     assert.deepStrictEqual(r.not_available_months, ['2025-10', '2025-11', '2025-12', '2026-01', '2026-02', '2026-03', '2026-04', '2026-05', '2026-06', '2026-07']);
     assert.deepStrictEqual(r.zero_months, [], 'no fake zero months remain');
-    assert.deepStrictEqual([m('2026-08').revenue_cents, m('2026-08').expense_cents], [1000000, 450000], 'August unchanged');
+    // the conversion re-post (prior-period activity) is its own column, as in budget vs actual (gl_activity)
+    assert.deepStrictEqual([m('2026-08').revenue_cents, m('2026-08').expense_cents], [1000000, 400000], 'August: its own activity');
+    assert.strictEqual(r.prior_period.expense_cents, 50000, 'the re-post is the prior-period column, never hidden');
     assert.deepStrictEqual([m('2026-09').revenue_cents, m('2026-09').expense_cents], [1100000, 500000], 'September unchanged');
     assert.strictEqual(r.carryforward.revenue_cents, 7000000, 'the 12-month range still covers the window: carryforward column unchanged');
     assert.ok(/books for this community begin 1\/1\/2026/.test(r.range_availability.note), r.range_availability.note);
