@@ -1,0 +1,92 @@
+{
+  "migration": "615_void_lineless_journal_entry.sql",
+  "summary": "One engine path to void a POSTED journal-entry header that has NO lines (no GL effect), which close check GL-02 blocks on and the ordinary void cannot reverse. gl_lineless_void_blockers(uuid) (read only) lists why an entry cannot be voided this way: any line, subsidiary detail, AP/AR or other foreign-key link, an owner-ledger row naming it, a closed or locked period, not posted. gl_void_lineless_entry(...) voids it with no reversal (voided_at, voided_by_user_id, void_reason) and records the actor and evidence in journal_entry_edits; already voided is a no-op. journal_entries_posted_guard (529) is extended in place with exactly one transition: posted -> voided without a reversal only inside gl_void_lineless_entry (trusted.lineless_void) and only while the entry has no lines. GL-02 is unchanged. No rows change.",
+  "requires": [
+    "529_posted_lines_immutable.sql",
+    "599_subledger_control_accounts.sql",
+    "614_bedrock_invoice_authorization_and_credit_memos.sql"
+  ],
+  "preflight": [
+    {
+      "name": "529's posted guard exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'journal_entries_posted_guard'",
+      "expect": 1
+    },
+    {
+      "name": "the lineless void does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('gl_void_lineless_entry', 'gl_lineless_void_blockers')",
+      "expect": 0
+    },
+    {
+      "name": "the close and books-closed helpers exist",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('close_is_locked', 'community_books_closed_reason')",
+      "expect": 2
+    },
+    {
+      "name": "the edit audit table exists",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'journal_entry_edits'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "journal_entries_posted_guard() also allows posted -> voided with no reversal, only when trusted.lineless_void is on (set only inside gl_void_lineless_entry) and the entry has no lines; every other rule is unchanged.",
+    "Adds gl_lineless_void_blockers(uuid) and gl_void_lineless_entry(uuid, uuid, text, jsonb, text, uuid), executable by service_role only.",
+    "No table, constraint or row changes."
+  ],
+  "objects": {
+    "added": [
+      "function:gl_lineless_void_blockers",
+      "function:gl_void_lineless_entry"
+    ],
+    "changed": [
+      "function:journal_entries_posted_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_edits",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "both lineless functions exist and are SECURITY DEFINER",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('gl_void_lineless_entry', 'gl_lineless_void_blockers') AND prosecdef",
+      "expect": 2
+    },
+    {
+      "name": "signed-in users cannot execute them",
+      "sql": "SELECT (has_function_privilege('authenticated', 'gl_void_lineless_entry(uuid, uuid, text, jsonb, text, uuid)', 'EXECUTE') OR has_function_privilege('authenticated', 'gl_lineless_void_blockers(uuid)', 'EXECUTE'))::int",
+      "expect": 0
+    },
+    {
+      "name": "the posted guard knows the lineless void and still requires a reversal otherwise",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'journal_entries_posted_guard' AND prosrc LIKE '%trusted.lineless_void%' AND prosrc LIKE '%void_reversal_je_id must name an entry that reverses it%'",
+      "expect": 1
+    },
+    {
+      "name": "the posted guard trigger is still installed",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_journal_entries_posted_guard'",
+      "expect": 1
+    },
+    {
+      "name": "the blockers function answers for an unknown entry without error",
+      "sql": "SELECT coalesce(array_length(gl_lineless_void_blockers('00000000-0000-0000-0000-000000000000'::uuid), 1), 0)",
+      "expect": 1
+    }
+  ]
+}
