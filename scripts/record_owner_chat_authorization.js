@@ -11,6 +11,10 @@
 //     --scope <accounting_runs|check_receipt_records|check_receipt_allocations|ap_autodraft_records|
 //              closing_packages|legal_posting_reversals|delegated_authority_policy> \
 //     --items <json array or comma list> [--summary "..."] [--transcript <path>] [--max-age-hours 24]
+//   or, for a request that ALREADY exists, however it was delivered (migration 597):
+//     --session <id> --message <uuid> --quote "<exact words>" --request <request code, e.g. C509C918>
+//     The request is authorized as it stands (same id, scope, items, fingerprints, expiry); nothing is
+//     recreated. The owner's words must name the request code. The executor enforces the channel's tier limit.
 //     [--as ai-team:claude] [--apply] [--execute]
 //
 //   default     verify only: the line, the quote, the age, the chain, the scope; prints the evidence.
@@ -114,16 +118,31 @@ async function createRequest(supabase, rpc, scope, items, { subject, summary, ow
 
 async function main() {
   const a = args(process.argv);
-  for (const k of ['session', 'message', 'quote', 'scope']) if (!a[k] || a[k] === true) throw new Error(`--${k} is required`);
-  if (!SCOPES.includes(a.scope)) throw new Error(`--scope must be one of ${SCOPES.join(', ')}`);
-  const items = parseItems(a.items);
+  const existing = a.request && a.request !== true ? String(a.request).toUpperCase() : null;
+  for (const k of ['session', 'message', 'quote', ...(existing ? [] : ['scope'])]) if (!a[k] || a[k] === true) throw new Error(`--${k} is required`);
+  let prior = null;
+  if (existing) {
+    if (!/^[0-9A-F]{8}$/.test(existing)) throw new Error('--request is the 8-character request code');
+    const { createClient } = require('@supabase/supabase-js');
+    const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+    const { data, error } = await sb.from('owner_authorizations').select('*').ilike('subject', `Owner authorization ${existing}%`).limit(2);
+    if (error) throw new Error(error.message);
+    if (!data || data.length !== 1) throw new Error(`no single request ${existing}`);
+    prior = data[0];
+    if (prior.status !== 'requested') throw new Error(`request ${existing} is ${prior.status}; only an open request is authorized`);
+    const AC = require('../lib/authorization/actions');
+    const act = AC.actionForScope(prior.scope);
+    if (!act || !act.executable) throw new Error(`${prior.scope} is not executable through an authorization`);
+    a.scope = prior.scope;
+  } else if (!SCOPES.includes(a.scope)) throw new Error(`--scope must be one of ${SCOPES.join(', ')}`);
+  const items = prior ? prior.items : parseItems(a.items);
   if (!items.length) throw new Error('--items is required: an authorization binds to explicit items');
   const file = a.transcript && a.transcript !== true ? a.transcript : findTranscript(a.session);
   if (!file) throw new Error(`no transcript for session ${a.session} under ~/.claude/projects`);
   const { lines, found } = await loadLines(file, a.message, a.quote);
   if (!found) throw new Error('the message is not in the transcript');
   const maxAge = Number(a['max-age-hours'] || 24);
-  const v = OC.verifyLine(lines, { sessionId: a.session, messageUuid: a.message, quote: a.quote, scope: { items: refsOf(a.scope, items) }, maxAgeHours: maxAge });
+  const v = OC.verifyLine(lines, { sessionId: a.session, messageUuid: a.message, quote: a.quote, scope: { items: prior ? [existing] : refsOf(a.scope, items) }, maxAgeHours: maxAge });
   if (!v.ok) { console.error('REFUSED:\n- ' + v.problems.join('\n- ')); process.exit(2); }
   const evidence = { ...v.evidence, scope_name: a.scope, scope: { ...v.evidence.scope, items }, os_user: os.userInfo().username, host: os.hostname(), transcript_file: path.basename(file),
     recorded_by: a.as && a.as !== true ? String(a.as) : 'ai-team:claude', recorded_at: new Date().toISOString() };
@@ -143,7 +162,7 @@ async function main() {
   const code = require('crypto').randomBytes(4).toString('hex').toUpperCase();
   const subject = `Owner authorization ${code} (chat ${String(evidence.message_timestamp).slice(0, 16)}): ${a.scope.replace(/_/g, ' ')}, ${items.length} item${items.length === 1 ? '' : 's'}`;
   const summary = a.summary && a.summary !== true ? String(a.summary) : `Authorized by the owner in chat: "${a.quote.slice(0, 400)}"`;
-  const r = await createRequest(supabase, rpc, a.scope, items, { subject, summary, ownerEmail: OWNER_EMAIL, requestedBy: evidence.recorded_by, hours: 24 });
+  const r = prior ? { id: prior.id } : await createRequest(supabase, rpc, a.scope, items, { subject, summary, ownerEmail: OWNER_EMAIL, requestedBy: evidence.recorded_by, hours: 24 });
   await rpc('owner_authorization_record_chat', { p_id: r.id, p_user_id: ownerId, p_email: OWNER_EMAIL, p_evidence: evidence, p_max_age_hours: maxAge });
   const AZ = require('../lib/authorization');
   const { data: auth } = await supabase.from('owner_authorizations').select('*').eq('id', r.id).single();
