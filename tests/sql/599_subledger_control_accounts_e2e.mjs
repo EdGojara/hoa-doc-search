@@ -245,15 +245,15 @@ check('detail is append-only', /permanent/.test(await tryErr(`DELETE FROM gl_sub
 // ---- 602: an owner's unstamped rows and tenures with no recorded start
 const nsP = await prop(); const nsT = (await q1(`INSERT INTO ownership_tenures (community_id, property_id, start_date, vantaca_account_id) VALUES ($1, $2, NULL, 'VNS') RETURNING id`, [WV, nsP])).id;
 const nsB = (await q1(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ($1, $2, 'conv', '2026-07-31', 'committed') RETURNING id`, [MC, WV])).id;
-await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, tenure_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 0, $2, 'VNS', $3, $4, '2026-07-31', 'bf', 'balance_brought_forward', 159628)`, [nsB, WV, nsP, nsT]);
-await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 1, $2, 'VNS', $3, '2026-08-24', 'deposit register payment, no tenure stamp', 'payment', -156064)`, [nsB, WV, nsP]);
+await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, tenure_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 0, $2, 'VNS', $3, $4, '2026-07-31', 'bf', 'balance_brought_forward', 120000)`, [nsB, WV, nsP, nsT]);
+await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 1, $2, 'VNS', $3, '2026-08-24', 'deposit register payment, no tenure stamp', 'payment', -116436)`, [nsB, WV, nsP]);
 const before602 = await q1(`SELECT * FROM gl_owner_position($1, '2026-11-30')`, [nsT]);
-check('599 as written: an unstamped payment of a tenure with no recorded start is missed (the defect 602 fixes)', Number(before602.due_cents) === 159628);
+check('599 as written: an unstamped payment of a tenure with no recorded start is missed (the defect 602 fixes)', Number(before602.due_cents) === 120000);
 const plan602 = await A.planMigration({ ...ctx, filename: F3 });
 const r602 = await A.applyMigration({ ...ctx, planToken: plan602.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
 check('602 apply: applied and verified through the tool', plan602.status === 'ready' && r602.status === 'applied', JSON.stringify({ s: plan602.status, p: plan602.preflight, r: r602.status, e: r602.error, d: r602.detail && { problems: r602.detail.problems, verify: r602.detail.verify } }).slice(0, 2000));
 const after602 = await q1(`SELECT * FROM gl_owner_position($1, '2026-11-30')`, [nsT]);
-check('602: the owner position includes the unstamped payment (owner owes 35.64, not 1,596.28)', Number(after602.due_cents) === 3564);
+check('602: the owner position includes the unstamped payment (the owner owes the remainder, not the whole charge)', Number(after602.due_cents) === 3564);
 check('602: a lot whose only tenure has no recorded start resolves to it', (await q1(`SELECT gl_owner_tenure($1, '2026-11-28') AS t`, [nsP])).t === nsT);
 x = await post({ posting_date: '2026-11-28', source_module: 'payment_intake', lines: [{ account_id: W[1000], debit_cents: 10000 }], owner_items: [{ property_id: nsP, amount_cents: -10000, charge_category: 'payment', txn_type: 'payment', receipt: { source_system: 'check', source_reference: 'CHK-NS' } }] });
 check('602: a receipt for that owner pays the 35.64 receivable and the rest is prepaid', net(await lines(x.entry.id), '1300') === -3564 && net(await lines(x.entry.id), '2400') === -6436);
