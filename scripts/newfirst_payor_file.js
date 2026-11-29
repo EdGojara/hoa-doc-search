@@ -64,7 +64,7 @@ async function forCommunity(s, name, o, today) {
   if (!lb) return { community: name, status: 'REFUSED', why: 'no verified NewFirst lockbox for this association (lib/payments/lockbox.js); no association ID to file under' };
   const owners = await fetchAllQuery(() => s.from('v_current_property_owners')
     .select('property_id, owner_name, vantaca_account_id, trusted_account_number, street_address').eq('community_id', comm.id), { orderBy: 'property_id' });
-  const { count: lots, error: ce } = await s.from('properties').select('id', { count: 'exact', head: true }).eq('community_id', comm.id);
+  const { count: lots, error: ce } = await s.from('properties').select('id', { count: 'exact', head: true }).eq('community_id', comm.id).is('excluded_at', null); // excluded lots (migration 568) are not homes
   if (ce) throw ce;
   const states = await fetchAllQuery(() => s.from('property_enforcement_states')
     .select('id, property_id, state, attorney_firm, attorney_name, attorney_phone, attorney_email').eq('community_id', comm.id).is('ended_at', null), { orderBy: 'id' });
