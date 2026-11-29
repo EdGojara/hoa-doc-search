@@ -1180,12 +1180,43 @@ router.post('/invoices/:id/add-convenience-fee', express.json(), async (req, res
     try { const { resolveUserRole } = require('./users'); const ctx = await resolveUserRole(req); by = (ctx && ctx.user && (ctx.user.full_name || ctx.user.email)) || 'staff'; } catch (_) {}
     const amountCents = (req.body && Number(req.body.amount_cents)) || 0;   // 0 = use vendor setting / $1
     const { addConvenienceFeeToInvoice } = require('../lib/ap/add_convenience_fee');
-    const out = await addConvenienceFeeToInvoice(supabase, { invoiceId: id, amountCents, by });
+    const out = await addConvenienceFeeToInvoice(supabase, { invoiceId: id, amountCents, by, confirmNotIncluded: !!(req.body && req.body.confirm_not_included), evidence: (req.body && req.body.evidence) || null });
     if (!out.ok) return res.status(out.error === 'not_found' ? 404 : 400).json({ error: out.error });
     res.json(out);
   } catch (err) {
     console.error('[ap] add convenience fee failed:', err.message);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /vendor-credits { community_id, vendor_id, credit_reference, credit_date, amount_cents, credit_account_id, reason, evidence }
+// A credit the vendor gave the association (credit memo, or a prior credit netted on a statement). Posts nothing.
+router.post('/vendor-credits', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor_name || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_vendor_credits').recordVendorCredit(supabase, { ...b, actor_name: actor, actor_user_id: (req.user && req.user.id) || null });
+    res.json({ ok: true, credit: out });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[ap] record vendor credit failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /vendor-credits/:id/apply { invoice_id, amount_cents, posting_date, reason, evidence }
+// Applies the credit to one posted, open bill of the same vendor through the engine (Dr AP / Cr the credit's account).
+router.post('/vendor-credits/:id/apply', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_vendor_credits').applyVendorCredit(supabase, { vendor_credit_id: req.params.id, invoice_id: b.invoice_id, amount_cents: Number(b.amount_cents), posting_date: b.posting_date, actor, reason: b.reason, evidence: b.evidence });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_input', 'invalid_state', 'period_closed', 'control_account'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[ap] apply vendor credit failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message, code: err.code || null });
   }
 });
 

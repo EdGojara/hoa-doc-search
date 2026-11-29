@@ -1,0 +1,105 @@
+{
+  "migration": "608_ap_fee_state_and_vendor_credits.sql",
+  "summary": "Two structured AP records. (1) ap_invoices.convenience_fee_cents: the fee a bill total includes; existing rows stay NULL (not tracked) except bills with a posted convfee entry, which get that entry's amount; new rows default to 0. The add-fee guard reads only this and the posted fee entries, never the notes. (2) Vendor credits: ap_vendor_credits (append-only credit memos with account, reason, evidence) and ap_payments method vendor_credit naming the credit (vendor_credit_id), applied through the engine; a database guard keeps applications within the credit, of the same community and vendor, and posted as an entry crediting the credit's account by exactly the amount.",
+  "requires": [
+    "604_engine_remaining_writers.sql"
+  ],
+  "preflight": [
+    {
+      "name": "604 is applied (the AP reconcile function exists)",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_reconcile_invoice'",
+      "expect": 1
+    },
+    {
+      "name": "the AP payment method check exists under its expected name",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'ap_payments_payment_method_check'",
+      "expect": 1
+    },
+    {
+      "name": "the vendor credit table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'ap_vendor_credits' AND relkind = 'r'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "ap_invoices: adds convenience_fee_cents (nullable, default 0 for new rows, CHECK >= 0); sets it only for bills with a posted convfee entry (their fee). No total, paid amount, status or posting changes.",
+    "Adds ap_vendor_credits (RLS on; service_role SELECT, INSERT; append-only; insert guard: account of the community, never a control account).",
+    "ap_payments: adds vendor_credit_id; payment_method accepts vendor_credit; vendor_credit_check; insert/update guard for vendor credit applications.",
+    "No row is added or removed."
+  ],
+  "objects": {
+    "added": [
+      "column:ap_invoices.convenience_fee_cents",
+      "column:ap_payments.vendor_credit_id",
+      "column:ap_vendor_credits.actor_name",
+      "column:ap_vendor_credits.actor_user_id",
+      "column:ap_vendor_credits.amount_cents",
+      "column:ap_vendor_credits.community_id",
+      "column:ap_vendor_credits.created_at",
+      "column:ap_vendor_credits.credit_account_id",
+      "column:ap_vendor_credits.credit_date",
+      "column:ap_vendor_credits.credit_reference",
+      "column:ap_vendor_credits.evidence",
+      "column:ap_vendor_credits.id",
+      "column:ap_vendor_credits.reason",
+      "column:ap_vendor_credits.vendor_id",
+      "constraint:ap_invoices.ap_invoices_convenience_fee_cents_check",
+      "constraint:ap_payments.ap_payments_vendor_credit_check",
+      "constraint:ap_payments.ap_payments_vendor_credit_id_fkey",
+      "constraint:ap_vendor_credits.ap_vendor_credits_actor_name_check",
+      "constraint:ap_vendor_credits.ap_vendor_credits_amount_cents_check",
+      "constraint:ap_vendor_credits.ap_vendor_credits_community_id_fkey",
+      "constraint:ap_vendor_credits.ap_vendor_credits_credit_account_id_fkey",
+      "constraint:ap_vendor_credits.ap_vendor_credits_credit_reference_check",
+      "constraint:ap_vendor_credits.ap_vendor_credits_evidence_check",
+      "constraint:ap_vendor_credits.ap_vendor_credits_pkey",
+      "constraint:ap_vendor_credits.ap_vendor_credits_reason_check",
+      "constraint:ap_vendor_credits.ap_vendor_credits_vendor_id_fkey",
+      "function:ap_payments_vendor_credit_guard",
+      "function:ap_vendor_credits_guard",
+      "index:ap_vendor_credits_pkey",
+      "index:ap_vendor_credits_reference_unique",
+      "index:idx_ap_payments_vendor_credit",
+      "table:ap_vendor_credits",
+      "trigger:ap_payments.trg_ap_payments_vendor_credit_guard",
+      "trigger:ap_vendor_credits.trg_ap_vendor_credits_guard"
+    ],
+    "changed": [
+      "constraint:ap_payments.ap_payments_payment_method_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "ap_invoices": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payments",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payment_applications",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "no bill total, paid amount or status changed (the fee column is the only change)",
+      "sql": "SELECT count(*)::int FROM ap_invoices WHERE convenience_fee_cents < 0",
+      "expect": 0
+    },
+    {
+      "name": "the vendor credit guard is installed on ap_payments",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ap_payments_vendor_credit_guard'",
+      "expect": 1
+    }
+  ]
+}

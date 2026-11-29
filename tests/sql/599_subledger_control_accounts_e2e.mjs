@@ -30,13 +30,14 @@ const F3 = '602_owner_position_unstamped_rows.sql';
 const F4 = '603_gl_post_entry_header_totals.sql';
 const F5 = '604_engine_remaining_writers.sql';
 const F6 = '605_ap_records_only_closeout.sql';
+const F7 = '608_ap_fee_state_and_vendor_credits.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F5, F4, F6]) {
+for (const f of [F1, F2, F3, F5, F4, F6, F7]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -334,6 +335,53 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   check('605: a second close-out of the same bill is refused', /already voided/.test(await tryErr(`SELECT gl_ap_close_corrected('${inv3}', '${full.entry.id}', 'ai-team:emma', 'belongs to another association', '${ev}'::jsonb)`) || ''));
   check('605: un-voiding the bill outside the engine is still refused by the guard', /control_account/.test(await tryErr(`UPDATE ap_invoices SET status = 'approved' WHERE id = '${inv3}'`) || ''));
   check('605: the close-out record is append-only', /permanent/.test(await tryErr(`DELETE FROM ap_records_only_closeouts`) || ''));
+}
+
+// ---- 608: the fee a bill includes (structured), and vendor credits applied through the engine
+{
+  const VEND = (await q1(`INSERT INTO vendors (name) VALUES ('Utility District (e2e)') RETURNING id`)).id;
+  const bill = async (id, total) => post({ posting_date: '2026-11-06', source_module: 'ap_invoice', lines: [{ account_id: W[4000], debit_cents: total }, { account_id: W[2000], credit_cents: total, ap_invoice_id: id }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id, community_id: WV, vendor_id: VEND, total_cents: total, status: 'approved' } }], updates: [{ table: 'ap_invoices', id, set: { posting_journal_entry_id: '$JE' } }] } });
+  const feeBill = '41111111-2222-4333-8444-555555555555'; const oldBill = '41111111-2222-4333-8444-555555555556';
+  await bill(feeBill, 10000); await bill(oldBill, 20000);
+  await post({ posting_date: '2026-11-06', source_module: 'ap_invoice', source_reference: `convfee:${feeBill}`, lines: [{ account_id: W[4000], debit_cents: 100 }, { account_id: W[2000], credit_cents: 100, ap_invoice_id: feeBill }],
+    ap: { updates: [{ table: 'ap_invoices', id: feeBill, set: { total_cents: 10100 } }] } });
+  const plan608 = await A.planMigration({ ...ctx, filename: F7 });
+  const r608 = await A.applyMigration({ ...ctx, planToken: plan608.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ608', JSON.stringify(r608.detail && r608.detail.objects), JSON.stringify(r608.detail && r608.detail.row_changes));
+  check('608 apply: applied and verified through the tool', plan608.status === 'ready' && r608.status === 'applied', JSON.stringify({ s: plan608.status, p: plan608.preflight, e: plan608.error, r: r608.status, re: r608.error, d: r608.detail && r608.detail.problems }).slice(0, 2500));
+  const fee = async (id) => (await q1(`SELECT convenience_fee_cents AS f FROM ap_invoices WHERE id = $1`, [id])).f;
+  check('608: a bill with a posted fee entry carries that fee (backfilled from the entry, not the notes)', Number(await fee(feeBill)) === 100);
+  check('608: a bill recorded before 608 with no fee entry is NULL (not tracked), never guessed', (await fee(oldBill)) === null);
+  const newBill = '41111111-2222-4333-8444-555555555557'; await bill(newBill, 621660);
+  check('608: a new bill defaults to 0 (known: no fee)', Number(await fee(newBill)) === 0);
+  // a credit to a control account is refused; the credit is recorded with its evidence
+  const evc = JSON.stringify({ statement: 'district statement showing the prior credit netted on this bill' });
+  const credit = (a, ref = 'CR-2026-11') => `INSERT INTO ap_vendor_credits (community_id, vendor_id, credit_reference, credit_date, amount_cents, credit_account_id, reason, evidence, actor_name) VALUES ('${WV}', '${VEND}', '${ref}', '2026-11-06', 3240, '${a}', 'prior credit netted by the district on this bill', '${evc}'::jsonb, 'ai-team:emma') RETURNING id`;
+  check('608: a credit is never credited to a control account', /control account/.test(await tryErr(credit(W[2000])) || ''));
+  const cr = (await q1(credit(W[4000]))).id;
+  const apply = (amt, extra = {}) => post({ posting_date: '2026-11-07', source_module: 'ap_invoice', source_reference: `vendorcredit:${cr}:${newBill}`,
+    lines: [{ account_id: W[2000], debit_cents: amt, ap_invoice_id: newBill }, { account_id: extra.acct || W[4000], credit_cents: amt }],
+    ap: { apply: [{ invoice_id: newBill, applied_cents: amt }], after_inserts: [
+      { table: 'ap_payments', row: { id: extra.pid, community_id: WV, vendor_id: extra.vendor || VEND, payment_date: '2026-11-07', amount_cents: amt, payment_method: 'vendor_credit', vendor_credit_id: cr, posting_journal_entry_id: '$JE', status: 'completed' } },
+      { table: 'ap_payment_applications', row: { payment_id: extra.pid, invoice_id: newBill, applied_cents: amt } }] } });
+  const pid1 = '51111111-2222-4333-8444-555555555551';
+  const errOver = await (async () => { try { await apply(3241, { pid: '51111111-2222-4333-8444-555555555559' }); return null; } catch (e) { return e.message; } })();
+  check('608: an application beyond the credit is refused (and nothing is posted)', /cents left/.test(errOver || '') && !(await q1(`SELECT 1 AS x FROM ap_payments WHERE id = '51111111-2222-4333-8444-555555555559'`)), errOver);
+  const W1000 = W[1000];
+  const errAcct = await (async () => { try { await apply(3240, { pid: '51111111-2222-4333-8444-555555555558', acct: W1000 }); return null; } catch (e) { return e.message; } })();
+  check('608: an entry that does not credit the credit\'s account is refused', /does not credit/.test(errAcct || ''), errAcct);
+  await apply(3240, { pid: pid1 });
+  const b = await q1(`SELECT amount_paid_cents, status FROM ap_invoices WHERE id = $1`, [newBill]);
+  check('608: the credit is applied through the engine: the bill is paid down by it, as a vendor_credit payment', Number(b.amount_paid_cents) === 3240 && b.status === 'partially_paid'
+    && (await q1(`SELECT payment_method FROM ap_payments WHERE id = $1`, [pid1])).payment_method === 'vendor_credit');
+  const rec = (await q1(`SELECT gl_ap_reconcile_invoice($1) AS r`, [newBill])).r;
+  check('608: the subsidiary ledger counts the application (reconcile keeps 3240 paid; 6184.20 open)', Number(rec.amount_paid_cents) === 3240 && 621660 - Number(rec.amount_paid_cents) === 618420, JSON.stringify(rec));
+  check('608: a second application of a used-up credit is refused', /cents left/.test(await (async () => { try { await apply(1, { pid: '51111111-2222-4333-8444-555555555557' }); return ''; } catch (e) { return e.message; } })()));
+  check('608: an application is never edited', /never edited/.test(await tryErr(`UPDATE ap_payments SET amount_cents = 100 WHERE id = '${pid1}'`) || ''));
+  check('608: a vendor_credit payment must name its credit', /vendor_credit_check|same community and vendor/.test(await tryErr(`INSERT INTO ap_payments (community_id, amount_cents, payment_method, status) VALUES ('${WV}', 5, 'vendor_credit', 'completed')`) || ''));
+  check('608: the credit record is append-only', /append-only/.test(await tryErr(`UPDATE ap_vendor_credits SET amount_cents = 1`) || '') && /append-only/.test(await tryErr(`DELETE FROM ap_vendor_credits`) || ''));
+  check('608: voiding the application is allowed (status only)', !(await tryErr(`UPDATE ap_payments SET status = 'voided' WHERE id = '${pid1}'`)));
 }
 
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to

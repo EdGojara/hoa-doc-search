@@ -27,11 +27,13 @@ const DRY = process.argv.includes('--dry-run');
   if (!mudIds.length) { console.log('No MUD vendors flagged.'); return; }
 
   const { data: invs, error } = await supabase.from('ap_invoices')
-    .select('id, vendor_id, community_id, vendor_invoice_number, total_cents, amount_paid_cents, status, notes, is_ach_autopay, posting_journal_entry_id, communities:community_id(name)')
+    .select('id, vendor_id, community_id, vendor_invoice_number, total_cents, amount_paid_cents, status, notes, is_ach_autopay, posting_journal_entry_id, convenience_fee_cents, communities:community_id(name)')
     .in('vendor_id', mudIds).not('status', 'in', '(paid,voided)').limit(1000);
   if (error) { console.error('read failed:', error.message); process.exit(1); }
 
-  const needFee = (invs || []).filter((r) => !(r.notes && /convenience fee/i.test(r.notes)) && Number(r.amount_paid_cents || 0) === 0);
+  // structured state only (migration 608): a bill known to carry no fee. A bill recorded before 608 (NULL)
+  // is never backfilled automatically; a person confirms it with evidence (add-convenience-fee).
+  const needFee = (invs || []).filter((r) => r.convenience_fee_cents === 0 && Number(r.amount_paid_cents || 0) === 0);
   console.log(`${(invs || []).length} open MUD invoice(s); ${needFee.length} missing the fee${DRY ? '  [DRY RUN]' : ''}\n`);
 
   let added = 0, skipped = 0, failed = 0;
