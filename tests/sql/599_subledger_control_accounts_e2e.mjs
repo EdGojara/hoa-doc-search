@@ -33,13 +33,14 @@ const F6 = '605_ap_records_only_closeout.sql';
 const F7 = '608_ap_fee_state_and_vendor_credits.sql';
 const F8 = '609_expense_subledgers.sql';
 const F9 = '610_ap_restore_and_attach_payment.sql';
+const F10 = '611_recognition_engine_definer.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F5, F4, F6, F7, F8, F9]) {
+for (const f of [F1, F2, F3, F5, F4, F6, F7, F8, F9, F10]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -538,6 +539,37 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
     && (await q1(`SELECT payment_method, check_number, amount_cents::bigint AS a FROM ap_payments WHERE posting_journal_entry_id = $1`, [pj])).check_number === '30');
   check('610: the same payment cannot be attached twice', /already/.test(await attach(apps) || ''));
   check('610: attachment records are permanent', /permanent/.test(await tryErr(`DELETE FROM ap_payment_attachments`) || ''));
+}
+
+// ---- 611: recognition on a registered prepaid account runs as the caller's role in production (service_role),
+// which holds SELECT only on gl_subledger_details. Reproduce the refusal as service_role, then apply 611.
+{
+  const PPD = (await q1(`SELECT id FROM chart_of_accounts WHERE community_id = $1 AND account_number = '1410'`, [WV])).id;
+  const INS = (await q1(`SELECT id FROM chart_of_accounts WHERE community_id = $1 AND account_number = '5600'`, [WV])).id;
+  // production's service_role grants on the tables recognition touches (gl_subledger_details stays SELECT only, as 599 grants it)
+  await db.exec(`GRANT ALL ON recognition_schedules, recognition_schedule_periods, recognition_schedule_segments, recognition_postings, recognition_events, journal_entries, journal_entry_lines, accounting_periods, chart_of_accounts, communities TO service_role;
+    REVOKE INSERT, UPDATE, DELETE ON gl_subledger_details FROM service_role; GRANT SELECT ON gl_subledger_details TO service_role;`);
+  const sch = (await q1(`INSERT INTO recognition_schedules (community_id, schedule_type, description, status, recognize_amount_cents, balance_account_id, recognition_account_id, period_start, approved_by, approved_at, source_type)
+    VALUES ($1, 'prepaid_expense', 'Insurance 611 (e2e)', 'active', 60000, $2, $3, '2026-10-01', 'e2e', now(), 'ap_invoice') RETURNING id`, [WV, PPD, INS])).id;
+  for (const [m, c] of [['2026-10-01', 30000], ['2026-11-01', 30000]]) await db.query(`INSERT INTO recognition_schedule_periods VALUES ($1, $2, $3)`, [sch, m, c]);
+  const inv3 = '61111111-2222-4333-8444-555555555611';
+  const VEN3 = (await q1(`INSERT INTO vendors (name) VALUES ('Insurance carrier (e2e 611)') RETURNING id`)).id;
+  await post({ posting_date: '2026-10-02', source_module: 'ap_invoice', lines: [{ account_id: PPD, debit_cents: 60000, prepaid: { schedule_id: sch, kind: 'prepaid_expenditure', evidence: { invoice: 'policy premium' } } }, { account_id: W[2000], credit_cents: 60000, ap_invoice_id: inv3 }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id: inv3, community_id: WV, vendor_id: VEN3, total_cents: 60000, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv3, set: { posting_journal_entry_id: '$JE' } }] } });
+  const asService = async (sql, params = []) => { await db.exec('SET ROLE service_role'); try { return await db.query(sql, params); } finally { await db.exec('RESET ROLE'); } };
+  let before = null; try { await asService(`SELECT post_recognition_period($1, '2026-10-01', 'e2e', '2026-10-31')`, [sch]); } catch (e) { before = e.message; }
+  check('611 (before): recognition on a registered prepaid as service_role is refused writing its detail (the LOPF defect, reproduced)', /permission denied for table gl_subledger_details/.test(before || ''), before);
+  const plan611 = await A.planMigration({ ...ctx, filename: F10 });
+  const r611 = await A.applyMigration({ ...ctx, planToken: plan611.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ611', JSON.stringify(r611.detail && r611.detail.objects));
+  check('611 apply: applied and verified through the tool', plan611.status === 'ready' && r611.status === 'applied', JSON.stringify({ s: plan611.status, p: plan611.preflight, e: plan611.error, r: r611.status, re: r611.error, d: r611.detail && r611.detail.problems }).slice(0, 2500));
+  const sbal = async () => Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE recognition_schedule_id = $1`, [sch])).s);
+  const rp = (await asService(`SELECT post_recognition_period($1, '2026-10-01', 'e2e', '2026-10-31') AS id`, [sch])).rows[0].id;
+  check('611: the same recognition as service_role now posts and writes its schedule detail (unamortized 300.00)', !!rp && await sbal() === 30000);
+  const rv = (await asService(`SELECT reverse_recognition_posting($1, 'wrong month', 'e2e', '2026-10-31') AS id`, [rp])).rows[0].id;
+  check('611: its reversal as service_role mirrors the detail (unamortized back to 600.00)', !!rv && await sbal() === 60000);
+  let direct = null; try { await asService(`INSERT INTO gl_subledger_details (community_id, journal_entry_id, journal_entry_line_id, account_id, position, kind, recognition_schedule_id, amount_cents, created_by) SELECT community_id, journal_entry_id, journal_entry_line_id, account_id, position, kind, recognition_schedule_id, amount_cents, 'x' FROM gl_subledger_details WHERE recognition_schedule_id = $1 LIMIT 1`, [sch]); } catch (e) { direct = e.message; }
+  check('611: service_role still cannot write gl_subledger_details directly', /permission denied|only through|engine/.test(direct || ''), direct);
 }
 
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to

@@ -52,7 +52,10 @@ async function planCommunity(supabase, cid, through) {
   if (convDate) {
     for (const d of monthEnds(convDate, through)) {
       const r = await SC.invariant(supabase, cid, d, { facts: F, plan, apInvoices: false, extraDetail: extra });
-      const moves = r.classification_moves;
+      // A conversion owner with no tenure record ('vantaca:<account>') cannot be classified through the engine (a
+      // classification names a tenure): reported for Kat to record the tenure first, never sent as an invalid id.
+      for (const m of r.classification_moves.filter((x) => !SC.linkPayload(x).tenure_id)) report.push({ kind: 'owner_without_tenure', as_of: d, owner: m.tenure_id, property_id: m.property_id || null, cents: m.amount_cents, from: m.credit_position, to: m.debit_position });
+      const moves = r.classification_moves.filter((x) => SC.linkPayload(x).tenure_id);
       if (!moves.length) continue;
       const total = moves.reduce((t, m) => t + m.amount_cents, 0);
       items.push({ id: `slcls-${d.slice(0, 7)}`, label: `AR / prepaid classification at ${d} (owner level, ${moves.length} owner accounts)`, posting_date: d,
@@ -150,7 +153,9 @@ async function main() {
     for (const it of p.items) console.log(`   item ${it.id}: ${it.label}${it.classifications ? ` (${money(it.classifications.reduce((t, x) => t + x.amount_cents, 0))})` : ''}`);
     for (const r of p.report) console.log(`   REPORT ${JSON.stringify(r)}`);
     if (has('--link')) {
-      const links = p.plan.links.map(({ _ref, _pos, _date, ...k }) => k);
+      // tenure_id is a uuid: a conversion owner with no tenure record ('vantaca:<account>') is sent without one; the
+      // database takes the owner row's tenure (none), and the invariant reads the owner from the owner row.
+      const links = p.plan.links.map(({ _ref, _pos, _date, ...k }) => SC.linkPayload(k));
       for (let i = 0; i < links.length; i += 200) {
         const { data, error } = await supabase.rpc('gl_record_history_links', { p: { created_by: 'kat:history_links', links: links.slice(i, i + 200) } });
         if (error) throw new Error(`history links: ${error.message}`);

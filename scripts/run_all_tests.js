@@ -502,11 +502,13 @@ const CHECKS = [
   'tests/test_close_controls.js',
   'tests/test_subledger_control.js',
   'tests/test_ap_autodraft_standing.js',                          // Emma: cleared drafts of bills awaiting approval (2026-11-28)
+  'scripts/check_definer_writers.js',                             // engine-table writers are SECURITY DEFINER (migration 611)
   'scripts/check_engine_writers.js',                              // no accounting writer outside the engine (2026-11-29)
   'scripts/check_schema_snapshot.js',                             // e2e accounting world carries production's NOT NULLs and CHECKs (2026-11-29)
   'tests/test_schema_snapshot.js',                              // control accounts: owner-level rules (2026-11-28)
   'tests/test_close_policy.js',
   'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
+  'tests/test_subledger_rollout_fixes.js',  // conversion owners without tenure, lineless neutralization corrections (2026-11-29)
   'tests/test_expense_subledgers.js',        // accrued / prepaid expense subsidiary ledgers (Ed 2026-11-29, migration 609)
   'tests/test_recognition_schedule_standing.js', // Kat approves supported draft recognition schedules under standing authority (Ed 2026-11-29)
   'tests/test_ap_restore.js',               // restore a bill voided in error; attach a payment already in the GL (migration 610)

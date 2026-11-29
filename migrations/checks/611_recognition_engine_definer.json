@@ -1,0 +1,66 @@
+{
+  "migration": "611_recognition_engine_definer.sql",
+  "summary": "post_recognition_period and reverse_recognition_posting run as their owner (SECURITY DEFINER), like every other engine writer, so recognition on a registered prepaid-expense account can write its schedule detail (gl_subledger_details is engine-written; service_role has SELECT only). Bodies, flags and guards unchanged; EXECUTE stays service_role only. No rows change.",
+  "requires": [
+    "610_ap_restore_and_attach_payment.sql"
+  ],
+  "preflight": [
+    {
+      "name": "609's recognition function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'post_recognition_period' AND pg_get_function_identity_arguments(oid) = 'p_schedule_id uuid, p_period_month date, p_actor text, p_posting_date date'",
+      "expect": 1
+    },
+    {
+      "name": "609's reversal function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'reverse_recognition_posting' AND pg_get_function_identity_arguments(oid) = 'p_posting_id uuid, p_reason text, p_actor text, p_reversal_date date'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "post_recognition_period(uuid, date, text, date) and reverse_recognition_posting(uuid, text, text, date) become SECURITY DEFINER.",
+    "No table, row or other function changes."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [
+      "function:post_recognition_period",
+      "function:reverse_recognition_posting"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_postings",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_schedules",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "both recognition functions are SECURITY DEFINER",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('post_recognition_period', 'reverse_recognition_posting') AND prosecdef",
+      "expect": 2
+    },
+    {
+      "name": "signed-in users still cannot execute them",
+      "sql": "SELECT (has_function_privilege('authenticated', 'post_recognition_period(uuid, date, text, date)', 'EXECUTE') OR has_function_privilege('authenticated', 'reverse_recognition_posting(uuid, text, text, date)', 'EXECUTE'))::int",
+      "expect": 0
+    }
+  ]
+}
