@@ -1,0 +1,59 @@
+{
+  "migration": "607_recognition_attach_existing_postings.sql",
+  "summary": "Recognition schedules for balances amortized manually before the schedule existed: recognition_attach_existing_postings attaches each already-covered month to its existing manual entry (bounded: the entry equals the month's amount and moves the balance account by exactly it; reason and evidence recorded; a draft schedule is approved in the same transaction), posting nothing. recognition_postings_guard keeps every 466 check and accepts such an attached entry only under the attach flag that function sets. No existing rows change.",
+  "requires": [
+    "466_recognition_schedules_controls.sql"
+  ],
+  "preflight": [
+    {
+      "name": "466 is applied (the recognition posting guard exists)",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'recognition_postings_guard'",
+      "expect": 1
+    },
+    {
+      "name": "the attach function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'recognition_attach_existing_postings'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds recognition_attach_existing_postings(uuid, jsonb, text, text, jsonb), executable by service_role only.",
+    "Replaces recognition_postings_guard: the 466 checks unchanged, plus the attach branch.",
+    "No existing rows change; no journal entry is written or changed."
+  ],
+  "objects": {
+    "added": [
+      "function:recognition_attach_existing_postings"
+    ],
+    "changed": [
+      "function:recognition_postings_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_postings",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_schedules",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the attach function exists and is not executable by signed-in users",
+      "sql": "SELECT (count(*))::int - has_function_privilege('authenticated', 'recognition_attach_existing_postings(uuid, jsonb, text, text, jsonb)', 'EXECUTE')::int FROM pg_proc WHERE proname = 'recognition_attach_existing_postings'",
+      "expect": 1
+    }
+  ]
+}

@@ -1386,6 +1386,26 @@ router.post('/accounts/:id/investigations', express.json(), async (req, res) => 
   }
 });
 
+// POST /accounts/:id/opening-item-links { opening_item_key, journal_entry_line_id, reason, evidence, investigation_id?, resolves_opening_exception? }
+// Kat records that ONE posted correcting book line on this account's cash account closes ONE opening
+// reconciling item (opposite and equal; checked here and again in the database, migration 606).
+router.post('/accounts/:id/opening-item-links', express.json(), async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!b.opening_item_key) return res.status(400).json({ error: 'opening_item_key_required' });
+    if (!b.journal_entry_line_id) return res.status(400).json({ error: 'journal_entry_line_id_required' });
+    const actor = actorOf(req) || b.actor_name || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const R = require('../lib/banking/rec_records');
+    const out = await R.recordOpeningItemLink(supabase, { bank_account_id: req.params.id, journal_entry_line_id: b.journal_entry_line_id, opening_item_key: b.opening_item_key, actor_name: actor, actor_user_id: (req.user && req.user.id) || null,
+      reason: b.reason, evidence: b.evidence, investigation_id: b.investigation_id || null, resolves_opening_exception: b.resolves_opening_exception || null });
+    res.json({ link: out });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[bank-rec] record opening item link failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 // POST /correction-links { community_id, correcting_journal_entry_id, corrected_journal_entry_id, reason, evidence }
 // For a correcting entry posted OUTSIDE an accounting run (a run's correction is linked by its run).
 router.post('/correction-links', express.json(), async (req, res) => {

@@ -29,13 +29,14 @@ const F2 = '600_subledger_control_enforcement.sql';
 const F3 = '602_owner_position_unstamped_rows.sql';
 const F4 = '603_gl_post_entry_header_totals.sql';
 const F5 = '604_engine_remaining_writers.sql';
+const F6 = '605_ap_records_only_closeout.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F5, F4]) {
+for (const f of [F1, F2, F3, F5, F4, F6]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -304,6 +305,35 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   check('604: after the payment is voided the invoice reopens (approved, nothing paid)', (await q1(`SELECT gl_ap_reconcile_invoice($1) AS r`, [inv2])).r.status === 'approved');
   check('604: an invoice whose accrual is live cannot be voided', /void its accrual first/.test(await tryErr(`SELECT gl_ap_reconcile_invoice('${inv2}', true, 'x')`) || ''));
   check('604: a direct paid-amount change is still refused', /control_account/.test(await tryErr(`UPDATE ap_invoices SET amount_paid_cents = 3000 WHERE id = '${inv2}'`) || ''));
+}
+
+// ---- 605: records-only close-out of a bill whose GL effect a correction already reversed
+{
+  const plan605 = await A.planMigration({ ...ctx, filename: F6 });
+  const r605 = await A.applyMigration({ ...ctx, planToken: plan605.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ605', JSON.stringify(r605.detail && r605.detail.objects));
+  check('605 apply: applied and verified through the tool', plan605.status === 'ready' && r605.status === 'applied', JSON.stringify({ s: plan605.status, p: plan605.preflight, r: r605.status, e: r605.error }).slice(0, 2500));
+  const inv3 = '31111111-2222-4333-8444-555555555555';
+  const bj = await post({ posting_date: '2026-11-02', source_module: 'ap_invoice', lines: [{ account_id: W[4000], debit_cents: 20034 }, { account_id: W[2000], credit_cents: 20034, ap_invoice_id: inv3 }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id: inv3, community_id: WV, total_cents: 20034, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv3, set: { posting_journal_entry_id: '$JE' } }] } });
+  const pj = await post({ posting_date: '2026-11-03', source_module: 'payment_intake', lines: [{ account_id: W[2000], debit_cents: 20034, ap_invoice_id: inv3 }, { account_id: W[1000], credit_cents: 20034 }], ap: { apply: [{ invoice_id: inv3, applied_cents: 20034 }] } });
+  const pay3 = (await q1(`INSERT INTO ap_payments (community_id, amount_cents, status, posting_journal_entry_id) VALUES ($1, 20034, 'completed', $2) RETURNING id`, [WV, pj.entry.id])).id;
+  await db.query(`INSERT INTO ap_payment_applications (payment_id, invoice_id, applied_cents) VALUES ($1, $2, 20034)`, [pay3, inv3]);
+  const half = await post({ posting_date: '2026-11-04', source_module: 'manual', lines: [{ account_id: W[1000], debit_cents: 10000 }, { account_id: W[4000], credit_cents: 10000 }] });
+  const ev = JSON.stringify({ basis: 'the order belonged to another association; the correcting entry moved it out' });
+  check('605: a correction that does not reverse the whole GL effect is refused (nothing changes)', /do not net to zero/.test(await tryErr(`SELECT gl_ap_close_corrected('${inv3}', '${half.entry.id}', 'ai-team:emma', 'belongs to another association', '${ev}'::jsonb)`) || '')
+    && (await q1(`SELECT status FROM ap_invoices WHERE id = $1`, [inv3])).status === 'paid');
+  const corr = await post({ posting_date: '2026-11-05', source_module: 'manual', lines: [{ account_id: W[1000], debit_cents: 10034 }, { account_id: W[4000], credit_cents: 10034 }] });
+  check('605: still not zero with only part of the correction', /do not net to zero/.test(await tryErr(`SELECT gl_ap_close_corrected('${inv3}', '${corr.entry.id}', 'ai-team:emma', 'belongs to another association', '${ev}'::jsonb)`) || ''));
+  const full = await post({ posting_date: '2026-11-05', source_module: 'manual', lines: [{ account_id: W[1000], debit_cents: 20034 }, { account_id: W[4000], credit_cents: 20034 }] });
+  const jeBefore = Number((await q1(`SELECT count(*)::int AS n FROM journal_entries`)).n);
+  const co = (await q1(`SELECT gl_ap_close_corrected($1, $2, 'ai-team:emma', 'belongs to another association', $3::jsonb) AS r`, [inv3, full.entry.id, ev])).r;
+  check('605: bill, payment and correction net to zero on every account: closed out, nothing posted', co.posted === false && Number((await q1(`SELECT count(*)::int AS n FROM journal_entries`)).n) === jeBefore
+    && (await q1(`SELECT status FROM ap_invoices WHERE id = $1`, [inv3])).status === 'voided' && (await q1(`SELECT status FROM ap_payments WHERE id = $1`, [pay3])).status === 'voided');
+  check('605: the close-out is recorded with its proof, actor and link to the correcting entry', !!(await q1(`SELECT 1 AS ok FROM ap_records_only_closeouts WHERE invoice_id = $1 AND correcting_je_id = $2 AND actor = 'ai-team:emma' AND proof ? 'nets'`, [inv3, full.entry.id])));
+  check('605: a second close-out of the same bill is refused', /already voided/.test(await tryErr(`SELECT gl_ap_close_corrected('${inv3}', '${full.entry.id}', 'ai-team:emma', 'belongs to another association', '${ev}'::jsonb)`) || ''));
+  check('605: un-voiding the bill outside the engine is still refused by the guard', /control_account/.test(await tryErr(`UPDATE ap_invoices SET status = 'approved' WHERE id = '${inv3}'`) || ''));
+  check('605: the close-out record is append-only', /permanent/.test(await tryErr(`DELETE FROM ap_records_only_closeouts`) || ''));
 }
 
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to

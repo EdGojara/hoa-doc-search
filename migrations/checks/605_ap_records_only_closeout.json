@@ -1,0 +1,78 @@
+{
+  "migration": "605_ap_records_only_closeout.sql",
+  "summary": "A records-only AP close-out for a bill and its payment whose GL effect a linked correcting entry has already fully reversed: gl_ap_close_corrected marks the bill and its payments voided (corrected elsewhere, naming the correcting entry), posts nothing, and is allowed only when the bill, its payments and the correcting entry net to zero on every account (checked in the database); it runs inside the engine flag, the proof standing in place of a posting. Adds ap_records_only_closeouts (append-only, one per bill, one per correcting entry). No existing rows change.",
+  "requires": [
+    "604_engine_remaining_writers.sql"
+  ],
+  "preflight": [
+    {
+      "name": "604 is applied (the AP reconcile function exists)",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_reconcile_invoice'",
+      "expect": 1
+    },
+    {
+      "name": "the close-out table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'ap_records_only_closeouts' AND relkind = 'r'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds ap_records_only_closeouts (RLS on; service_role SELECT only; written only by gl_ap_close_corrected).",
+    "Adds gl_ap_close_corrected(uuid, uuid, text, text, jsonb), executable by service_role only.",
+    "No existing rows change."
+  ],
+  "objects": {
+    "added": [
+      "column:ap_records_only_closeouts.actor",
+      "column:ap_records_only_closeouts.community_id",
+      "column:ap_records_only_closeouts.correcting_je_id",
+      "column:ap_records_only_closeouts.created_at",
+      "column:ap_records_only_closeouts.evidence",
+      "column:ap_records_only_closeouts.id",
+      "column:ap_records_only_closeouts.invoice_id",
+      "column:ap_records_only_closeouts.journal_entry_ids",
+      "column:ap_records_only_closeouts.payment_ids",
+      "column:ap_records_only_closeouts.proof",
+      "column:ap_records_only_closeouts.reason",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_actor_check",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_community_id_fkey",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_correcting_je_id_fkey",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_correcting_unique",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_invoice_id_fkey",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_invoice_unique",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_pkey",
+      "constraint:ap_records_only_closeouts.ap_records_only_closeouts_reason_check",
+      "function:ap_records_only_closeouts_guard",
+      "function:gl_ap_close_corrected",
+      "index:ap_records_only_closeouts_correcting_unique",
+      "index:ap_records_only_closeouts_invoice_unique",
+      "index:ap_records_only_closeouts_pkey",
+      "table:ap_records_only_closeouts",
+      "trigger:ap_records_only_closeouts.trg_ap_records_only_closeouts_guard"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payments",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the close-out function exists and is not executable by signed-in users",
+      "sql": "SELECT (count(*))::int - has_function_privilege('authenticated', 'gl_ap_close_corrected(uuid, uuid, text, text, jsonb)', 'EXECUTE')::int FROM pg_proc WHERE proname = 'gl_ap_close_corrected'",
+      "expect": 1
+    }
+  ]
+}

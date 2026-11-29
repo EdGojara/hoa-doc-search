@@ -30,7 +30,7 @@
   CREATE TABLE ap_invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, vendor_id uuid, total_cents bigint NOT NULL, amount_paid_cents bigint NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'awaiting_approval',
     posting_journal_entry_id uuid REFERENCES journal_entries(id), paid_at timestamptz, voided_at timestamptz, voided_reason text, invoice_date date);
   CREATE TABLE ap_invoice_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid, amount_cents bigint);
-  CREATE TABLE ap_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, vendor_id uuid, amount_cents bigint, payment_date date, posting_journal_entry_id uuid, status text);
+  CREATE TABLE ap_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, vendor_id uuid, amount_cents bigint, payment_date date, posting_journal_entry_id uuid, status text, voided_at timestamptz, voided_reason text);
   CREATE TABLE ap_payment_applications (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), payment_id uuid, invoice_id uuid, applied_cents bigint);
   CREATE TABLE ap_invoice_approvals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid);
   CREATE TABLE builder_accrual_runs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, status text, batch_id uuid, posted_at timestamptz);

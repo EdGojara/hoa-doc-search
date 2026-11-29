@@ -76,6 +76,22 @@ router.post('/onboard', express.json(), async (req, res) => {
 // ---------------------------------------------------------------------------
 // Chart of accounts
 // ---------------------------------------------------------------------------
+// POST /recognition-schedules/:id/attach-existing { attachments: [{ period_month, journal_entry_id }], reason, evidence }
+// Months a schedule covers that were already amortized by manual entries before it existed: each month is
+// linked to its existing entry (bounded and evidence-recorded, migration 607). Posts nothing.
+router.post('/recognition-schedules/:id/attach-existing', express.json({ limit: '64kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.user && (req.user.email || req.user.name)) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/recognition_engine').attachExistingPostings({ supabase, scheduleId: req.params.id, attachments: b.attachments, actor, reason: b.reason, evidence: b.evidence });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[books] attach existing recognition postings failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 router.get('/coa', async (req, res) => {
   try {
     const { community_id, account_type, include_inactive } = req.query;
