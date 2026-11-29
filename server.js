@@ -2129,7 +2129,7 @@ CRITICAL RULES:
 // /acc-review route — only the req/res wrapper moved out (to the thin route at
 // the bottom) so non-HTTP callers (the email + portal intake) invoke the exact
 // same engine. Throws { status } on bad input; returns the responseBody object.
-async function assessAndDraftAcc({ community, typedDetails, notes, additionalContext, decision, conditions, files = [], isAdmin = false }) {
+async function assessAndDraftAcc({ community, typedDetails, notes, additionalContext, conversationContext, decision, conditions, files = [], isAdmin = false }) {
     // The first 'pdf' is the application form. Any further 'pdf' files are read
     // as supporting documents too: reading only the first one is how a survey
     // emailed with the application was reported "not submitted" (Issue #14).
@@ -2328,6 +2328,26 @@ async function assessAndDraftAcc({ community, typedDetails, notes, additionalCon
       }
     }
 
+    // PAINT COLOR EVIDENCE (Ed 2026-11-29, lib/acc/paint_colors): any paint color
+    // named in the application, the typed details or the conversation is resolved
+    // to manufacturer data (hex, LRV, family, undertone, source URL) and checked
+    // against THIS community's configured paint standards, if any. Best-effort:
+    // a failed lookup only leaves the block out.
+    let paintEvidence = '';
+    try {
+      const PC = require('./lib/acc/paint_colors');
+      let communityId = null;
+      if (community) {
+        const { data: cRow, error: cErr } = await supabase.from('communities').select('id').eq('management_company_id', BEDROCK_MGMT_CO_ID).ilike('name', community).maybeSingle();
+        if (cErr) console.warn('[acc-review] community lookup for paint standards failed:', cErr.message);
+        communityId = cRow ? cRow.id : null;
+      }
+      const ev = await PC.evidenceFor(supabase, { texts: [appDetails, typedDetails, conversationContext, additionalContext, notes], standards: await PC.standardsFor(supabase, communityId) });
+      paintEvidence = ev.text || '';
+      if (paintEvidence) console.log(`[acc-review] paint evidence: ${ev.colors.map((c) => `${c.brand} ${c.name || ''} ${c.code || ''} ${c.resolved ? c.characteristics.hex + ' via ' + c.source_kind : 'unresolved'}`).join('; ')}`);
+    } catch (e) { console.warn('[acc-review] paint color evidence skipped:', e.message); }
+    const annieVoice = require('./lib/acc/annie_voice').VOICE_STANDARD;
+
     const { data: playbookEntries } = await supabase
   .from('playbook')
   .select('*')
@@ -2429,10 +2449,11 @@ STORAGE SHEDS AND OUTBUILDINGS:
 - Lot must be completely enclosed by fencing before outbuilding is permitted
 
 EXTERIOR PAINTING:
-- Require color samples — brand name and color name
+- The color must be identified: a manufacturer brand plus a color name or code (for example "Behr Timid White PR-W12") IS the color specification, from the form, a photo, the homeowner's email or a staff note. When the brand and name/code are known, do NOT ask for a physical chip or swatch; the PAINT COLOR EVIDENCE block gives the manufacturer's data.
 - Photo of existing home required if custom color
 - Colors must be consistent and cohesive with existing home and community
 - Most communities do not allow stark or non-conforming colors
+- Use the PAINT COLOR EVIDENCE (hex, LRV, family, undertone, closeness to the existing color, and the association's own configured paint standards when present) and the governing-document color/harmony provisions to decide. Cite the provision. If the homeowner says the color is similar to the current color, weigh it against the photos (allowing for color casts in scanned or printed photos) and say whether the evidence supports it.
 
 ROOFS:
 - Require manufacturer brand type of shingles and color name
@@ -2500,6 +2521,9 @@ Thank the homeowner, state the specific governing document provision that cannot
 
 ALWAYS sign off as ${BRAND.service.name} — never use a personal name.
 
+${annieVoice}
+- When a CONVERSATION ON THIS APPLICATION block is given, everything the homeowner or staff provided there is part of the application. Never request it again. If it answers what was asked, the application is complete on that point: decide it.
+
 CRITICAL — APPEND A CLEAN LETTER BODY:
 After your full response (whatever sections it has), append a homeowner-facing letter body wrapped in <<<LETTER_BODY>>>...<<<END_LETTER>>> markers. This block is what gets printed and mailed to the homeowner, so it must be PLAIN PROSE:
 - Start with the salutation: "Dear Mr. and Mrs. ___," (use the actual courtesy title where appropriate; if first names are unisex or unknown, use "Dear [First Last],")
@@ -2546,7 +2570,7 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
           }
           parts.push({
             type: 'text',
-            text: `Today's date: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}\n\nCommunity: ${community}\n${missingCCRsFlag}\nExtracted application details:\n${appDetails}\n\n${additionalContext ? `IMPORTANT ADDITIONAL CONTEXT: ${additionalContext}\n\n` : ''}${conditions ? `Staff notes: ${conditions}\n\n` : ''}${notes ? `Additional notes: ${notes}\n\n` : ''}Relevant governing documents:\n${context}\n${playbookContext}\n${decision === 'approved with conditions' ? `STAFF DECISION: APPROVED WITH CONDITIONS\n\nThe staff has decided to approve this application. Do NOT second guess this decision.\n\nGenerate a complete professional approval letter. For conditions: search the governing documents and pull the appropriate standard conditions for this specific project type in this community. Use the actual document sections to determine what conditions apply. Do not make up generic conditions — base them on what the governing documents actually require for this type of improvement. CONDITIONS (Issue #14): use the MINIMUM necessary conditions. Every condition must have a traceable basis in at least one of: an applicable governing-document provision or adopted community policy; an explicit staff/board instruction; a material limitation in the scope the homeowner submitted that must be preserved for the approval to stay within what was reviewed; or a specific factual issue the review identified. Do not restate application facts as conditions unless they materially define or constrain the approval. Do NOT add generic permit, licensing, insurance or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. DATES: compare every application date (proposed start, completion, timeframe) with the current date; never write a date that has already passed as a future condition or deadline, and never invent a replacement deadline unless the governing documents, adopted policy or staff instructions provide one. Format as a complete ready to send approval letter.` : decision === 'approved no conditions' ? `STAFF DECISION: APPROVED — NO CONDITIONS\n\nThe staff has decided to approve this application with no conditions. Do NOT second guess this decision.\n\nGenerate a clean simple approval letter confirming the approval. Do not add permit, licensing or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. Keep it warm and brief.` : decision === 'incomplete' ? `STAFF DECISION: REQUEST MISSING INFORMATION\n\nGenerate a warm helpful letter requesting the missing information. Identify what is missing based on the application and governing document requirements. Keep it encouraging and specific about what is needed and why. Do not make the homeowner feel rejected.` : decision === 'denied' ? `STAFF DECISION: DENIED\n\nGenerate a professional warm denial letter. Cite the specific governing document provision that cannot be met. Leave the door open for a revised application. Never be harsh or cold.` : `Please provide a complete ACC review with the following sections:\n1. APPLICANT SUMMARY — name, address, project type\n2. COMPLETENESS CHECK — is the application complete or missing items\n3. DOCUMENT REVIEW — what the governing documents say about this project type\n4. RECOMMENDATION — approve, approve with conditions, request more information, or deny\n5. CONDITIONS — specific conditions if approving\n6. COMPLETE LETTER — full formatted approval, incomplete notice, or denial letter ready to send`}`,
+            text: `Today's date: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}\n\nCommunity: ${community}\n${missingCCRsFlag}\nExtracted application details:\n${appDetails}\n\n${conversationContext ? `${conversationContext}\n\n` : ''}${paintEvidence ? `${paintEvidence}\n\n` : ''}${additionalContext ? `IMPORTANT ADDITIONAL CONTEXT: ${additionalContext}\n\n` : ''}${conditions ? `Staff notes: ${conditions}\n\n` : ''}${notes ? `Additional notes: ${notes}\n\n` : ''}Relevant governing documents:\n${context}\n${playbookContext}\n${decision === 'approved with conditions' ? `STAFF DECISION: APPROVED WITH CONDITIONS\n\nThe staff has decided to approve this application. Do NOT second guess this decision.\n\nGenerate a complete professional approval letter. For conditions: search the governing documents and pull the appropriate standard conditions for this specific project type in this community. Use the actual document sections to determine what conditions apply. Do not make up generic conditions — base them on what the governing documents actually require for this type of improvement. CONDITIONS (Issue #14): use the MINIMUM necessary conditions. Every condition must have a traceable basis in at least one of: an applicable governing-document provision or adopted community policy; an explicit staff/board instruction; a material limitation in the scope the homeowner submitted that must be preserved for the approval to stay within what was reviewed; or a specific factual issue the review identified. Do not restate application facts as conditions unless they materially define or constrain the approval. Do NOT add generic permit, licensing, insurance or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. DATES: compare every application date (proposed start, completion, timeframe) with the current date; never write a date that has already passed as a future condition or deadline, and never invent a replacement deadline unless the governing documents, adopted policy or staff instructions provide one. Format as a complete ready to send approval letter.` : decision === 'approved no conditions' ? `STAFF DECISION: APPROVED — NO CONDITIONS\n\nThe staff has decided to approve this application with no conditions. Do NOT second guess this decision.\n\nGenerate a clean simple approval letter confirming the approval. Do not add permit, licensing or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. Keep it warm and brief.` : decision === 'incomplete' ? `STAFF DECISION: REQUEST MISSING INFORMATION\n\nGenerate a warm helpful letter requesting the missing information. Identify what is missing based on the application and governing document requirements. Keep it encouraging and specific about what is needed and why. Do not make the homeowner feel rejected.` : decision === 'denied' ? `STAFF DECISION: DENIED\n\nGenerate a professional warm denial letter. Cite the specific governing document provision that cannot be met. Leave the door open for a revised application. Never be harsh or cold.` : `Please provide a complete ACC review with the following sections:\n1. APPLICANT SUMMARY — name, address, project type\n2. COMPLETENESS CHECK — is the application complete or missing items\n3. DOCUMENT REVIEW — what the governing documents say about this project type\n4. RECOMMENDATION — approve, approve with conditions, request more information, or deny\n5. CONDITIONS — specific conditions if approving\n6. COMPLETE LETTER — full formatted approval, incomplete notice, or denial letter ready to send`}`,
           });
           return parts;
         })(),
@@ -2583,6 +2607,8 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
           '- Warm professional voice, paragraphs separated by blank lines.\n' +
           '- Name a governing document exactly as the analysis does (the Declaration, the CC&Rs, the Design Guidelines, the Bylaws) with the section it gives. Never call a Declaration or CC&R provision "the bylaws"; they are different documents.\n' +
           `- Sign off as ${BRAND.service.name} — but the template adds that, so DO NOT include it in your output.\n\n` +
+          `${annieVoice}\n` +
+          '- When the conversation shows the homeowner replied, the letter\'s first paragraph thanks them for the reply and names what they provided; if they had already provided it, say so and apologize once for asking again. Never request anything the conversation shows is on file.\n\n' +
           'Output ONLY the letter body. Do not preface with "Here is the letter:" or explain anything.',
         messages: [{
           role: 'user',
@@ -2592,6 +2618,7 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
             `Property: ${extracted.homeowner_address || '(address not in extract)'}\n` +
             `Project: ${extracted.project_summary || '(project not in extract)'}\n` +
             `Decision: ${decision || '(see review)'}\n\n` +
+            (conversationContext ? `${conversationContext}\n\n` : '') +
             `Internal review analysis (use as your source for the decision content but DO NOT include internal section labels or analysis in the letter):\n\n${reviewText}\n\n` +
             `Write the clean homeowner letter body now. Start with "Dear" and end with the contact-our-office sentence.`,
         }],
@@ -2603,6 +2630,9 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/(?<![A-Za-z])_([^_\n]+)_(?![A-Za-z])/g, '$1')
         .replace(/^-{3,}\s*$/gm, '')
+        // No em-dashes in homeowner copy (Bedrock voice; lib/acc/annie_voice): the
+        // model writes them anyway, so they become commas here, deterministically.
+        .replace(/\s*—\s*/g, ', ')
         .trim();
 
       // Truncation guard: the letter MUST end with the contact-our-office
@@ -2668,9 +2698,11 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
         rewrites: letterScreen.rewrites.length,
         blocks: letterScreen.blocks.length,
       },
+      // The paint color evidence the review was given (lib/acc/paint_colors), kept with the review basis.
+      paint_evidence: paintEvidence || null,
     };
     if (isAdmin) {
-      responseBody.review = `*** INTERNAL — BEDROCK WORKPAPER — DO NOT DISTRIBUTE — REMOVE BEFORE SENDING TO HOMEOWNER OR BOARD ***\n\n${reviewText}\n\n*** END INTERNAL — DO NOT DISTRIBUTE ***`;
+      responseBody.review =`*** INTERNAL — BEDROCK WORKPAPER — DO NOT DISTRIBUTE — REMOVE BEFORE SENDING TO HOMEOWNER OR BOARD ***\n\n${reviewText}\n\n*** END INTERNAL — DO NOT DISTRIBUTE ***`;
     }
     return responseBody;
 }
@@ -3595,9 +3627,15 @@ async function _accFinalizeHandler(req, res) {
       // lib/acc/multi_item): ONE email listing each improvement's status, with
       // every letter attached. Set only in-process by Annie's issuer.
       const companion = req._accAgentIssuer && body.companion && Array.isArray(body.companion.items) && body.companion.items.length ? body.companion : null;
+      // The conversation so far (Ed 2026-11-29, lib/acc/correspondence): a reply
+      // from the homeowner is acknowledged, and nothing already on file is asked
+      // for again. Read-only; a failed read only loses the acknowledgment.
+      let conversation = null;
+      try { conversation = await require('./lib/acc/correspondence').caseConversation(supabase, dec); }
+      catch (e) { console.warn('[acc finalize] conversation read failed (email sent without the reply acknowledgment):', e.message); }
       const m = companion
         ? require('./lib/email/acc_cover_note').composeMultiItemEmail({ homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, communityName: dec.community_name, reference: String(dec.reference_number || '').replace(/-\d+$/, '') || null, items: companion.items, firstContact })
-        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, firstContact });
+        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, firstContact, conversation });
       const built = require('./lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
       const files = [{ name: letterFileName, buf: pdfBuffer }];
       if (companion && companion.letter_text) {

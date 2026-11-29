@@ -1,0 +1,76 @@
+{
+  "migration": "611_acc_paint_colors.sql",
+  "summary": "Manufacturer paint colors as ACC evidence: acc_paint_colors caches manufacturer color data (hex, LRV, family, description) with its source URL, filled on first use by lib/acc/paint_colors; communities.acc_paint_standards holds an association's measurable paint rules from its own governing documents (NULL = none on file). No existing rows change.",
+  "requires": [
+    "610_ap_restore_and_attach_payment.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the paint color cache does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'acc_paint_colors' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "the updated_at trigger function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'trusted_set_updated_at'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "Adds acc_paint_colors (workpaper reference data; service_role SELECT/INSERT/UPDATE, authenticated SELECT).",
+    "Adds communities.acc_paint_standards (jsonb, nullable). No existing rows change."
+  ],
+  "objects": {
+    "added": [
+      "table:acc_paint_colors",
+      "column:acc_paint_colors.id",
+      "column:acc_paint_colors.brand",
+      "column:acc_paint_colors.brand_key",
+      "column:acc_paint_colors.code",
+      "column:acc_paint_colors.code_key",
+      "column:acc_paint_colors.name",
+      "column:acc_paint_colors.name_key",
+      "column:acc_paint_colors.lookup_key",
+      "column:acc_paint_colors.hex",
+      "column:acc_paint_colors.lrv",
+      "column:acc_paint_colors.lrv_source",
+      "column:acc_paint_colors.family",
+      "column:acc_paint_colors.description",
+      "column:acc_paint_colors.source_url",
+      "column:acc_paint_colors.source_kind",
+      "column:acc_paint_colors.fetched_at",
+      "column:acc_paint_colors.created_at",
+      "column:acc_paint_colors.updated_at",
+      "constraint:acc_paint_colors.acc_paint_colors_pkey",
+      "constraint:acc_paint_colors.acc_paint_colors_brand_lookup_key",
+      "constraint:acc_paint_colors.acc_paint_colors_hex_check",
+      "constraint:acc_paint_colors.acc_paint_colors_lrv_check",
+      "constraint:acc_paint_colors.acc_paint_colors_lrv_source_check",
+      "constraint:acc_paint_colors.acc_paint_colors_source_kind_check",
+      "index:acc_paint_colors_pkey",
+      "index:acc_paint_colors_brand_lookup_key",
+      "index:acc_paint_colors_code_idx",
+      "index:acc_paint_colors_name_idx",
+      "trigger:acc_paint_colors.acc_paint_colors_updated_at",
+      "column:communities.acc_paint_standards"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "acc_decisions", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "the cache is writable by the server",
+      "sql": "SELECT has_table_privilege('service_role', 'acc_paint_colors', 'INSERT')::int",
+      "expect": 1
+    },
+    {
+      "name": "no community has paint standards yet (each is entered from its own documents)",
+      "sql": "SELECT count(*)::int FROM communities WHERE acc_paint_standards IS NOT NULL",
+      "expect": 0
+    }
+  ]
+}
