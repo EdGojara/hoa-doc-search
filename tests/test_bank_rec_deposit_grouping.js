@@ -6,7 +6,7 @@ const B = require('../lib/banking/monthly_rec');
 let pass = 0, fail = 0;
 const check = (name, ok, info) => { if (ok) { pass++; console.log('  ✓ ' + name); } else { fail++; console.log('  ✗ ' + name + (info ? ' :: ' + info : '')); } };
 
-const opening = { as_of_date: '2026-07-31', bank_balance_cents: 5000000, book_balance_cents: 5000000, outstanding_checks: [], deposits_in_transit: [] };
+const opening = { source: 'Synthetic 7/31 bank reconciliation (test fixture)', as_of_date: '2026-07-31', bank_balance_cents: 5000000, book_balance_cents: 5000000, outstanding_checks: [], deposits_in_transit: [] };
 const openGl = { id: 'g0', je_id: 'j0', reference: 'OPEN', posting_date: '2026-07-31', amount_cents: 5000000, memo: 'Opening', description: 'Opening', source_module: 'opening_entry' };
 const rcpt = (id, date, cents, memo, acct) => ({ id, je_id: 'je-' + id, reference: 'JE-' + id, posting_date: date, amount_cents: cents, memo, description: `Payment ${date} (Vantaca account ${acct})`, source_module: 'manual' });
 const line = (id, date, cents, desc) => ({ id, bank_statement_import_id: 'imp9', posting_date: date, amount_cents: cents, description: desc, transaction_type: cents > 0 ? 'deposit' : 'debit' });

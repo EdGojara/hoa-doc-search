@@ -15,7 +15,7 @@ const tests = []; const check = (n, fn) => tests.push([n, fn]);
 
 // ---- engine fixture: opening tied at 7/31, one real August check, one early-booked receipt + its correction
 const account = { id: 'ba1', label: 'Operating 0001', gl_account_number: '1000' };
-const opening = { as_of_date: '2026-07-31', bank_balance_cents: 500000, outstanding_checks: [], deposits_in_transit: [] };
+const opening = { source: 'Synthetic 7/31 bank reconciliation (test fixture)', as_of_date: '2026-07-31', bank_balance_cents: 500000, outstanding_checks: [], deposits_in_transit: [] };
 const settings = { stale_check_days: 90, stale_deposit_days: 10, match_window_days: 45 };
 const gl = (id, je, date, amt, memo, extra = {}) => ({ id, je_id: je, reference: `JE-${je}`, posting_date: date, amount_cents: amt, memo, description: memo, source_module: extra.source_module || 'manual', reverses_je_id: extra.reverses_je_id || null });
 const OPEN = gl('l0', 'open', '2026-07-31', 500000, 'Opening balance', { source_module: 'opening_entry' });
@@ -37,17 +37,20 @@ check('linked correction + original: both internal, no deposit in transit or out
   assert.ok(!r.exceptions.some((e) => /stale/i.test(e.code || '') || /12[,.]?345|123\.45/.test(e.text || '')), JSON.stringify(r.exceptions));
 });
 
-check('without the link (today\'s behavior): the pair stays as an in/out pair, still netting to $0.00', () => {
+check('without the link: the reversing entry is a GL entry to correct or link (never an outstanding check); balances, not reconciled', () => {
   const r = aug();
   assert.strictEqual(r.totals.difference_cents, 0);
-  const amts = openItems(r).map((i) => i.amount_cents).sort((a, b) => a - b);
-  assert.deepStrictEqual(amts, [-12345, 12345]);
+  assert.deepStrictEqual(openItems(r).map((i) => i.amount_cents), [12345]);
+  const g = r.items.filter((i) => i.category === 'gl_only');
+  assert.deepStrictEqual(g.map((i) => [i.gl_ref, i.amount_cents, i.match_method]), [['JE-corr', -12345, 'correcting_entry_unpaired']]);
   assert.strictEqual(r.totals.correction_pairs, 0);
+  assert.strictEqual(r.status, 'in_progress');
+  assert.ok(r.completion.reasons.some((x) => /GL cash entry to correct or link/.test(x)), JSON.stringify(r.completion.reasons));
 });
 
 check('never on amount alone: an unlinked opposite-and-equal entry is not paired', () => {
   const r = aug({ corrections: [{ correcting_je_id: 'corr', corrected_je_id: 'somewhere-else' }] });
-  assert.strictEqual(openItems(r).length, 2);
+  assert.strictEqual(openItems(r).length + r.items.filter((i) => i.category === 'gl_only').length, 2);
   assert.strictEqual(r.totals.correction_pairs, 0);
 });
 
@@ -55,7 +58,7 @@ check('a link whose two entries do not offset on this account is not paired, and
   const partial = { ...CORR, amount_cents: -10000 };
   const r = reconcileAccountMonth({ account, period_start: '2026-08-01', period_end: '2026-08-31', opening, statements: [{ ...s8, ending_balance_cents: 480000 }], bankTxns: bankAug, glLines: [OPEN, CHECK, ORIG, partial], settings, corrections: [LINK] });
   assert.strictEqual(r.totals.correction_pairs, 0);
-  assert.strictEqual(openItems(r).length, 2);
+  assert.strictEqual(openItems(r).length + r.items.filter((i) => i.category === 'gl_only').length, 2);
   const e = r.exceptions.find((x) => x.code === 'correction_not_offsetting');
   assert.ok(e && e.severity === 'info', JSON.stringify(r.exceptions));
 });
@@ -181,7 +184,7 @@ check('postApproved writes the link only after the correction posts (and on a re
   assert.ok(/if \(prior\.length\)[\s\S]{0,400}writeCorrectionLink/.test(body));
 });
 
-check('writers: run_correction rows only from journal_entry_runs; only it and correct_entry insert the table', () => {
+check('writers: run_correction rows only from journal_entry_runs; only it, correct_entry and rec_records (recorded links) insert the table', () => {
   const writers = []; const runKind = [];
   const root = path.join(__dirname, '..');
   const rel = (p) => path.relative(root, p).replace(/\\/g, '/');
@@ -196,7 +199,8 @@ check('writers: run_correction rows only from journal_entry_runs; only it and co
     }
   } };
   walk(root);
-  assert.deepStrictEqual(writers.sort(), ['lib/accounting/correct_entry.js', 'lib/accounting/journal_entry_runs.js']);
+  // rec_records writes only kind recorded_correction_link (a correction posted outside a run, mig 601).
+  assert.deepStrictEqual(writers.sort(), ['lib/accounting/correct_entry.js', 'lib/accounting/journal_entry_runs.js', 'lib/banking/rec_records.js']);
   assert.deepStrictEqual(runKind, ['lib/accounting/journal_entry_runs.js']);
 });
 
