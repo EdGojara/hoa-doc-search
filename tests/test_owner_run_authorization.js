@@ -32,6 +32,24 @@ check('refused: unbalanced, already in the GL, look-alike posted entry, blocking
   assert.match(O.verifyRun(jeRun(), ['zz'], none).problems.join(), /not in this run/);
 });
 
+check('an AR/prepaid classification-only entry balances the way the engine counts it (2026-11-29)', () => {
+  // Dr 2400 prepaid / Cr 1300 receivable between an owner's positions: no lines, one classification
+  const cls = (c) => jeRun({ preview: { items: [{ id: 'e1', label: 'Classify prepaid', amount_cents: 25000, entries: [{ posting_date: '2026-08-31', source_reference: 'KATJE:c1:e1', lines: [],
+    classifications: c }] }] } });
+  const ok = O.verifyRun(cls([{ tenure_id: 't1', property_id: 'p1', debit_position: 'prepaid', credit_position: 'receivable', amount_cents: 25000 }]), ['e1'], none);
+  assert.strictEqual(ok.ok, true, ok.problems.join());
+  assert.deepStrictEqual(O.entryTotals({ lines: [], classifications: [{ amount_cents: 25000 }, { amount_cents: 500 }] }), { dr: 25500, cr: 25500 });
+  // owner items count on their side, as in posting.postJournalEntry
+  assert.deepStrictEqual(O.entryTotals({ lines: [line('4000', 0, 1000)], owner_items: [{ amount_cents: 1000 }] }), { dr: 1000, cr: 1000 });
+  // every other check stays: an incomplete classification, a zero entry, an unbalanced mix
+  assert.match(O.verifyRun(cls([{ tenure_id: 't1', debit_position: 'prepaid', credit_position: 'receivable', amount_cents: 0 }]), ['e1'], none).problems.join(), /classification is incomplete|does not balance/);
+  assert.match(O.verifyRun(cls([{ tenure_id: null, debit_position: 'prepaid', credit_position: 'receivable', amount_cents: 100 }]), ['e1'], none).problems.join(), /classification is incomplete/);
+  assert.match(O.verifyRun(cls([]), ['e1'], none).problems.join(), /does not balance/);
+  const mixed = jeRun({ preview: { items: [{ id: 'e1', label: 'x', entries: [{ posting_date: '2026-08-01', lines: [line('3050', 100)], classifications: [{ tenure_id: 't', debit_position: 'prepaid', credit_position: 'receivable', amount_cents: 50 }] }] }] } });
+  assert.match(O.verifyRun(mixed, ['e1'], none).problems.join(), /does not balance/);
+  assert.match(O.verifyRun(cls([{ tenure_id: 't1', debit_position: 'prepaid', credit_position: 'receivable', amount_cents: 100 }]), ['e1'], { sourceRefs: new Set(['KATJE:c1:e1']), similar: () => [] }).problems.join(), /already in the GL/);
+});
+
 check('duplicate signature includes direction: a reversal is not a copy', () => {
   const a = [line('5110', 500), line('2000', 0, 500)]; const rev = [line('5110', 0, 500), line('2000', 500)];
   assert.notStrictEqual(O.netSig(a), O.netSig(rev)); assert.strictEqual(O.netSig(a), O.netSig([line('2000', 0, 500), line('5110', 300), line('5110', 200)]));
