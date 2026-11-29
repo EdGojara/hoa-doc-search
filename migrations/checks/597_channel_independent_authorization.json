@@ -1,0 +1,32 @@
+{
+  "migration": "597_channel_independent_authorization.sql",
+  "summary": "Separates how a request is delivered from how it is authorized: an emailed request can be authorized by the owner's chat words or the signed-in owner panel as well as by the email reply. owner_authorization_record_chat no longer refuses emailed requests; new owner_authorization_record_in_app; the authorized-shape constraint accepts owner_chat, in_app and email evidence. Whichever channel authorizes first wins; the request id, scope, items, fingerprints, expiry and delivery record are unchanged. No rows change.",
+  "requires": ["596_delegated_authority.sql"],
+  "preflight": [
+    { "name": "the chat recorder exists (596)", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_record_chat'", "expect": 1 },
+    { "name": "the panel recorder does not exist yet", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_record_in_app'", "expect": 0 },
+    { "name": "the chat recorder still refuses emailed requests", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_record_chat' AND prosrc LIKE '%only the owner''''s reply to it authorizes it%'", "expect": 1 }
+  ],
+  "expected_changes": [
+    "owner_authorizations_authorized_shape: accepts owner_chat evidence whether or not the request was emailed, in_app evidence from the signed-in owner, and email-reply evidence (unchanged).",
+    "owner_authorization_record_chat: no longer refuses a request delivered by email; records delivered_by in the evidence.",
+    "Adds owner_authorization_record_in_app(uuid, text, text, jsonb), executable by service_role only.",
+    "No owner authorization, event, run or ledger rows change."
+  ],
+  "objects": {
+    "added": ["function:owner_authorization_record_in_app"],
+    "changed": ["function:owner_authorization_record_chat", "constraint:owner_authorizations.owner_authorizations_authorized_shape"],
+    "removed": []
+  },
+  "row_changes": { "owner_authorizations": 0, "authorization_events": 0, "accounting_runs": 0, "journal_entries": 0 },
+  "protected": [
+    { "table": "owner_authorizations", "order_by": "id" },
+    { "table": "journal_entries", "order_by": "id" }
+  ],
+  "verify": [
+    { "name": "the chat recorder accepts emailed requests", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_record_chat' AND prosrc NOT LIKE '%only the owner''''s reply to it authorizes it%' AND prosrc LIKE '%delivered_by%'", "expect": 1 },
+    { "name": "the panel recorder exists", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_record_in_app'", "expect": 1 },
+    { "name": "the shape constraint covers all three channels", "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_authorized_shape' AND pg_get_constraintdef(oid) LIKE '%owner_chat%' AND pg_get_constraintdef(oid) LIKE '%in_app%' AND pg_get_constraintdef(oid) LIKE '%internet_message_id%'", "expect": 1 },
+    { "name": "neither recorder is executable by signed-in users", "sql": "SELECT (has_function_privilege('authenticated', 'owner_authorization_record_in_app(uuid, text, text, jsonb)', 'EXECUTE')::int + has_function_privilege('authenticated', 'owner_authorization_record_chat(uuid, text, text, jsonb, integer)', 'EXECUTE')::int)", "expect": 0 }
+  ]
+}
