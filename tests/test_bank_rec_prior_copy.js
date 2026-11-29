@@ -27,7 +27,7 @@ function fakeDb(tables, { failEventInsert = false } = {}) {
       const q = {
         select() { return q; }, insert(p) { st.op = 'insert'; st.payload = p; return q; }, update(p) { st.op = 'update'; st.payload = p; return q; }, delete() { st.op = 'delete'; return q; },
         eq(k, v) { st.eq.push([k, v]); return q; }, neq(k, v) { st.neq.push([k, v]); return q; }, in(k, vs) { st.inF.push([k, vs]); return q; },
-        lte() { return q; }, gte() { return q; }, order() { return q; }, limit() { return q; }, range(a, b) { st.from = a; st.to = b; return q; },
+        lte() { return q; }, gte() { return q; }, gt() { return q; }, order() { return q; }, limit() { return q; }, range(a, b) { st.from = a; st.to = b; return q; },
         single() { const r = run(); return Promise.resolve({ data: Array.isArray(r.data) ? r.data[0] : r.data, error: r.error }); },
         maybeSingle() { return q.single(); },
         then(res, rej) { return Promise.resolve(run()).then(res, rej); },

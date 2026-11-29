@@ -1337,4 +1337,70 @@ for (const [suffix, kind] of [['', 'json'], ['.html', 'html'], ['.pdf', 'pdf']])
   });
 }
 
+// ---------------------------------------------------------------------------
+// The completion standard (Ed 2026-11-28): the portfolio view, the unlinked correcting entries,
+// and the two records a person supplies (a stale item's investigation, a correction link for an
+// entry posted outside a run). Read-only except those two append-only records; nothing posts.
+// ---------------------------------------------------------------------------
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const actorOf = (req) => (req.user && (req.user.email || req.user.name || req.user.id)) || null;
+
+// GET /standard?period_end=YYYY-MM-DD[&community_id=][&recompute=1]
+router.get('/standard', async (req, res) => {
+  try {
+    const pe = String(req.query.period_end || '');
+    if (!DATE_RE.test(pe)) return res.status(400).json({ error: 'period_end_required' });
+    res.json(await W.portfolioStandard(supabase, { period_end: pe, community_id: req.query.community_id || null, recompute: req.query.recompute === '1' }));
+  } catch (err) { console.error('[bank-rec] standard portfolio failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+
+// GET /accounts/:id/unlinked-corrections?period_end=YYYY-MM-DD: entries reading as a reversal or
+// correction of another entry with no explicit link, for Kat to record through the link path.
+router.get('/accounts/:id/unlinked-corrections', async (req, res) => {
+  try {
+    const { data: ba, error } = await supabase.from('bank_accounts').select('id, community_id').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!ba) return res.status(404).json({ error: 'not_found' });
+    const pe = DATE_RE.test(String(req.query.period_end || '')) ? req.query.period_end : new Date().toISOString().slice(0, 10);
+    const M = require('../lib/banking/monthly_rec');
+    const input = await M.loadAccountMonth(supabase, { community_id: ba.community_id, bank_account_id: ba.id, period_end: pe });
+    res.json({ bank_account_id: ba.id, period_end: pe, unlinked: M.unlinkedCorrections(input.glLines, input.corrections) });
+  } catch (err) { console.error('[bank-rec] unlinked corrections failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+
+// POST /accounts/:id/investigations { period_end, item:{category, amount_cents, date_ref, gl_ref, check_number, bank_transaction_id, item_key?}, conclusion, note, evidence, investigated_by? }
+router.post('/accounts/:id/investigations', express.json(), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const { data: ba, error } = await supabase.from('bank_accounts').select('id, community_id').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!ba) return res.status(404).json({ error: 'not_found' });
+    const by = b.investigated_by || actorOf(req);
+    if (!by) return res.status(400).json({ error: 'investigated_by_required' });
+    const R = require('../lib/banking/rec_records');
+    const row = await R.recordInvestigation(supabase, { community_id: ba.community_id, bank_account_id: ba.id, item: b.item, period_end: b.period_end, conclusion: b.conclusion, note: b.note, evidence: b.evidence, investigated_by: by, investigated_by_user_id: (req.user && req.user.id) || null });
+    res.json({ investigation: row });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[bank-rec] record investigation failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /correction-links { community_id, correcting_journal_entry_id, corrected_journal_entry_id, reason, evidence }
+// For a correcting entry posted OUTSIDE an accounting run (a run's correction is linked by its run).
+router.post('/correction-links', express.json(), async (req, res) => {
+  try {
+    const b = req.body || {};
+    if (!b.community_id) return res.status(400).json({ error: 'community_id_required' });
+    const actor = actorOf(req) || b.actor_name || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const R = require('../lib/banking/rec_records');
+    const out = await R.recordCorrectionLink(supabase, { community_id: b.community_id, correcting_je_id: b.correcting_journal_entry_id, corrected_je_id: b.corrected_journal_entry_id, actor_name: actor, actor_user_id: (req.user && req.user.id) || null, reason: b.reason, evidence: b.evidence });
+    res.json({ link: out });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[bank-rec] record correction link failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 module.exports = { router, _test: { resolveBankAccount, cashAccountIdFor } };
