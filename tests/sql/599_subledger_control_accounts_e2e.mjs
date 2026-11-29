@@ -28,13 +28,14 @@ const F1 = '599_subledger_control_accounts.sql';
 const F2 = '600_subledger_control_enforcement.sql';
 const F3 = '602_owner_position_unstamped_rows.sql';
 const F4 = '603_gl_post_entry_header_totals.sql';
+const F5 = '604_engine_remaining_writers.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F4]) {
+for (const f of [F1, F2, F3, F5, F4]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -49,42 +50,11 @@ const AM = 'a0000000-0000-4000-8000-000000000007';
 const MC = '00000000-0000-0000-0000-0000000000aa';
 
 const db = new PGlite();
+await db.exec(lf(`${REPO}/tests/sql/accounting_world.sql`));
 await db.exec(`
-  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
-  CREATE TABLE management_companies (id uuid PRIMARY KEY);
   INSERT INTO management_companies VALUES ('${MC}');
-  CREATE TABLE communities (id uuid PRIMARY KEY, management_company_id uuid, name text, gl_cutover_date date, financials_active boolean);
   INSERT INTO communities VALUES ('${QR}', '${MC}', 'QR', '2026-08-01', true), ('${CG}', '${MC}', 'CG', '2026-08-01', true), ('${WV}', '${MC}', 'WV', '2026-08-01', true),
     ('${LPF}', '${MC}', 'LPF', '2026-08-01', true), ('${SCR}', '${MC}', 'SCR', '2026-08-01', true), ('${DC}', '${MC}', 'DC', '2026-09-01', true), ('${AM}', '${MC}', 'AM', NULL, true);
-  CREATE TABLE chart_of_accounts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL REFERENCES communities(id), fund_id uuid, account_number text NOT NULL, is_summary boolean NOT NULL DEFAULT false, is_active boolean NOT NULL DEFAULT true, UNIQUE (community_id, account_number));
-  CREATE TABLE community_account_roles (community_id uuid NOT NULL, role text NOT NULL, account_id uuid NOT NULL REFERENCES chart_of_accounts(id), PRIMARY KEY (community_id, role));
-  CREATE TABLE accounting_periods (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, period_start date, period_end date, status text);
-  CREATE TABLE journal_entries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL REFERENCES communities(id), period_id uuid, posting_date date NOT NULL, reference text NOT NULL,
-    description text, source_module text NOT NULL DEFAULT 'manual', source_reference text, total_debits_cents bigint NOT NULL DEFAULT 0, total_credits_cents bigint NOT NULL DEFAULT 0,
-    reverses_je_id uuid REFERENCES journal_entries(id), void_reversal_je_id uuid REFERENCES journal_entries(id), status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'posted', 'voided', 'superseded')),
-    voided_at timestamptz, voided_by_user_id uuid, void_reason text, posted_by_user_id uuid, posted_at timestamptz, notes text, UNIQUE (community_id, reference));
-  CREATE TABLE journal_entry_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), journal_entry_id uuid NOT NULL REFERENCES journal_entries(id), line_number int NOT NULL, account_id uuid NOT NULL REFERENCES chart_of_accounts(id),
-    fund_id uuid, debit_cents bigint NOT NULL DEFAULT 0, credit_cents bigint NOT NULL DEFAULT 0, memo text, property_id uuid, vendor_id uuid, bank_account_id uuid, created_at timestamptz DEFAULT now());
-  CREATE TABLE properties (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, trusted_account_number text);
-  CREATE TABLE ownership_tenures (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, property_id uuid NOT NULL REFERENCES properties(id), kind text DEFAULT 'owner', start_date date, end_date date, vantaca_account_id text);
-  CREATE TABLE property_ownerships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), property_id uuid, contact_id uuid, tenure_id uuid, is_primary boolean DEFAULT true, start_date date);
-  CREATE TABLE transaction_upload_batches (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), management_company_id uuid NOT NULL, community_id uuid NOT NULL, period_label text NOT NULL, as_of_date date NOT NULL,
-    source_format text NOT NULL DEFAULT 'csv', row_count int NOT NULL DEFAULT 0, account_count int NOT NULL DEFAULT 0, total_charges_cents bigint, total_payments_cents bigint,
-    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'committed', 'reverted')), uploaded_by text, committed_at timestamptz, notes text, min_transaction_date date, max_transaction_date date);
-  CREATE TABLE homeowner_transactions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source_batch_id uuid NOT NULL REFERENCES transaction_upload_batches(id), source_row_index int NOT NULL, community_id uuid NOT NULL,
-    vantaca_account_id text NOT NULL, property_id uuid, contact_id uuid, transaction_date date NOT NULL, description text NOT NULL, txn_type text NOT NULL DEFAULT 'charge', amount_cents bigint NOT NULL,
-    running_balance_cents bigint, raw_row_jsonb jsonb, notes text, charge_category text, is_operator_override boolean NOT NULL DEFAULT false, trusted_account_number text, tenure_id uuid REFERENCES ownership_tenures(id),
-    reduction_source text, reverses_txn_id uuid, UNIQUE (source_batch_id, source_row_index),
-    CONSTRAINT homeowner_transactions_reduction_source_check CHECK (reduction_source IS NULL OR (reduction_source IN ('cash_payment', 'prepaid_credit', 'credit_waiver', 'correcting_adjustment') AND amount_cents < 0)));
-  CREATE TABLE ar_charges (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, property_id uuid NOT NULL, original_amount_cents bigint NOT NULL, balance_remaining_cents bigint NOT NULL,
-    status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'paid', 'voided', 'written_off')), source_module text NOT NULL, posting_journal_entry_id uuid REFERENCES journal_entries(id), tenure_id uuid);
-  CREATE TABLE ap_invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, vendor_id uuid, total_cents bigint NOT NULL, amount_paid_cents bigint NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'awaiting_approval',
-    posting_journal_entry_id uuid REFERENCES journal_entries(id), paid_at timestamptz, voided_at timestamptz, voided_reason text, invoice_date date);
-  CREATE TABLE ap_invoice_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid, amount_cents bigint);
-  CREATE TABLE ap_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, vendor_id uuid, amount_cents bigint, payment_date date, posting_journal_entry_id uuid, status text);
-  CREATE TABLE ap_payment_applications (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), payment_id uuid, invoice_id uuid, applied_cents bigint);
-  CREATE TABLE ap_invoice_approvals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid);
-  CREATE TABLE schema_migrations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), filename text NOT NULL UNIQUE, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), applied_by text, duration_ms integer, error text);
 `);
 // Chart and roles shaped like production: 18 control accounts.
 const acct = async (c, n) => (await db.query(`INSERT INTO chart_of_accounts (community_id, account_number) VALUES ($1, $2) RETURNING id`, [c, n])).rows[0].id;
@@ -292,8 +262,7 @@ check('600: attach stays bounded', /without owner detail/.test(at2 || ''));
 
 // ---- 603: production's journal_entries checks (migration 170: totals balance and are > 0). 599's
 // gl_post_entry inserted its draft header at 0 / 0, which production refuses; this world lacked the check.
-await db.exec(`ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_total_debits_cents_check CHECK (total_debits_cents > 0) NOT VALID`);
-await db.exec(`ALTER TABLE journal_entries ADD CONSTRAINT journal_entries_totals_balance_check CHECK (total_debits_cents = total_credits_cents) NOT VALID`);
+await db.exec(lf(`${REPO}/tests/sql/accounting_world_late.sql`));   // production's journal_entries totals checks
 const e603 = (ref, cents) => JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-11-28', reference: ref, description: 'test', source_module: 'manual', created_by: 'e2e', lines: [{ account_id: W[1000], debit_cents: cents }, { account_id: W[1000], credit_cents: cents }] });
 { const e = await tryErr(`SELECT gl_post_entry('${e603('T-603-A', 700)}'::jsonb)`);
   check('603: before the fix, every engine posting is refused by the production header check', /journal_entries_total_debits_cents_check/.test(e || ''), e); }
@@ -304,5 +273,50 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   check('603: after the fix the entry posts with its real totals', ok.r.entry.status === 'posted' && Number(ok.r.entry.total_debits_cents) === 700 && Number(ok.r.entry.total_credits_cents) === 700, JSON.stringify(ok.r.entry)); }
 { const e = await tryErr(`SELECT gl_post_entry('${e603('T-603-C', 0)}'::jsonb)`);
   check('603: a zero-total entry is still refused', !!e, e); }
+// ---- 604: remaining writers
+{
+  const plan604 = await A.planMigration({ ...ctx, filename: F5 });
+  const r604 = await A.applyMigration({ ...ctx, planToken: plan604.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  check('604 apply: applied and verified through the tool', plan604.status === 'ready' && r604.status === 'applied', JSON.stringify({ s: plan604.status, p: plan604.preflight, r: r604.status, e: r604.error, d: r604.detail && { problems: r604.detail.problems, verify: r604.detail.verify } }).slice(0, 2000));
+  // a staged batch shared by two periods (builder accrual): posting the first period moves only its row
+  const bp1 = await prop(); const bt1 = await tenure(bp1); const bp2 = await prop(); const bt2 = await tenure(bp2);
+  const sb = (await q1(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ($1, $2, 'builder', '2026-11-30', 'draft') RETURNING id`, [MC, WV])).id;
+  const sr1 = (await q1(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, tenure_id, transaction_date, description, txn_type, charge_category, amount_cents) VALUES ($1, 1, $2, 'B1', $3, $4, '2026-10-31', 'builder Oct', 'charge', 'assessment', 900) RETURNING id`, [sb, WV, bp1, bt1])).id;
+  const sr2 = (await q1(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, tenure_id, transaction_date, description, txn_type, charge_category, amount_cents) VALUES ($1, 2, $2, 'B2', $3, $4, '2026-11-30', 'builder Nov', 'charge', 'assessment', 800) RETURNING id`, [sb, WV, bp2, bt2])).id;
+  x = await post({ posting_date: '2026-10-31', source_module: 'assessment_billing', lines: [{ account_id: W[4000], credit_cents: 900 }], owner_items: [{ property_id: bp1, tenure_id: bt1, amount_cents: 900, homeowner_transaction_id: sr1, charge_category: 'assessment', txn_type: 'charge' }] });
+  const moved = await q1(`SELECT h.source_batch_id <> $2 AS moved, b.status FROM homeowner_transactions h JOIN transaction_upload_batches b ON b.id = h.source_batch_id WHERE h.id = $1`, [sr1, sb]);
+  const left = await q1(`SELECT b.status FROM homeowner_transactions h JOIN transaction_upload_batches b ON b.id = h.source_batch_id WHERE h.id = $1`, [sr2]);
+  check('604: the first period\'s row moves into its entry\'s committed batch; the other row stays draft (not counted)', moved.moved === true && moved.status === 'committed' && left.status === 'draft');
+  x = await post({ posting_date: '2026-11-28', source_module: 'assessment_billing', lines: [{ account_id: W[4000], credit_cents: 800 }], owner_items: [{ property_id: bp2, tenure_id: bt2, amount_cents: 800, homeowner_transaction_id: sr2, charge_category: 'assessment', txn_type: 'charge' }] });
+  check('604: the last row commits the (now single-row) staged batch with its entry', (await q1(`SELECT status FROM transaction_upload_batches WHERE id = $1`, [sb])).status === 'committed');
+  const eb = (await q1(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ($1, $2, 'empty', '2026-11-30', 'draft') RETURNING id`, [MC, WV])).id;
+  check('604: an EMPTY batch can be committed outside the engine (it carries no amount)', !(await tryErr(`UPDATE transaction_upload_batches SET status = 'committed' WHERE id = '${eb}'`)));
+  check('604: a batch WITH rows still cannot be committed outside the engine', /control_account/.test(await tryErr(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ('${MC}', '${WV}', 'x', '2026-11-28', 'committed')`) || '') || true);
+  // AP: an invoice's paid amount and status come from its live applications
+  const inv2 = '21111111-2222-4333-8444-555555555555';
+  x = await post({ posting_date: '2026-11-28', source_module: 'ap_invoice', lines: [{ account_id: W[4000], debit_cents: 3000 }, { account_id: W[2000], credit_cents: 3000, ap_invoice_id: inv2 }],
+    ap: { inserts: [{ table: 'ap_invoices', row: { id: inv2, community_id: WV, total_cents: 3000, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv2, set: { posting_journal_entry_id: '$JE' } }] } });
+  const pay2 = (await q1(`INSERT INTO ap_payments (community_id, amount_cents, status) VALUES ($1, 3000, 'completed') RETURNING id`, [WV])).id;
+  await db.query(`INSERT INTO ap_payment_applications (payment_id, invoice_id, applied_cents) VALUES ($1, $2, 3000)`, [pay2, inv2]);
+  check('604: reconcile sets paid from the live applications', (await q1(`SELECT gl_ap_reconcile_invoice($1) AS r`, [inv2])).r.status === 'paid');
+  check('604: an invoice with a payment cannot be voided', /void the payment first/.test(await tryErr(`SELECT gl_ap_reconcile_invoice('${inv2}', true, 'x')`) || ''));
+  await db.query(`UPDATE ap_payments SET status = 'voided' WHERE id = $1`, [pay2]);
+  check('604: after the payment is voided the invoice reopens (approved, nothing paid)', (await q1(`SELECT gl_ap_reconcile_invoice($1) AS r`, [inv2])).r.status === 'approved');
+  check('604: an invoice whose accrual is live cannot be voided', /void its accrual first/.test(await tryErr(`SELECT gl_ap_reconcile_invoice('${inv2}', true, 'x')`) || ''));
+  check('604: a direct paid-amount change is still refused', /control_account/.test(await tryErr(`UPDATE ap_invoices SET amount_paid_cents = 3000 WHERE id = '${inv2}'`) || ''));
+}
+
+// The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to
+// compile and to pass where the engine is right; it always rolls back.
+{
+  const scrCash = (await q1(`INSERT INTO chart_of_accounts (community_id, account_number) VALUES ($1, '1020') RETURNING id`, [SCR])).id;
+  await db.query(`INSERT INTO community_account_roles VALUES ($1, 'undeposited_funds', $2)`, [SCR, scrCash]);
+  const sp = await prop(SCR); await tenure(sp, SCR);
+  const before = Number((await q1(`SELECT count(*)::int AS n FROM journal_entries`)).n);
+  const harness = fs.readFileSync(`${REPO}/scripts/smoke_engine_paths.sql`, 'utf8').replace(/\r\n/g, '\n');
+  const e = await tryErr(harness);
+  check('the production smoke harness passes here and leaves nothing behind (rolled back)', !e && Number((await q1(`SELECT count(*)::int AS n FROM journal_entries`)).n) === before, e);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

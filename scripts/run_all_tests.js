@@ -496,7 +496,10 @@ const CHECKS = [
   'tests/test_ar_aging_reconciliation.js',
   'tests/test_board_financials_gate.js',
   'tests/test_close_controls.js',
-  'tests/test_subledger_control.js',                              // control accounts: owner-level rules (2026-11-28)
+  'tests/test_subledger_control.js',
+  'scripts/check_engine_writers.js',                              // no accounting writer outside the engine (2026-11-29)
+  'scripts/check_schema_snapshot.js',                             // e2e accounting world carries production's NOT NULLs and CHECKs (2026-11-29)
+  'tests/test_schema_snapshot.js',                              // control accounts: owner-level rules (2026-11-28)
   'tests/test_close_policy.js',
   'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
   'tests/test_run_approval_channel.js',

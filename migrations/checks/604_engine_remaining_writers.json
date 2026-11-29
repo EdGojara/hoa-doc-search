@@ -1,0 +1,34 @@
+{
+  "migration": "604_engine_remaining_writers.sql",
+  "summary": "Control accounts follow-up: the remaining writers move onto the accounting engine without weakening any protection. gl_post_entry moves a committed draft owner row out of a shared staged batch (multi-period builder accrual) instead of committing the whole batch; gl_control_guard lets an EMPTY owner-ledger batch be committed (it carries no amount); builder_accrual_finish commits its staged batch only once every row has been posted with its entry; adds gl_ap_reconcile_invoice (an AP invoice's paid amount and status recomputed from its live payment applications and its posting entry, used by check voids, invoice voids and early prepayments); gl_control_register becomes executable by service_role so a newly converted association is registered after its conversion. No rows change.",
+  "requires": ["603_gl_post_entry_header_totals.sql"],
+  "preflight": [
+    { "name": "603 is applied (the draft header placeholder)", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_post_entry' AND prosrc LIKE '%1, 1, nullif(p->>''reverses_je_id''%'", "expect": 1 },
+    { "name": "the AP reconcile function does not exist yet", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_reconcile_invoice'", "expect": 0 }
+  ],
+  "expected_changes": [
+    "gl_post_entry: a draft owner row whose batch also holds rows of other entries moves into the entry's own committed batch; otherwise unchanged from 603.",
+    "gl_control_guard: committing or reverting a batch with no owner rows is not refused; every other check is unchanged.",
+    "builder_accrual_finish: the staged batch is committed only when none of its rows is still unposted.",
+    "Adds gl_ap_reconcile_invoice(uuid, boolean, text), executable by service_role only.",
+    "gl_control_register(uuid) becomes executable by service_role.",
+    "No rows change."
+  ],
+  "objects": {
+    "added": ["function:gl_ap_reconcile_invoice"],
+    "changed": ["function:builder_accrual_finish", "function:gl_control_guard", "function:gl_post_entry"],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "journal_entries", "order_by": "id" },
+    { "table": "homeowner_transactions", "order_by": "id" },
+    { "table": "ap_invoices", "order_by": "id" },
+    { "table": "gl_subledger_details", "order_by": "id" }
+  ],
+  "verify": [
+    { "name": "the AP reconcile function exists and is not executable by signed-in users", "sql": "SELECT (count(*) FILTER (WHERE proname = 'gl_ap_reconcile_invoice'))::int - has_function_privilege('authenticated', 'gl_ap_reconcile_invoice(uuid, boolean, text)', 'EXECUTE')::int FROM pg_proc WHERE proname = 'gl_ap_reconcile_invoice'", "expect": 1 },
+    { "name": "service_role can register a converted association", "sql": "SELECT has_function_privilege('service_role', 'gl_control_register(uuid)', 'EXECUTE')::int", "expect": 1 },
+    { "name": "the engine moves a row out of a shared staged batch", "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_post_entry' AND prosrc LIKE '%NOT (o.id = ANY (draft_ids))%'", "expect": 1 }
+  ]
+}

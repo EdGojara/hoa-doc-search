@@ -11872,6 +11872,33 @@ app.post('/api/admin/migrations/plan', express.json({ limit: '4kb' }), async (re
   } catch (err) { _migrationError(res, err, 'plan'); }
   finally { if (client) client.end().catch(() => {}); }
 });
+// Production schema snapshot of the accounting tables (control accounts, 2026-11-29): columns, NOT NULLs,
+// CHECKs, foreign keys, unique indexes, triggers and the accounting functions' signatures, read in a READ ONLY
+// transaction over the migration tool's connection. Owner only; writes nothing. Committed as
+// tests/sql/production_schema_snapshot.json; scripts/check_schema_snapshot.js keeps the e2e world in step.
+// Kat's engine check, on demand (owner): every engine path against production's constraints, rolled back.
+app.post('/api/admin/accounting/engine-smoke', async (req, res) => {
+  const { requireOwner } = require('./api/_require_admin');
+  const u = await requireOwner(req, res); if (!u) return;
+  try { res.json({ ok: true, ...(await require('./lib/accounting/engine_smoke').runAll(supabase, { commit: _RUNNING_COMMIT })) }); }
+  catch (err) { console.error('[engine_smoke] failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+if (String(process.env.KAT_ENGINE_SMOKE_ON_DEPLOY || '').toLowerCase() === 'on') {
+  setTimeout(() => { require('./lib/accounting/engine_smoke').runAll(supabase, { commit: _RUNNING_COMMIT }).then((r) => console.log(`[engine_smoke] after deploy: ${r.checked || 0} paths checked, ${r.failed || 0} refused${r.skipped ? ` (${r.skipped})` : ''}`)).catch((e) => console.error('[engine_smoke] after deploy failed:', e.message)); }, 60000).unref();
+}
+app.get('/api/admin/migrations/schema-snapshot', async (req, res) => {
+  const { requireOwner } = require('./api/_require_admin');
+  const u = await requireOwner(req, res); if (!u) return;
+  let client;
+  try {
+    client = await _migrationClient();
+    const snap = await require('./lib/migrations/schema_snapshot').snapshot(client);
+    snap.generated_by = u.email; snap.deployed_commit = _RUNNING_COMMIT;
+    res.setHeader('Content-Disposition', 'attachment; filename="production_schema_snapshot.json"');
+    res.json(snap);
+  } catch (err) { _migrationError(res, err, 'schema snapshot'); }
+  finally { if (client) client.end().catch(() => {}); }
+});
 app.post('/api/admin/migrations/apply', express.json({ limit: '8kb' }), async (req, res) => {
   const { requireOwner } = require('./api/_require_admin');
   const u = await requireOwner(req, res); if (!u) return;
