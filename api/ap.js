@@ -1189,6 +1189,22 @@ router.post('/invoices/:id/add-convenience-fee', express.json(), async (req, res
   }
 });
 
+// POST /payments/:id/void — void a recorded ACH / automatic-draft / card payment through the engine (reversal,
+// payment voided, its bills reopened from the subsidiary ledger). Checks are voided from the check register.
+router.post('/payments/:id/void', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const reason = String((req.body || {}).reason || '').trim();
+    if (reason.length < 5) return res.status(400).json({ error: 'reason_required' });
+    const actor = (req.session && req.session.user && req.session.user.email) || (req.body && req.body.actor) || 'staff';
+    const out = await require('../lib/accounting/ap_payment_void').voidPayment(supabase, { payment_id: req.params.id, reason, actor });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_state', 'period_closed', 'invalid_input'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[ap] payment void failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message, code: err.code || null });
+  }
+});
+
 router.post('/invoices/:id/void', express.json(), async (req, res) => {
   try {
     const { id } = req.params;

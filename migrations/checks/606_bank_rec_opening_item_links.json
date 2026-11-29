@@ -1,0 +1,88 @@
+{
+  "migration": "606_bank_rec_opening_item_links.sql",
+  "summary": "A posted correcting book line can close an OPENING bank reconciliation item: adds bank_rec_opening_item_links (append-only; one link per opening item and per line), whose insert guard checks in the database that the line is a posted line of the community on the bank account's cash account, opposite and equal to an item the opening position has (the amount read from the line), and that a named opening exception or investigation matches. The bank reconciliation pairs a linked line and its item as internal before matching, only when opposite and equal. No existing rows change.",
+  "requires": [
+    "601_bank_rec_completion_standard.sql"
+  ],
+  "preflight": [
+    {
+      "name": "601 is applied (the investigations table exists)",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'bank_rec_item_investigations' AND relkind = 'r'",
+      "expect": 1
+    },
+    {
+      "name": "the opening item link table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'bank_rec_opening_item_links' AND relkind = 'r'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds bank_rec_opening_item_links (RLS on; service_role SELECT, INSERT; append-only; insert guard).",
+    "No existing rows change; no journal entry is written or changed."
+  ],
+  "objects": {
+    "added": [
+      "column:bank_rec_opening_item_links.actor_name",
+      "column:bank_rec_opening_item_links.actor_user_id",
+      "column:bank_rec_opening_item_links.bank_account_id",
+      "column:bank_rec_opening_item_links.community_id",
+      "column:bank_rec_opening_item_links.created_at",
+      "column:bank_rec_opening_item_links.evidence",
+      "column:bank_rec_opening_item_links.id",
+      "column:bank_rec_opening_item_links.investigation_id",
+      "column:bank_rec_opening_item_links.journal_entry_id",
+      "column:bank_rec_opening_item_links.journal_entry_line_id",
+      "column:bank_rec_opening_item_links.line_cash_cents",
+      "column:bank_rec_opening_item_links.opening_amount_cents",
+      "column:bank_rec_opening_item_links.opening_item_date",
+      "column:bank_rec_opening_item_links.opening_item_key",
+      "column:bank_rec_opening_item_links.reason",
+      "column:bank_rec_opening_item_links.resolves_opening_exception",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_actor_name_check",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_bank_account_id_fkey",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_community_id_fkey",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_evidence_check",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_investigation_id_fkey",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_journal_entry_id_fkey",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_journal_entry_line_id_fkey",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_offsetting",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_opening_amount_cents_check",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_opening_item_key_check",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_pkey",
+      "constraint:bank_rec_opening_item_links.bank_rec_opening_item_links_reason_check",
+      "function:bank_rec_opening_item_links_append_only",
+      "function:bank_rec_opening_item_links_guard",
+      "index:bank_rec_opening_item_links_item_unique",
+      "index:bank_rec_opening_item_links_line_unique",
+      "index:bank_rec_opening_item_links_pkey",
+      "index:idx_bank_rec_opening_item_links_community",
+      "table:bank_rec_opening_item_links",
+      "trigger:bank_rec_opening_item_links.trg_bank_rec_opening_item_links_append_only",
+      "trigger:bank_rec_opening_item_links.trg_bank_rec_opening_item_links_guard"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "bank_accounts",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the link table exists with its insert guard",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_bank_rec_opening_item_links_guard'",
+      "expect": 1
+    }
+  ]
+}
