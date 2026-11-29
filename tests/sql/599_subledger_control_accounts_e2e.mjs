@@ -1,0 +1,273 @@
+// tests/sql/599_subledger_control_accounts_e2e.mjs — migrations 599 (control-account registry, subsidiary
+// detail, the atomic posting function) and 600 (database enforcement) applied END TO END through the
+// single-migration tool with their REAL checks files, on a world shaped like production (six communities
+// whose books trustEd keeps: 18 control accounts, Quail Ridge's migrated charges). Proves:
+//   - the checks files match exactly what 599 / 600 do (objects, seeded rows, nothing else);
+//   - gl_post_entry posts header, lines, owner-ledger rows and detail in one transaction, and classifies at
+//     the owner level: a receipt beyond the owner's receivable credits prepaid; a charge that is due draws
+//     the owner's prepaid down first; a charge not yet due stays receivable; a refund or a credit transferred
+//     out draws prepaid down; a former owner posts to the former-owner accounts;
+//   - a direct line to a homeowner control account is refused by the function; an AP line must name its invoice;
+//   - gl_void_entry reverses the lines, the detail and the owner-ledger rows together;
+//   - gl_attach_owner_row and gl_record_history_links give pre-engine lines their detail, within bounds;
+//   - 599 OBSERVES a direct write; 600 REFUSES it (service_role included), and the commit-time proof refuses a
+//     transaction that would leave a control line without its detail.
+// Postgres 17 (PGlite 0.3.x). Skips without PGlite.
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
+const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+let PGlite;
+try { ({ PGlite } = await import(process.env.PGLITE_MODULE || '@electric-sql/pglite')); }
+catch (_) { console.log('SKIP  599/600 end-to-end apply rehearsal (@electric-sql/pglite not installed)'); process.exit(0); }
+const require = createRequire(import.meta.url);
+const A = require(`${REPO}/lib/migrations/apply_one.js`);
+const F1 = '599_subledger_control_accounts.sql';
+const F2 = '600_subledger_control_enforcement.sql';
+
+let pass = 0, fail = 0;
+const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
+const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
+fs.mkdirSync(path.join(dir, 'checks'));
+for (const f of [F1, F2]) {
+  fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
+  fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
+}
+
+const QR = 'a0000000-0000-4000-8000-000000000005';
+const CG = 'a0000000-0000-4000-8000-000000000003';
+const WV = 'a0000000-0000-4000-8000-000000000001';
+const LPF = 'a0000000-0000-4000-8000-000000000002';
+const SCR = 'a0000000-0000-4000-8000-000000000006';
+const DC = 'dc100000-0000-4000-a000-000000000000';
+const AM = 'a0000000-0000-4000-8000-000000000007';
+const MC = '00000000-0000-0000-0000-0000000000aa';
+
+const db = new PGlite();
+await db.exec(`
+  CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role;
+  CREATE TABLE management_companies (id uuid PRIMARY KEY);
+  INSERT INTO management_companies VALUES ('${MC}');
+  CREATE TABLE communities (id uuid PRIMARY KEY, management_company_id uuid, name text, gl_cutover_date date, financials_active boolean);
+  INSERT INTO communities VALUES ('${QR}', '${MC}', 'QR', '2026-08-01', true), ('${CG}', '${MC}', 'CG', '2026-08-01', true), ('${WV}', '${MC}', 'WV', '2026-08-01', true),
+    ('${LPF}', '${MC}', 'LPF', '2026-08-01', true), ('${SCR}', '${MC}', 'SCR', '2026-08-01', true), ('${DC}', '${MC}', 'DC', '2026-09-01', true), ('${AM}', '${MC}', 'AM', NULL, true);
+  CREATE TABLE chart_of_accounts (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL REFERENCES communities(id), fund_id uuid, account_number text NOT NULL, is_summary boolean NOT NULL DEFAULT false, is_active boolean NOT NULL DEFAULT true, UNIQUE (community_id, account_number));
+  CREATE TABLE community_account_roles (community_id uuid NOT NULL, role text NOT NULL, account_id uuid NOT NULL REFERENCES chart_of_accounts(id), PRIMARY KEY (community_id, role));
+  CREATE TABLE accounting_periods (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, period_start date, period_end date, status text);
+  CREATE TABLE journal_entries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL REFERENCES communities(id), period_id uuid, posting_date date NOT NULL, reference text NOT NULL,
+    description text, source_module text NOT NULL DEFAULT 'manual', source_reference text, total_debits_cents bigint NOT NULL DEFAULT 0, total_credits_cents bigint NOT NULL DEFAULT 0,
+    reverses_je_id uuid REFERENCES journal_entries(id), void_reversal_je_id uuid REFERENCES journal_entries(id), status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'posted', 'voided', 'superseded')),
+    voided_at timestamptz, voided_by_user_id uuid, void_reason text, posted_by_user_id uuid, posted_at timestamptz, notes text, UNIQUE (community_id, reference));
+  CREATE TABLE journal_entry_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), journal_entry_id uuid NOT NULL REFERENCES journal_entries(id), line_number int NOT NULL, account_id uuid NOT NULL REFERENCES chart_of_accounts(id),
+    fund_id uuid, debit_cents bigint NOT NULL DEFAULT 0, credit_cents bigint NOT NULL DEFAULT 0, memo text, property_id uuid, vendor_id uuid, bank_account_id uuid, created_at timestamptz DEFAULT now());
+  CREATE TABLE properties (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, trusted_account_number text);
+  CREATE TABLE ownership_tenures (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, property_id uuid NOT NULL REFERENCES properties(id), kind text DEFAULT 'owner', start_date date NOT NULL, end_date date, vantaca_account_id text);
+  CREATE TABLE property_ownerships (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), property_id uuid, contact_id uuid, tenure_id uuid, is_primary boolean DEFAULT true, start_date date);
+  CREATE TABLE transaction_upload_batches (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), management_company_id uuid NOT NULL, community_id uuid NOT NULL, period_label text NOT NULL, as_of_date date NOT NULL,
+    source_format text NOT NULL DEFAULT 'csv', row_count int NOT NULL DEFAULT 0, account_count int NOT NULL DEFAULT 0, total_charges_cents bigint, total_payments_cents bigint,
+    status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'committed', 'reverted')), uploaded_by text, committed_at timestamptz, notes text, min_transaction_date date, max_transaction_date date);
+  CREATE TABLE homeowner_transactions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), source_batch_id uuid NOT NULL REFERENCES transaction_upload_batches(id), source_row_index int NOT NULL, community_id uuid NOT NULL,
+    vantaca_account_id text NOT NULL, property_id uuid, contact_id uuid, transaction_date date NOT NULL, description text NOT NULL, txn_type text NOT NULL DEFAULT 'charge', amount_cents bigint NOT NULL,
+    running_balance_cents bigint, raw_row_jsonb jsonb, notes text, charge_category text, is_operator_override boolean NOT NULL DEFAULT false, trusted_account_number text, tenure_id uuid REFERENCES ownership_tenures(id),
+    reduction_source text, reverses_txn_id uuid, UNIQUE (source_batch_id, source_row_index),
+    CONSTRAINT homeowner_transactions_reduction_source_check CHECK (reduction_source IS NULL OR (reduction_source IN ('cash_payment', 'prepaid_credit', 'credit_waiver', 'correcting_adjustment') AND amount_cents < 0)));
+  CREATE TABLE ar_charges (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, property_id uuid NOT NULL, original_amount_cents bigint NOT NULL, balance_remaining_cents bigint NOT NULL,
+    status text NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'paid', 'voided', 'written_off')), source_module text NOT NULL, posting_journal_entry_id uuid REFERENCES journal_entries(id), tenure_id uuid);
+  CREATE TABLE ap_invoices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid NOT NULL, vendor_id uuid, total_cents bigint NOT NULL, amount_paid_cents bigint NOT NULL DEFAULT 0, status text NOT NULL DEFAULT 'awaiting_approval',
+    posting_journal_entry_id uuid REFERENCES journal_entries(id), paid_at timestamptz, voided_at timestamptz, voided_reason text, invoice_date date);
+  CREATE TABLE ap_invoice_lines (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid, amount_cents bigint);
+  CREATE TABLE ap_payments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), community_id uuid, vendor_id uuid, amount_cents bigint, payment_date date, posting_journal_entry_id uuid, status text);
+  CREATE TABLE ap_payment_applications (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), payment_id uuid, invoice_id uuid, applied_cents bigint);
+  CREATE TABLE ap_invoice_approvals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid);
+  CREATE TABLE schema_migrations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), filename text NOT NULL UNIQUE, sha256 text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now(), applied_by text, duration_ms integer, error text);
+`);
+// Chart and roles shaped like production: 18 control accounts.
+const acct = async (c, n) => (await db.query(`INSERT INTO chart_of_accounts (community_id, account_number) VALUES ($1, $2) RETURNING id`, [c, n])).rows[0].id;
+const role = async (c, r, id) => db.query(`INSERT INTO community_account_roles VALUES ($1, $2, $3)`, [c, r, id]);
+const A_ = {};
+for (const c of [QR, CG, WV, LPF, SCR]) {
+  A_[c] = { 1300: await acct(c, '1300'), 2400: await acct(c, '2400'), 2000: await acct(c, '2000'), 1000: await acct(c, '1000'), 4000: await acct(c, '4000'), 2420: await acct(c, '2420') };
+  await role(c, 'homeowner_ar', A_[c][1300]); await role(c, 'prepaid_assessments', A_[c][2400]); await role(c, 'unidentified_receipts', A_[c][2420]);
+}
+A_[CG][1310] = await acct(CG, '1310'); A_[CG][2410] = await acct(CG, '2410');
+A_[DC] = { 1300: await acct(DC, '1300'), 1000: await acct(DC, '1000') }; await role(DC, 'homeowner_ar', A_[DC][1300]);
+A_[AM] = { 2110: await acct(AM, '2110') }; await role(AM, 'prepaid_assessments', A_[AM][2110]);
+for (const c of [QR, CG, WV, LPF, SCR, DC]) await db.query(`INSERT INTO accounting_periods (community_id, period_start, period_end, status) VALUES ($1, '2026-07-01', '2026-12-31', 'open')`, [c]);
+// Quail Ridge's migrated open-item charges (superseded by 599).
+const qrProp = (await db.query(`INSERT INTO properties (community_id) VALUES ($1) RETURNING id`, [QR])).rows[0].id;
+for (let i = 0; i < 3; i++) await db.query(`INSERT INTO ar_charges (community_id, property_id, original_amount_cents, balance_remaining_cents, source_module) VALUES ($1, $2, 1000, 1000, 'vantaca_migration')`, [QR, qrProp]);
+await db.query(`INSERT INTO ar_charges (community_id, property_id, original_amount_cents, balance_remaining_cents, source_module) VALUES ($1, $2, 2500, 2500, 'certified_letter_fee')`, [QR, qrProp]);
+await db.exec(`INSERT INTO schema_migrations (filename, sha256) VALUES ('597_channel_independent_authorization.sql', 'r');`);
+
+const client = { query: async (sql, params) => {
+  if (params) { const r = await db.query(sql, params.map((v) => (v && typeof v === 'object' ? JSON.stringify(v) : v))); return { rows: r.rows, rowCount: r.affectedRows ?? r.rows.length }; }
+  const rs = await db.exec(sql); const last = rs[rs.length - 1] || { rows: [] }; return { rows: last.rows, rowCount: last.affectedRows ?? 0 };
+} };
+const ctx = { client, user: { id: 'owner-uuid', email: 'owner@example.test' }, deployedCommit: 'deadbeefcafe', migrationsDir: dir, secret: 'e2e' };
+const plan = await A.planMigration({ ...ctx, filename: F1 });
+if (process.argv.includes('--print-objects')) { console.log(JSON.stringify(plan, null, 2).slice(0, 4000)); }
+check('599 plan: ready, every preflight passes', plan.status === 'ready' && plan.preflight.every((p) => p.ok), JSON.stringify({ status: plan.status, error: plan.error, preflight: plan.preflight }).slice(0, 1500));
+const r = await A.applyMigration({ ...ctx, planToken: plan.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+if (process.argv.includes('--print-objects')) { console.log(JSON.stringify(r.detail && r.detail.objects, null, 2)); console.log(JSON.stringify(r.detail && r.detail.tables_written)); }
+check('599 apply: applied and verified through the tool (objects, row counts)', r.status === 'applied', JSON.stringify({ status: r.status, error: r.error, detail: r.detail && { problems: r.detail.problems, row_changes: r.detail.row_changes, verify: r.detail.verify } }).slice(0, 3000));
+
+const q1 = async (sql, p) => (await db.query(sql, p)).rows[0];
+const tryErr = async (sql, p) => { try { if (p) await db.query(sql, p); else await db.exec(sql); return null; } catch (e) { return e.message; } };
+check('registry: 18 control accounts (former-owner accounts only where the chart has them; AM has no cutover)', Number((await q1(`SELECT count(*)::int AS n FROM gl_control_accounts`)).n) === 18);
+check('Quail Ridge migrated charges are superseded; the certified fee is not', Number((await q1(`SELECT count(*)::int AS n FROM ar_charges WHERE status = 'superseded'`)).n) === 3 && Number((await q1(`SELECT count(*)::int AS n FROM ar_charges WHERE status = 'open'`)).n) === 1);
+
+// ---- an owner world in Waterview
+const per = (await q1(`SELECT id FROM accounting_periods WHERE community_id = $1`, [WV])).id;
+const prop = async (c = WV) => (await q1(`INSERT INTO properties (community_id, trusted_account_number) VALUES ($1, 'T-' || substr(md5(random()::text), 1, 6)) RETURNING id`, [c])).id;
+const tenure = async (p, c = WV, start = '2020-01-01', end = null) => (await q1(`INSERT INTO ownership_tenures (community_id, property_id, start_date, end_date, vantaca_account_id) VALUES ($1, $2, $3, $4, 'V' || substr(md5(random()::text), 1, 6)) RETURNING id`, [c, p, start, end])).id;
+let refN = 0;
+const post = async (o) => (await q1(`SELECT gl_post_entry($1::jsonb) AS r`, [JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-01', reference: `T-${++refN}`, description: 'test', source_module: 'manual', created_by: 'e2e', ...o })])).r;
+const lines = async (je) => (await db.query(`SELECT l.debit_cents, l.credit_cents, c.account_number, l.id FROM journal_entry_lines l JOIN chart_of_accounts c ON c.id = l.account_id WHERE journal_entry_id = $1 ORDER BY line_number`, [je])).rows;
+const net = (ls, n) => ls.filter((l) => l.account_number === n).reduce((t, l) => t + Number(l.debit_cents) - Number(l.credit_cents), 0);
+const W = A_[WV];
+
+const p1 = await prop(); const t1 = await tenure(p1);
+// assessment 100.00 due now: receivable
+let x = await post({ lines: [{ account_id: W[4000], credit_cents: 10000 }], owner_items: [{ property_id: p1, amount_cents: 10000, charge_category: 'assessment', txn_type: 'charge', description: 'Assessment' }] });
+let ls = await lines(x.entry.id);
+check('charge: Dr 1300 / Cr revenue, one owner row, detail = line', net(ls, '1300') === 10000 && x.owner_rows.length === 1 && Number((await q1(`SELECT sum(amount_cents)::bigint AS s FROM gl_subledger_details WHERE journal_entry_id = $1`, [x.entry.id])).s) === 10000);
+check('the owner row names its entry and line; the batch is committed', !!(await q1(`SELECT 1 AS ok FROM homeowner_transactions h JOIN transaction_upload_batches b ON b.id = h.source_batch_id WHERE h.journal_entry_id = $1 AND h.journal_entry_line_id IS NOT NULL AND b.status = 'committed'`, [x.entry.id])));
+// receipt 150.00: 100 pays the receivable, 50 is prepaid
+x = await post({ posting_date: '2026-09-05', lines: [{ account_id: W[1000], debit_cents: 15000 }], owner_items: [{ property_id: p1, amount_cents: -15000, charge_category: 'payment', txn_type: 'payment', reduction_source: 'cash_payment' , receipt: { source_system: 'check', source_reference: 'CHK-1' } }] });
+ls = await lines(x.entry.id);
+check('overpayment: Cr 1300 for the receivable, Cr 2400 for the rest', net(ls, '1300') === -10000 && net(ls, '2400') === -5000, JSON.stringify(ls));
+// next assessment 100.00 due now: prepaid 50 applied first
+x = await post({ posting_date: '2026-10-01', lines: [{ account_id: W[4000], credit_cents: 10000 }], owner_items: [{ property_id: p1, amount_cents: 10000, charge_category: 'assessment', txn_type: 'charge' }] });
+ls = await lines(x.entry.id);
+check('charge due for an owner in credit: Dr 2400 for the prepaid, Dr 1300 for the rest', net(ls, '2400') === 5000 && net(ls, '1300') === 5000, JSON.stringify(ls));
+// a charge billed now but due later stays receivable even with prepaid
+const p2 = await prop(); const t2 = await tenure(p2);
+await post({ posting_date: '2026-09-02', lines: [{ account_id: W[1000], debit_cents: 20000 }], owner_items: [{ property_id: p2, amount_cents: -20000, charge_category: 'payment', txn_type: 'payment' , receipt: { source_system: 'check', source_reference: 'CHK-2' } }] });
+x = await post({ posting_date: '2026-11-15', lines: [{ account_id: W[4000], credit_cents: 14250 }], owner_items: [{ property_id: p2, amount_cents: 14250, charge_category: 'assessment', due_date: '2027-01-01' }] });
+ls = await lines(x.entry.id);
+check('billed, not yet due: receivable until the due date (prepaid untouched)', net(ls, '1300') === 14250 && net(ls, '2400') === 0);
+const pos = await q1(`SELECT * FROM gl_owner_position($1, '2026-11-30')`, [t2]);
+check('owner position: due -200.00 (in credit), not yet due 142.50', Number(pos.due_cents) === -20000 && Number(pos.notdue_cents) === 14250);
+// the application on the due date is a classification (Dr 2400 / Cr 1300), owner balance unchanged
+x = await post({ posting_date: '2027-01-01', lines: [], classifications: [{ tenure_id: t2, property_id: p2, debit_position: 'prepaid', credit_position: 'receivable', amount_cents: 14250, memo: 'Prepaid applied on the due date' }] }).catch((e) => ({ err: e.message }));
+check('prepaid applied on the due date: Dr 2400 / Cr 1300 (classification detail)', x.entry && net(await lines(x.entry.id), '2400') === 14250 && net(await lines(x.entry.id), '1300') === -14250, JSON.stringify(x).slice(0, 300));
+// refund of a credit draws prepaid down
+const p3 = await prop(); await tenure(p3);
+await post({ posting_date: '2026-09-03', lines: [{ account_id: W[1000], debit_cents: 3000 }], owner_items: [{ property_id: p3, amount_cents: -3000, charge_category: 'payment', txn_type: 'payment' , receipt: { source_system: 'check', source_reference: 'CHK-3' } }] });
+x = await post({ posting_date: '2026-09-20', lines: [{ account_id: W[1000], credit_cents: 3000 }], owner_items: [{ property_id: p3, amount_cents: 3000, charge_category: 'refund', txn_type: 'adjustment' }] });
+check('refund of a credit: Dr 2400 / Cr cash', net(await lines(x.entry.id), '2400') === 3000 && net(await lines(x.entry.id), '1300') === 0);
+// transfer of a credit between owners: giver draws prepaid down, receiver's receivable is paid
+const p4 = await prop(); await tenure(p4);
+await post({ posting_date: '2026-09-03', lines: [{ account_id: W[1000], debit_cents: 4000 }], owner_items: [{ property_id: p4, amount_cents: -4000, charge_category: 'payment', txn_type: 'payment' , receipt: { source_system: 'check', source_reference: 'CHK-4' } }] });
+const p5 = await prop(); await tenure(p5);
+await post({ posting_date: '2026-09-03', lines: [{ account_id: W[4000], credit_cents: 4000 }], owner_items: [{ property_id: p5, amount_cents: 4000, charge_category: 'assessment' }] });
+x = await post({ posting_date: '2026-09-21', lines: [], owner_items: [{ property_id: p4, amount_cents: 4000, charge_category: 'adjustment', txn_type: 'adjustment' }, { property_id: p5, amount_cents: -4000, charge_category: 'credit', txn_type: 'credit' }] });
+ls = await lines(x.entry.id);
+check('credit transferred between owners: Dr 2400 (giver) / Cr 1300 (receiver)', net(ls, '2400') === 4000 && net(ls, '1300') === -4000);
+// former owner (CG has 1310 / 2410)
+const perCG = (await q1(`SELECT id FROM accounting_periods WHERE community_id = $1`, [CG])).id;
+const pf = await prop(CG); const tf = await tenure(pf, CG, '2015-01-01', '2026-06-30'); await tenure(pf, CG, '2026-07-01');
+x = (await q1(`SELECT gl_post_entry($1::jsonb) AS r`, [JSON.stringify({ community_id: CG, period_id: perCG, posting_date: '2026-11-16', reference: 'CG-1', description: 'former owner check', created_by: 'e2e',
+  lines: [{ account_id: A_[CG][1000], debit_cents: 2500 }], owner_items: [{ property_id: pf, tenure_id: tf, amount_cents: -2500, charge_category: 'payment', txn_type: 'payment' , receipt: { source_system: 'check', source_reference: 'CHK-5' } }] })])).r;
+check('former owner: a receipt with nothing owed credits 2410 (former-owner payable), not 2400', net(await lines(x.entry.id), '2410') === -2500);
+
+
+// receipt identity: required, unique, backfilled only on an exact single match
+check('a receipt without its source identity is refused', /receipt_identity_required/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-06', reference: 'BAD-R1', description: 'x', source_module: 'payment_intake', lines: [{ account_id: W[1000], debit_cents: 100 }], owner_items: [{ property_id: p1, amount_cents: -100, charge_category: 'payment', txn_type: 'payment' }] })}'::jsonb)`) || ''));
+check('the same receipt identity cannot post twice', /duplicate_receipt/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-06', reference: 'BAD-R2', description: 'x', source_module: 'payment_intake', lines: [{ account_id: W[1000], debit_cents: 15000 }], owner_items: [{ property_id: p1, amount_cents: -15000, charge_category: 'payment', txn_type: 'payment', receipt: { source_system: 'check', source_reference: 'CHK-1' } }] })}'::jsonb)`) || ''));
+const rb = (await q1(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ($1, $2, 'imp', '2026-08-20', 'committed') RETURNING id`, [MC, LPF])).id;
+const lp = await prop(LPF); await tenure(lp, LPF);
+const r1 = (await q1(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 0, $2, 'VA1', $3, '2026-08-20', 'pay', 'payment', -4200) RETURNING id`, [rb, LPF, lp])).id;
+const rr2 = (await q1(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 1, $2, 'VA2', $3, '2026-08-21', 'pay', 'payment', -4200) RETURNING id`, [rb, LPF, lp])).id;
+await db.query(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 2, $2, 'VA2', $3, '2026-08-21', 'pay twin', 'payment', -4200)`, [rb, LPF, lp]);
+const bf = (await q1(`SELECT gl_record_receipt_identities($1::jsonb) AS r`, [JSON.stringify({ created_by: 'e2e', links: [{ homeowner_transaction_id: r1, source_system: 'vantaca', source_reference: 'VR-1', payment_date: '2026-08-20', amount_cents: 4200, account_ref: 'VA1', basis: 'export row 1' }] })])).r;
+check('backfill: an exact, single-candidate match is linked', bf.linked === 1);
+check('backfill: a match with a twin (two candidates) is refused, never guessed', /only candidate/.test(await tryErr(`SELECT gl_record_receipt_identities('${JSON.stringify({ links: [{ homeowner_transaction_id: rr2, source_system: 'vantaca', source_reference: 'VR-2', payment_date: '2026-08-21', amount_cents: 4200, account_ref: 'VA2' }] })}'::jsonb)`) || ''));
+check('backfill: a different amount or date is refused', /exactly/.test(await tryErr(`SELECT gl_record_receipt_identities('${JSON.stringify({ links: [{ homeowner_transaction_id: rr2, source_system: 'vantaca', source_reference: 'VR-3', payment_date: '2026-08-22', amount_cents: 4200, account_ref: 'VA2' }] })}'::jsonb)`) || ''));
+check('backfill: an identity already used cannot be reused', /duplicate key|unique/.test(await tryErr(`SELECT gl_record_receipt_identities('${JSON.stringify({ links: [{ homeowner_transaction_id: r1, source_system: 'vantaca', source_reference: 'VR-1b', payment_date: '2026-08-20', amount_cents: 4200, account_ref: 'VA1' }] })}'::jsonb)`) || ''));
+// refusals
+check('a direct line to 1300 is refused (control_account)', /control_account/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-01', reference: 'BAD-1', description: 'x', lines: [{ account_id: W[1300], debit_cents: 100 }, { account_id: W[4000], credit_cents: 100 }] })}'::jsonb)`) || ''));
+check('a direct line to 2400 is refused (control_account)', /control_account/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-01', reference: 'BAD-2', description: 'x', lines: [{ account_id: W[1000], debit_cents: 100 }, { account_id: W[2400], credit_cents: 100 }] })}'::jsonb)`) || ''));
+check('a manual AP line without its invoice is refused', /invoice/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-01', reference: 'BAD-3', description: 'x', lines: [{ account_id: W[4000], debit_cents: 100 }, { account_id: W[2000], credit_cents: 100 }] })}'::jsonb)`) || ''));
+// a module not yet on the engine keeps posting under 599 (recorded), so production never breaks before 600
+const legacyMod = await post({ source_module: 'ap_billback', lines: [{ account_id: W[1300], debit_cents: 700, property_id: p1 }, { account_id: W[2000], credit_cents: 700 }] });
+check('599: a module\'s direct control line still posts but is recorded for the cutover', !!legacyMod.entry && Number((await q1(`SELECT count(*)::int AS n FROM gl_control_observations WHERE table_name = 'gl_post_entry' AND row_id = $1`, [legacyMod.entry.id])).n) === 2);
+check('an unbalanced entry is refused and leaves nothing', /unbalanced/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-09-01', reference: 'BAD-4', description: 'x', lines: [{ account_id: W[4000], credit_cents: 100 }], owner_items: [{ property_id: p1, amount_cents: 200 }] })}'::jsonb)`) || '')
+  && !(await q1(`SELECT 1 AS x FROM journal_entries WHERE reference = 'BAD-4'`)));
+
+// AP: an invoice inserted and posted in one transaction, then paid
+const inv = '11111111-2222-4333-8444-555555555555';
+x = await post({ posting_date: '2026-09-10', lines: [{ account_id: W[4000], debit_cents: 50000 }, { account_id: W[2000], credit_cents: 50000, ap_invoice_id: inv }],
+  ap: { inserts: [{ table: 'ap_invoices', row: { id: inv, community_id: WV, total_cents: 50000, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv, set: { posting_journal_entry_id: '$JE' } }] } });
+check('AP invoice: inserted, posted, linked (detail ap_invoice)', !!(await q1(`SELECT 1 AS ok FROM ap_invoices WHERE id = $1 AND posting_journal_entry_id = $2`, [inv, x.entry.id])) && Number((await q1(`SELECT sum(amount_cents)::bigint AS s FROM gl_subledger_details WHERE ap_invoice_id = $1`, [inv])).s) === -50000);
+x = await post({ posting_date: '2026-09-30', source_module: 'payment_intake', lines: [{ account_id: W[2000], debit_cents: 50000, ap_invoice_id: inv }, { account_id: W[1000], credit_cents: 50000 }], ap: { apply: [{ invoice_id: inv, applied_cents: 50000 }] } });
+check('AP payment: invoice paid in the same transaction', (await q1(`SELECT status, amount_paid_cents FROM ap_invoices WHERE id = $1`, [inv])).status === 'paid');
+
+// void: lines, detail and owner rows reversed together
+const pv = await prop(); await tenure(pv);
+const fee = await post({ posting_date: '2026-10-05', source_module: 'certified_letter_fee', lines: [{ account_id: W[4000], credit_cents: 3500 }], owner_items: [{ property_id: pv, amount_cents: 3500, charge_category: 'certified_letter' }] });
+const v = (await q1(`SELECT gl_void_entry($1, 'system error', '2026-10-05', $2, 'T-VOID-1', NULL, 'e2e') AS r`, [fee.entry.id, per])).r;
+const bal = await q1(`SELECT * FROM gl_owner_position((SELECT id FROM ownership_tenures WHERE property_id = $1), '2026-12-31')`, [pv]);
+check('void: original voided naming its reversal; owner balance back to zero; reversal detail mirrors', v.original_entry.status === 'voided' && Number(bal.due_cents) === 0
+  && Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE journal_entry_id IN ($1, $2)`, [fee.entry.id, v.reversal_entry.id])).s) === 0);
+
+// pre-engine history: a legacy certified fee line with no owner row; then attach
+const leg = (await q1(`INSERT INTO journal_entries (community_id, period_id, posting_date, reference, source_module, status, total_debits_cents, total_credits_cents) VALUES ($1, $2, '2026-09-03', 'LEG-1', 'certified_letter_fee', 'posted', 2500, 2500) RETURNING id`, [WV, per])).id;
+const legLine = (await q1(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents, property_id) VALUES ($1, 1, $2, 2500, $3) RETURNING id`, [leg, W[1300], p1])).id;
+await db.query(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, credit_cents) VALUES ($1, 2, $2, 2500)`, [leg, W[4000]]);
+check('599 observe: a direct control line is recorded, not refused', Number((await q1(`SELECT count(*)::int AS n FROM gl_control_observations WHERE table_name = 'journal_entry_lines'`)).n) >= 1);
+check('attach: more than the unsupported remainder is refused', /cannot be attached/.test(await tryErr(`SELECT gl_attach_owner_row('${JSON.stringify({ journal_entry_line_id: legLine, property_id: p1, amount_cents: 3000, evidence: { basis: 'certified fee posted without its owner row' } })}'::jsonb)`) || ''));
+const at = (await q1(`SELECT gl_attach_owner_row($1::jsonb) AS r`, [JSON.stringify({ journal_entry_line_id: legLine, property_id: p1, amount_cents: 2500, charge_category: 'certified_letter', evidence: { basis: 'certified fee posted without its owner row' }, created_by: 'e2e' })])).r;
+check('attach: the owner row is written and linked; the line is now fully supported', !!at.homeowner_transaction_id && Number((await q1(`SELECT sum(amount_cents)::bigint AS s FROM gl_subledger_details WHERE journal_entry_line_id = $1`, [legLine])).s) === 2500);
+check('attach: a second attach to the same line is refused (no duplicate)', /without owner detail/.test(await tryErr(`SELECT gl_attach_owner_row('${JSON.stringify({ journal_entry_line_id: legLine, property_id: p1, amount_cents: 2500, evidence: { basis: 'certified fee posted without its owner row' } })}'::jsonb)`) || ''));
+// unsupported correction: an unidentified receipt credited to 2400 with no owner moves to 2420
+const u = (await q1(`INSERT INTO journal_entries (community_id, period_id, posting_date, reference, source_module, status, total_debits_cents, total_credits_cents) VALUES ($1, $2, '2026-08-13', 'LEG-2', 'manual', 'posted', 5000, 5000) RETURNING id`, [WV, per])).id;
+const uLine = (await q1(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, credit_cents) VALUES ($1, 1, $2, 5000) RETURNING id`, [u, W[2400]])).id;
+await db.query(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents) VALUES ($1, 2, $2, 5000)`, [u, W[1000]]);
+x = await post({ posting_date: '2026-11-28', lines: [{ account_id: W[2400], debit_cents: 5000, corrects_line_id: uLine, evidence: { basis: 'unidentified receipt, no owner' } }, { account_id: W[2420], credit_cents: 5000 }] });
+check('reclass of an unsupported prepaid amount to 2420 through the correction procedure', !!x.entry && Number((await q1(`SELECT count(*)::int AS n FROM gl_subledger_details WHERE corrects_line_id = $1 AND kind = 'unsupported_correction'`, [uLine])).n) === 1);
+check('the same correction twice is refused (the remainder is gone)', /does not reduce it/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-11-28', reference: 'BAD-5', description: 'x', lines: [{ account_id: W[2400], debit_cents: 5000, corrects_line_id: uLine }, { account_id: W[2420], credit_cents: 5000 }] })}'::jsonb)`) || ''));
+// history link within bounds
+const hb = (await q1(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ($1, $2, 'conv', '2026-07-31', 'committed') RETURNING id`, [MC, WV])).id;
+const hr = (await q1(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, tenure_id, transaction_date, description, txn_type, amount_cents) VALUES ($1, 0, $2, 'V', $3, $4, '2026-07-31', 'bf', 'balance_brought_forward', 7000) RETURNING id`, [hb, WV, p2, t2])).id;
+const cj = (await q1(`INSERT INTO journal_entries (community_id, period_id, posting_date, reference, source_module, status, total_debits_cents, total_credits_cents) VALUES ($1, $2, '2026-07-31', 'CONV-1', 'opening_entry', 'posted', 7000, 7000) RETURNING id`, [WV, per])).id;
+const cl = (await q1(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents) VALUES ($1, 1, $2, 7000) RETURNING id`, [cj, W[1300]])).id;
+check('history link beyond the line is refused', /exceed/.test(await tryErr(`SELECT gl_record_history_links('${JSON.stringify({ links: [{ journal_entry_line_id: cl, homeowner_transaction_id: hr, amount_cents: 7000, kind: 'conversion_support' }, { journal_entry_line_id: cl, homeowner_transaction_id: at.homeowner_transaction_id, amount_cents: 2500, kind: 'conversion_support' }] })}'::jsonb)`) || ''));
+const hl = (await q1(`SELECT gl_record_history_links($1::jsonb) AS r`, [JSON.stringify({ created_by: 'e2e', links: [{ journal_entry_line_id: cl, homeowner_transaction_id: hr, amount_cents: 7000, kind: 'conversion_support', basis: 'conversion row' }] })])).r;
+const hl2 = (await q1(`SELECT gl_record_history_links($1::jsonb) AS r`, [JSON.stringify({ created_by: 'e2e', links: [{ journal_entry_line_id: cl, homeowner_transaction_id: hr, amount_cents: 7000, kind: 'conversion_support', basis: 'conversion row' }] })])).r;
+check('history link recorded once (idempotent)', hl.linked === 1 && hl2.linked === 0 && hl2.already_linked === 1);
+check('detail is append-only', /permanent/.test(await tryErr(`DELETE FROM gl_subledger_details`) || '') && /posting engine/.test(await tryErr(`SET trusted.gl_subledger_writer = 'off'; INSERT INTO gl_subledger_details (community_id, journal_entry_id, journal_entry_line_id, account_id, position, kind, tenure_id, amount_cents, created_by) VALUES ('${WV}', '${cj}', '${cl}', '${W[1300]}', 'receivable', 'history_link', '${t2}', 1, 'x')`) || ''));
+
+// ---- 600: enforcement
+const plan2 = await A.planMigration({ ...ctx, filename: F2 });
+check('600 preflight refuses while 599 has observed bypassing writes today', plan2.status !== 'ready' || plan2.preflight.some((p) => !p.ok));
+await db.exec(`UPDATE gl_control_observations SET observed_at = now() - interval '2 days'`);
+const plan3 = await A.planMigration({ ...ctx, filename: F2 });
+check('600 plan: ready once a day passed with no bypass', plan3.status === 'ready' && plan3.preflight.every((p) => p.ok), JSON.stringify({ status: plan3.status, error: plan3.error, preflight: plan3.preflight }).slice(0, 1500));
+const r2 = await A.applyMigration({ ...ctx, planToken: plan3.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+if (process.argv.includes('--print-objects')) console.log(JSON.stringify(r2.detail && r2.detail.objects, null, 2));
+check('600 apply: applied and verified through the tool', r2.status === 'applied', JSON.stringify({ status: r2.status, error: r2.error, detail: r2.detail && { problems: r2.detail.problems, verify: r2.detail.verify } }).slice(0, 2500));
+const leg3 = (await q1(`INSERT INTO journal_entries (community_id, period_id, posting_date, reference, source_module, status) VALUES ($1, $2, '2026-11-28', 'LEG-3', 'manual', 'posted') RETURNING id`, [WV, per])).id;
+await db.exec(`GRANT ALL ON journal_entry_lines, journal_entries TO service_role`);
+{ const e = await tryErr(`SET ROLE service_role; INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents) VALUES ('${leg3}', 1, '${W[1300]}', 100)`); check('600: a direct line to 1300 is refused for any role (service_role included)', /control_account/.test(e || ''), e); }
+await db.exec('RESET ROLE');
+check('600: a direct line to 1300 is refused for the table owner too', /control_account/.test(await tryErr(`INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents) VALUES ('${leg3}', 1, '${W[1300]}', 100)`) || ''));
+check('600: an owner-ledger row written outside the engine is refused', /control_account/.test(await tryErr(`INSERT INTO homeowner_transactions (source_batch_id, source_row_index, community_id, vantaca_account_id, property_id, transaction_date, description, amount_cents) VALUES ('${hb}', 9, '${WV}', 'V', '${p1}', '2026-11-28', 'x', 100)`) || ''));
+check('600: committing an owner batch outside the engine is refused', /control_account/.test(await tryErr(`INSERT INTO transaction_upload_batches (management_company_id, community_id, period_label, as_of_date, status) VALUES ('${MC}', '${WV}', 'x', '2026-11-28', 'committed')`) || ''));
+check('600: an AP invoice payment outside the engine is refused', /control_account/.test(await tryErr(`UPDATE ap_invoices SET amount_paid_cents = 0, status = 'approved' WHERE id = '${inv}'`) || ''));
+check('600: a native charge changed outside the engine is refused', /control_account/.test(await tryErr(`UPDATE ar_charges SET status = 'voided' WHERE community_id = '${QR}' AND status = 'open'`) || ''));
+check('600: setting the engine flag by hand still fails the commit-time proof (no detail)', /control_account_tie/.test(await tryErr(`BEGIN; SET LOCAL trusted.gl_subledger_writer = 'on'; INSERT INTO journal_entry_lines (journal_entry_id, line_number, account_id, debit_cents) VALUES ('${leg3}', 1, '${W[1300]}', 100); COMMIT;`) || ''));
+await db.exec('ROLLBACK').catch(() => {});
+x = await post({ posting_date: '2026-11-28', lines: [{ account_id: W[4000], credit_cents: 1200 }], owner_items: [{ property_id: p1, amount_cents: 1200, charge_category: 'interest' }] });
+check('600: a module\'s direct control line through the engine is refused at commit (no detail)', /control_account_tie/.test(await tryErr(`SELECT gl_post_entry('${JSON.stringify({ community_id: WV, period_id: per, posting_date: '2026-11-28', reference: 'BAD-6', description: 'x', source_module: 'ap_billback', lines: [{ account_id: W[1300], debit_cents: 700, property_id: p1 }, { account_id: W[4000], credit_cents: 700 }] })}'::jsonb)`) || ''));
+check('600: the engine still posts (detail proves at commit)', !!x.entry && x.entry.status === 'posted');
+const v2 = (await q1(`SELECT gl_void_entry($1, 'system error', '2026-11-28', $2, 'T-VOID-2', NULL, 'e2e') AS r`, [x.entry.id, per])).r;
+check('600: the engine still voids', v2.original_entry.status === 'voided');
+const at2 = await tryErr(`SELECT gl_attach_owner_row('${JSON.stringify({ journal_entry_line_id: legLine, property_id: p1, amount_cents: 1, evidence: { basis: 'certified fee posted without its owner row' } })}'::jsonb)`);
+check('600: attach stays bounded', /without owner detail/.test(at2 || ''));
+
+console.log(`\n${pass} passed, ${fail} failed`);
+process.exit(fail ? 1 : 0);

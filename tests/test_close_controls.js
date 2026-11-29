@@ -80,6 +80,18 @@ const cg2410 = clean(); cg2410.ar.reconciliation.prepaid = { subledger_cents: 74
 check('Canyon Gate 9/30: current $7,432.61 + former $4,707.28 = 2400 $9,189.05 + 2410 $2,950.84: AR-02 PASS', by(evaluateClose(cg2410).results, 'AR-02').status === 'PASS' && /2410/.test(by(evaluateClose(cg2410).results, 'AR-02').explanation));
 check('owner credit balances are listed separately (AR-03)', by(ok.results, 'AR-03').count === 1);
 check('AR aging failing to compute is a BLOCK, never a silent pass', by(evaluateClose({ ...clean(), ar: { error: 'boom' } }).results, 'AR-01').status === 'BLOCK');
+// The dated subsidiary-ledger invariant (control accounts, 2026-11-28): AR and prepaid separately, former owners, detail.
+const tieOf = (g, sub, accounts) => ({ accounts, gl_cents: g, subledger_cents: sub, difference_cents: g - sub, ties: g === sub });
+const invOk = () => ({ as_of: '2026-09-30', ar: tieOf(222051, 222051, ['1300']), prepaid: tieOf(-25303, -25303, ['2400']), former: tieOf(0, 0, []), total: tieOf(196748, 196748, ['1300', '2400']),
+  unsupported_lines: [], unsupported_cents: 0, owner_exceptions: [], classification_moves: [], owners_in_credit: [{ tenure_id: 't', cents: -100 }] });
+const withInv = (inv) => ({ ...clean(), ar: { as_of: inv.as_of, invariant: inv, summary: 'x' } });
+check('invariant ties: AR-01 and AR-02 PASS separately; AR-05 PASS', ['AR-01', 'AR-02', 'AR-05'].every((c) => by(evaluateClose(withInv(invOk())).results, c).status === 'PASS'));
+const invMis = invOk(); invMis.ar = tieOf(228132, 228981, ['1300']); invMis.prepaid = tieOf(-25303, -26152, ['2400']);
+invMis.classification_moves = [{ tenure_id: 't', debit_position: 'receivable', credit_position: 'prepaid', amount_cents: 849 }];
+check('owner credits inside AR (classification): AR-01 and AR-02 both BLOCK, and the action forbids a balancing entry', by(evaluateClose(withInv(invMis)).results, 'AR-01').status === 'BLOCK' && by(evaluateClose(withInv(invMis)).results, 'AR-02').status === 'BLOCK'
+  && /balancing entry/.test(by(evaluateClose(withInv(invMis)).results, 'AR-01').action) && by(evaluateClose(withInv(invMis)).results, 'AR-05').status === 'BLOCK');
+const invUns = invOk(); invUns.unsupported_lines = [{ reference: 'JE-1', position: 'prepaid', unsupported_cents: -5000 }]; invUns.unsupported_cents = -5000;
+check('a control line without owner detail: AR-05 BLOCK even when the totals tie', by(evaluateClose(withInv(invUns)).results, 'AR-05').status === 'BLOCK' && by(evaluateClose(withInv(invUns)).results, 'AR-01').status === 'PASS');
 const apOff = clean(); apOff.ap.gl_ap_cents = 43715;   // LOPF: the stray $3,409.50 debit in 2000
 check('open AP ≠ GL 2000: AP-01 BLOCK with the difference ($3,409.50 LOPF shape)', by(evaluateClose(apOff).results, 'AP-01').status === 'BLOCK' && by(evaluateClose(apOff).results, 'AP-01').amount_cents === 3410);
 const held = clean(); held.ap.held = [{ id: 'h', vendor: 'Lake Pro', vendor_invoice_number: '9', total_cents: 1000, status: 'on_hold' }];

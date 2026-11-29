@@ -147,6 +147,7 @@ const CHECKS = [
   'tests/test_duplicate_owner_aware.js',
   'tests/test_owner_chat_chain_skew.js',   // owner_chat chain allows mid-turn delivery skew (2026-11-28)
   'tests/sql/597_channel_independent_authorization_e2e.mjs',   // possible-duplicate check is owner-aware (2026-11-28)
+  'tests/sql/599_subledger_control_accounts_e2e.mjs',           // control accounts: registry, engine, observe -> enforce (2026-11-28)
   'tests/test_interest_catchup.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
@@ -493,6 +494,7 @@ const CHECKS = [
   'tests/test_ar_aging_reconciliation.js',
   'tests/test_board_financials_gate.js',
   'tests/test_close_controls.js',
+  'tests/test_subledger_control.js',                              // control accounts: owner-level rules (2026-11-28)
   'tests/test_close_policy.js',
   'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
   'tests/test_run_approval_channel.js',
