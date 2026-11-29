@@ -86,6 +86,7 @@
       "function:invoices_credited_guard",
       "function:invoice_line_items_credited_guard",
       "function:bedrock_credit_memo_record",
+      "table:v_bedrock_invoice_net",
       "view:v_bedrock_invoice_net"
     ],
     "changed": [
