@@ -101,5 +101,22 @@ check('Lakes of Pine Forest = 020 (bank files and Research screen), not 201', LO
 check('Waterview = 101, Still Creek = 102', LOCKBOXES['Waterview Estates'].association_code === '101' && LOCKBOXES['Still Creek Ranch'].association_code === '102');
 check('Canyon Gate has no verified lockbox: no payor file, no scanline', lockboxFor('Canyon Gate at Cinco Ranch') === null);
 
+console.log('\nAssociation ID pending (prepared before the bank gives the ID)');
+const pend = P.buildPayorFile([{ remittance: '10599991', name: 'Pat Testerson', association_id: P.PENDING_ASSOCIATION_ID }, { remittance: '10599992', name: 'Chris Example', association_id: 'PENDING', stop: true }], { pendingAssociation: true });
+check('builds with field 11 = "PENDING"', pend.ok && pend.text.split('\r\n')[0].split(',')[10] === '"PENDING"', JSON.stringify(pend.problems));
+check('pending file reads back', P.parsePayorFile(pend.text).records.every((r) => r.association_id === 'PENDING'));
+check('a real ID inside a pending file is refused', !P.buildPayorFile([{ remittance: '1', name: 'A', association_id: '105' }], { pendingAssociation: true }).ok);
+check('PENDING outside a pending file is refused (never a silent placeholder)', !P.buildPayorFile([{ remittance: '1', name: 'A', association_id: 'PENDING' }]).ok);
+check('pending stop draft keeps STOP', P.buildPayorFile([{ remittance: '10599992', name: 'Chris Example', association_id: 'PENDING', stop: true }], { requireStop: true, pendingAssociation: true }).stops === 1);
+const precs = P.parsePayorFile(pend.text).records;
+check('account-only cross-check: all coupons match', P.crossCheckAccounts([{ account_number: '10599991' }, { account_number: '10599992' }], precs).ok);
+check('account-only cross-check: missing account fails', /not in the payor file/.test(P.crossCheckAccounts([{ account_number: '10599993' }], precs).problems[0].problem));
+check('account-only cross-check: blank account fails', !P.crossCheckAccounts([{ account_number: '' }], precs).ok);
+check('account-only cross-check: a number listed twice fails', !P.crossCheckAccounts([{ account_number: '10599991' }], [...precs, precs[0]]).ok);
+const PS = require('../scripts/newfirst_payor_file');
+const a1 = PS.args(['--community', 'X', '--association-id-pending', '--out', 'd']);
+check('--association-id-pending is a flag: the next option is not swallowed', a1['association-id-pending'] === true && a1.out === 'd' && a1.community[0] === 'X', JSON.stringify(a1));
+check('no lockbox entry is invented for a pending association', lockboxFor('Canyon Gate at Cinco Ranch') === null);
+
 console.log(failures ? `\n${failures} FAILED` : '\nAll passed');
 process.exit(failures ? 1 : 0);
