@@ -1204,7 +1204,10 @@ router.post('/invoices/:id/void', express.json(), async (req, res) => {
       try { const { voidJournalEntry } = require('../lib/accounting/posting'); await voidJournalEntry({ journal_entry_id: inv.posting_journal_entry_id, void_reason: `AP invoice voided: ${reason}` }); }
       catch (e) { console.warn('[ap] void accrual reversal failed:', e.message); }
     }
-    await supabase.from('ap_invoices').update({ status: 'voided', voided_at: new Date().toISOString(), voided_reason: reason }).eq('id', id);
+    // Control accounts (2026-11-29): the void is recorded by the engine from the subsidiary ledger (nothing paid, accrual voided).
+    const { error: rcErr } = await supabase.rpc('gl_ap_reconcile_invoice', { p_invoice: id, p_void: true, p_reason: reason });
+    if (rcErr && /gl_ap_reconcile_invoice|PGRST202|42883/.test(`${rcErr.code} ${rcErr.message}`)) await supabase.from('ap_invoices').update({ status: 'voided', voided_at: new Date().toISOString(), voided_reason: reason }).eq('id', id);
+    else if (rcErr) return res.status(409).json({ error: 'void_refused', detail: rcErr.message });
     res.json({ ok: true });
   } catch (err) { console.error('[ap] void failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
