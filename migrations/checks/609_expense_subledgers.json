@@ -1,0 +1,140 @@
+{
+  "migration": "609_expense_subledgers.sql",
+  "summary": "Accrued and prepaid expenses as subsidiary ledgers on the control-account architecture (599-608): gl_control_accounts gains the accrual (accrued_expense) and prepaid_expense subledgers; accrued_expense_items records each accrual (vendor, expense account, fund, service period, amount, basis); gl_subledger_details names the item or recognition schedule behind every line; gl_post_entry, gl_void_entry, gl_entry_tie_check, post_recognition_period and reverse_recognition_posting are extended in place; gl_link_expense_history links existing lines exactly; gl_control_register_expense registers an account only when its subsidiary ledger already equals its GL. Nothing is registered and no existing row changes.",
+  "requires": [
+    "608_ap_fee_state_and_vendor_credits.sql",
+    "607_recognition_attach_existing_postings.sql"
+  ],
+  "preflight": [
+    {
+      "name": "604 engine is applied",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_post_entry'",
+      "expect": 1
+    },
+    {
+      "name": "the detail kind check exists under its expected name",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'gl_subledger_details_kind_check'",
+      "expect": 1
+    },
+    {
+      "name": "the registry position check exists under its expected name",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'gl_control_accounts_position_check'",
+      "expect": 1
+    },
+    {
+      "name": "the accrual item table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'accrued_expense_items' AND relkind = 'r'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "gl_control_accounts: subledger accepts accrual / prepaid_expense, position accepts accrued_expense / prepaid_expense; the one-account-per-position rule stays for homeowner and AP positions only.",
+    "Adds accrued_expense_items (append-only; written by the engine or a history link; service_role SELECT).",
+    "gl_subledger_details: adds accrued_expense_item_id and recognition_schedule_id; kind accepts the accrual and prepaid kinds; shape checks for both.",
+    "Replaces gl_post_entry, gl_void_entry, gl_entry_tie_check, post_recognition_period and reverse_recognition_posting (their existing behavior unchanged for every registered account today).",
+    "Adds gl_link_expense_history and gl_control_register_expense (service_role only). No account is registered; no existing row changes."
+  ],
+  "objects": {
+    "added": [
+      "column:accrued_expense_items.account_id",
+      "column:accrued_expense_items.basis",
+      "column:accrued_expense_items.community_id",
+      "column:accrued_expense_items.created_at",
+      "column:accrued_expense_items.created_by",
+      "column:accrued_expense_items.created_journal_entry_id",
+      "column:accrued_expense_items.expense_account_id",
+      "column:accrued_expense_items.fund_id",
+      "column:accrued_expense_items.id",
+      "column:accrued_expense_items.original_amount_cents",
+      "column:accrued_expense_items.service_period_end",
+      "column:accrued_expense_items.service_period_start",
+      "column:accrued_expense_items.source_reference",
+      "column:accrued_expense_items.source_type",
+      "column:accrued_expense_items.stale_after_days",
+      "column:accrued_expense_items.vendor_id",
+      "column:gl_subledger_details.accrued_expense_item_id",
+      "column:gl_subledger_details.recognition_schedule_id",
+      "constraint:accrued_expense_items.accrued_expense_items_account_id_fkey",
+      "constraint:accrued_expense_items.accrued_expense_items_basis_check",
+      "constraint:accrued_expense_items.accrued_expense_items_community_id_fkey",
+      "constraint:accrued_expense_items.accrued_expense_items_created_journal_entry_id_fkey",
+      "constraint:accrued_expense_items.accrued_expense_items_expense_account_id_fkey",
+      "constraint:accrued_expense_items.accrued_expense_items_fund_id_fkey",
+      "constraint:accrued_expense_items.accrued_expense_items_original_amount_cents_check",
+      "constraint:accrued_expense_items.accrued_expense_items_period",
+      "constraint:accrued_expense_items.accrued_expense_items_pkey",
+      "constraint:accrued_expense_items.accrued_expense_items_stale_after_days_check",
+      "constraint:accrued_expense_items.accrued_expense_items_vendor_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_accrual_shape",
+      "constraint:gl_subledger_details.gl_subledger_details_accrued_expense_item_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_prepaid_expense_shape",
+      "constraint:gl_subledger_details.gl_subledger_details_recognition_schedule_id_fkey",
+      "function:accrued_expense_items_guard",
+      "function:gl_control_register_expense",
+      "function:gl_link_expense_history",
+      "index:accrued_expense_items_pkey",
+      "index:idx_accrued_expense_items_account",
+      "index:idx_accrued_expense_items_open",
+      "index:idx_gl_subledger_details_accrual_item",
+      "index:idx_gl_subledger_details_schedule",
+      "table:accrued_expense_items",
+      "trigger:accrued_expense_items.trg_accrued_expense_items_guard"
+    ],
+    "changed": [
+      "constraint:gl_control_accounts.gl_control_accounts_kind",
+      "constraint:gl_control_accounts.gl_control_accounts_position_check",
+      "constraint:gl_control_accounts.gl_control_accounts_subledger_check",
+      "constraint:gl_subledger_details.gl_subledger_details_kind_check",
+      "constraint:gl_subledger_details.gl_subledger_details_owner_shape",
+      "constraint:gl_subledger_details.gl_subledger_details_position_check",
+      "function:gl_entry_tie_check",
+      "function:gl_post_entry",
+      "function:gl_void_entry",
+      "function:post_recognition_period",
+      "function:reverse_recognition_posting",
+      "index:gl_control_accounts_position_unique"
+    ],
+    "removed": [
+      "constraint:gl_control_accounts.gl_control_accounts_position_unique"
+    ]
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_control_accounts",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_schedules",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_postings",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "no account was registered by the migration",
+      "sql": "SELECT count(*)::int FROM gl_control_accounts WHERE subledger IN ('accrual', 'prepaid_expense')",
+      "expect": 0
+    },
+    {
+      "name": "registration is not executable by signed-in users",
+      "sql": "SELECT (count(*))::int - has_function_privilege('authenticated', 'gl_control_register_expense(uuid, uuid, text)', 'EXECUTE')::int FROM pg_proc WHERE proname = 'gl_control_register_expense'",
+      "expect": 1
+    }
+  ]
+}
