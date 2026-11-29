@@ -523,6 +523,7 @@ const CHECKS = [
   'tests/test_bank_rec_opening_links.js',    // opening-item links: pairing, carry-forward through the stored prior (2026-11-29)
   'tests/test_ap_fee_and_vendor_credits.js', // fee guard on structured state; vendor credits through the engine (2026-11-29)
   'tests/test_bedrock_invoice_authorization_and_credit_memos.js', // one Bedrock invoice by owner authorization; append-only Bedrock credit memos (migration 614)
+  'tests/test_bedrock_invoice_ap_posting.js', // Bedrock invoice -> association AP: own date + service period, closed-period rule, activity line roles, fail closed (2026-11-29)
   'tests/test_run_approval_channel.js',
   'tests/test_cutoff_adjustments.js',
   'tests/test_source_controls_owner_model.js',
