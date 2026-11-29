@@ -35,11 +35,22 @@ t('a credit that does not say what it corrects, or an opening credit, holds the 
   const i = run([...open, row('2026-07-31', 'other', -30000, { txn_type: 'credit' })]); assert.ok(has(i, 'unapplied_credit') && i.exception);
   assert.ok(!run(open).exception);
 });
-t('at legal, on a recorded payment plan, in bankruptcy: held for review', () => {
-  assert.ok(has(run(open, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }), 'attorney'));
-  assert.ok(has(run(open, { plans: [{ property_id: 'p', status: 'active' }] }), 'payment_plan'));
+t('at legal or in bankruptcy: held for review', () => {
+  const legal = run(open, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.ok(has(legal, 'attorney') && legal.exception);
+  const bk = run(open, { enforcement: [{ property_id: 'p', state: 'in_bankruptcy' }] }); assert.ok(has(bk, 'bankruptcy') && bk.exception);
+});
+t('a payment plan is charged under the policy (Ed 2026-11-29): noted, never held', () => {
+  const p = run(open, { plans: [{ property_id: 'p', status: 'active' }] });
+  assert.ok(has(p, 'payment_plan') && !p.exception, JSON.stringify(p.flags));
+  assert.strictEqual(p.interest_cents, 1000);   // the configured rate on the same principal as any owner
+  const ps = run(open, { enforcement: [{ property_id: 'p', state: 'on_payment_plan' }] }); assert.ok(has(ps, 'payment_plan') && !ps.exception);
   assert.ok(!has(run(open, { plans: [{ property_id: 'p', status: 'completed' }] }), 'payment_plan'));
-  assert.ok(has(run(open, { enforcement: [{ property_id: 'p', state: 'in_bankruptcy' }] }), 'bankruptcy'));
+});
+t('a plan does not lift the other holds: plan + legal, plan + bankruptcy, plan + returned payment stay held', () => {
+  const plan = [{ property_id: 'p', status: 'active' }];
+  assert.ok(run(open, { plans: plan, enforcement: [{ property_id: 'p', state: 'at_legal' }] }).exception);
+  assert.ok(run(open, { plans: plan, enforcement: [{ property_id: 'p', state: 'in_bankruptcy' }] }).exception);
+  const rp = run([...open, pay('2026-08-15', 30000), row('2026-08-20', 'payment_reversal', 30000)], { plans: plan }); assert.ok(has(rp, 'returned_payment') && rp.exception);
 });
 t('a month already charged is never charged again, even when the interest row has no clear owner', () => {
   assert.strictEqual(run([...open, row('2026-09-01', 'interest', 1000)]).skip, true);
