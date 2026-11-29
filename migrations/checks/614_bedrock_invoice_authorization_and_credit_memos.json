@@ -1,0 +1,160 @@
+{
+  "migration": "614_bedrock_invoice_authorization_and_credit_memos.sql",
+  "summary": "Two gaps in Bedrock billing. (1) Owner authorization scope bedrock_invoice_ap_postings: ONE Bedrock invoice approved for recording in the association payables through the existing postBedrockInvoiceToAP, with bedrock_invoice_ap_sha256, bedrock_invoice_ap_bill and owner_authorization_request_bedrock_invoice_ap(); recording only, never payment. (2) bedrock_credit_memos: append-only Bedrock credit memos linked to the original invoice and optionally to the association vendor credit already recorded (ap_vendor_credits; the link posts nothing) or recording that vendor credit in the same transaction; bedrock_credit_memo_record() is atomic and idempotent; a credited invoice and its lines are never changed again (guards on invoices and invoice_line_items); invoice_events gains kind credit_memo_issued; v_bedrock_invoice_net nets each invoice by its credits. Scope and kind CHECKs are extended in place from the live constraint. No rows change.",
+  "requires": [
+    "590_owner_authorized_check_record_and_autodraft.sql",
+    "596_delegated_authority.sql",
+    "608_ap_fee_state_and_vendor_credits.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the request function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_request_bedrock_invoice_ap'",
+      "expect": 0
+    },
+    {
+      "name": "the credit memo table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'bedrock_credit_memos'",
+      "expect": 0
+    },
+    {
+      "name": "the 608 vendor credits table exists",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'ap_vendor_credits'",
+      "expect": 1
+    },
+    {
+      "name": "the scope check exists",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_scope_check'",
+      "expect": 1
+    },
+    {
+      "name": "the invoice event kind check exists",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'invoice_events_kind_check'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "owner_authorizations_scope_check also allows bedrock_invoice_ap_postings (every existing scope kept, including any another migration added).",
+    "invoice_events_kind_check also allows credit_memo_issued (every existing kind kept).",
+    "Adds table bedrock_credit_memos (append-only) with its guard trigger, and guards on invoices and invoice_line_items that refuse any change to a credited invoice amount, identity or lines, and its void, return to draft or deletion. Invoices without a credit memo behave exactly as before.",
+    "Adds bedrock_invoice_ap_sha256(uuid), bedrock_invoice_ap_bill(uuid), owner_authorization_request_bedrock_invoice_ap(text, text, uuid, text, text, integer) and bedrock_credit_memo_record(...), executable by service_role only.",
+    "Adds view v_bedrock_invoice_net (security_invoker).",
+    "No rows are added or changed."
+  ],
+  "objects": {
+    "added": [
+      "table:bedrock_credit_memos",
+      "index:bedrock_credit_memos_number_unique",
+      "index:bedrock_credit_memos_vendor_credit_unique",
+      "index:bedrock_credit_memos_idempotency_unique",
+      "index:idx_bedrock_credit_memos_invoice",
+      "column:bedrock_credit_memos.id",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_pkey",
+      "index:bedrock_credit_memos_pkey",
+      "column:bedrock_credit_memos.management_company_id",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_management_company_id_fkey",
+      "column:bedrock_credit_memos.community_id",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_community_id_fkey",
+      "column:bedrock_credit_memos.invoice_id",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_invoice_id_fkey",
+      "column:bedrock_credit_memos.memo_number",
+      "column:bedrock_credit_memos.memo_date",
+      "column:bedrock_credit_memos.amount_cents",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_amount_cents_check",
+      "column:bedrock_credit_memos.reason",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_reason_check",
+      "column:bedrock_credit_memos.evidence",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_evidence_check",
+      "column:bedrock_credit_memos.association_effect",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_association_effect_check",
+      "column:bedrock_credit_memos.ap_vendor_credit_id",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_ap_vendor_credit_id_fkey",
+      "column:bedrock_credit_memos.idempotency_key",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_idempotency_key_check",
+      "column:bedrock_credit_memos.actor_name",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_actor_name_check",
+      "column:bedrock_credit_memos.actor_user_id",
+      "column:bedrock_credit_memos.created_at",
+      "constraint:bedrock_credit_memos.bedrock_credit_memos_effect_link",
+      "trigger:bedrock_credit_memos.trg_bedrock_credit_memos_guard",
+      "trigger:invoices.trg_invoices_credited_guard",
+      "trigger:invoice_line_items.trg_invoice_line_items_credited_guard",
+      "function:bedrock_invoice_ap_sha256",
+      "function:bedrock_invoice_ap_bill",
+      "function:owner_authorization_request_bedrock_invoice_ap",
+      "function:bedrock_credit_memos_guard",
+      "function:invoices_credited_guard",
+      "function:invoice_line_items_credited_guard",
+      "function:bedrock_credit_memo_record",
+      "view:v_bedrock_invoice_net"
+    ],
+    "changed": [
+      "constraint:owner_authorizations.owner_authorizations_scope_check",
+      "constraint:invoice_events.invoice_events_kind_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "bedrock_credit_memos": 0,
+    "owner_authorizations": 0,
+    "invoices": 0,
+    "invoice_line_items": 0,
+    "invoice_events": 0,
+    "ap_invoices": 0,
+    "ap_vendor_credits": 0,
+    "journal_entries": 0
+  },
+  "protected": [
+    {
+      "table": "invoices",
+      "order_by": "id"
+    },
+    {
+      "table": "invoice_line_items",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_vendor_credits",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the scope check allows the new scope and keeps earlier scopes",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_scope_check' AND pg_get_constraintdef(oid) LIKE '%bedrock_invoice_ap_postings%' AND pg_get_constraintdef(oid) LIKE '%check_receipt_records%' AND pg_get_constraintdef(oid) LIKE '%delegated_authority_policy%'",
+      "expect": 1
+    },
+    {
+      "name": "the invoice event check allows credit_memo_issued and keeps voided",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'invoice_events_kind_check' AND pg_get_constraintdef(oid) LIKE '%credit_memo_issued%' AND pg_get_constraintdef(oid) LIKE '%voided%'",
+      "expect": 1
+    },
+    {
+      "name": "signed-in users cannot run the request or memo functions",
+      "sql": "SELECT (has_function_privilege('authenticated', 'owner_authorization_request_bedrock_invoice_ap(text, text, uuid, text, text, integer)', 'EXECUTE')::int + has_function_privilege('authenticated', 'bedrock_credit_memo_record(uuid, bigint, date, text, jsonb, text, uuid, text, uuid, jsonb)', 'EXECUTE')::int)",
+      "expect": 0
+    },
+    {
+      "name": "the three guard triggers exist",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_bedrock_credit_memos_guard', 'trg_invoices_credited_guard', 'trg_invoice_line_items_credited_guard')",
+      "expect": 3
+    },
+    {
+      "name": "no credit memo exists yet",
+      "sql": "SELECT count(*)::int FROM bedrock_credit_memos",
+      "expect": 0
+    }
+  ]
+}
