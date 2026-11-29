@@ -83,11 +83,31 @@ console.log('the invariant by account and fund, aging and stale');
   const gp = X.historyLinkPlan(g);
   const late = X.invariant(g, '2026-12-31', { plan: gp });
   check('an accrual open 122 days after its service period is stale', late.stale_items.length === 1 && /open 122 days/.test(late.stale_items[0].stale_reason));
-  g.vendorBills = [{ id: 'b9', vendor_id: 'v1', posting_journal_entry_id: 'jZ', service_period_start: '2026-08-01', service_period_end: '2026-08-31' }];
+  g.vendorBills = [{ id: 'b9', vendor_id: 'v1', posting_journal_entry_id: 'jZ', status: 'approved', service_period_start: '2026-08-01', service_period_end: '2026-08-31', journal_entries: { posting_date: '2026-09-10', status: 'posted' } }];
   const settled = X.invariant(g, '2026-09-15', { plan: gp });
   check('an accrual still open after an invoice for the same vendor and period was booked is stale (settled, not cleared)', settled.stale_items.length === 1 && /invoice for the same vendor/.test(settled.stale_items[0].stale_reason));
+  check('as of a date BEFORE that bill was booked, the accrual is not stale (the as-of date governs)', X.invariant(g, '2026-09-05', { plan: gp }).stale_items.length === 0);
+  g.vendorBills = [{ ...g.vendorBills[0], status: 'voided', voided_at: '2026-09-12T15:00:00Z', journal_entries: { posting_date: '2026-09-10', status: 'voided', void_reversal_je_id: 'jV', void_reversal: { posting_date: '2026-09-12' } } }];
+  check('a bill booked then voided settles the accrual only between its booking and its void', X.invariant(g, '2026-09-11', { plan: gp }).stale_items.length === 1 && X.invariant(g, '2026-09-15', { plan: gp }).stale_items.length === 0);
+  check('billBookedAt: no posting entry read is never "booked"', !X.billBookedAt({ posting_journal_entry_id: 'x' }, '2026-12-31'));
   const dd = X.drilldown(f, 'acc', '2026-09-30', { plan });
   check('drill-down: the account\'s items, postings and the line without detail', dd.items.length === 1 && dd.postings.length === 3 && dd.unsupported_lines.length === 1 && dd.by_fund.length === 1);
+}
+
+console.log('a one-month cutoff deferral released by its reversal is not a draft to approve (PPD-02)');
+{
+  const f = F();
+  f.lines = [line('jD', 'pre', 217487, 'JE-D', '2026-10-31', { src: 'cutoff:22222222-0000-4000-8000-000000000002:defer' }),
+    line('jV', 'pre', -217487, 'JE-V', '2026-11-01', { src: 'cutoff:22222222-0000-4000-8000-000000000002:reverse-defer', reverses: 'jD' })];
+  f.schedules = [{ id: 'sD', description: 'Pool November billed in October', status: 'draft', schedule_type: 'prepaid_expense', recognize_amount_cents: 217487, balance_account_id: 'pre', source_journal_entry_id: 'jD', source_type: 'manual', term_months: 1 }];
+  f.postings = [];
+  f.details = [{ journal_entry_line_id: f.lines[0].id, position: 'prepaid_expense', kind: 'prepaid_expenditure', recognition_schedule_id: 'sD', amount_cents: 217487 },
+    { journal_entry_line_id: f.lines[1].id, position: 'prepaid_expense', kind: 'reversal', recognition_schedule_id: 'sD', amount_cents: -217487 }];
+  const at = X.invariant(f, '2026-10-31'); const s1 = at.schedules.find((x) => x.id === 'sD');
+  check('at the deferral month end the draft holds the balance but is released by its own reversal: no flag', s1.unamortized_cents === 217487 && !s1.flags.length && s1.released_by && s1.released_by[0].reference === 'JE-V', JSON.stringify(s1));
+  f.details = f.details.slice(0, 1);
+  const open = X.invariant(f, '2026-10-31').schedules.find((x) => x.id === 'sD');
+  check('without a linked release the draft holding a balance is still flagged', open.flags.length === 1 && !open.released_by);
 }
 
 console.log('the invoice clears its accrual (never the expense twice)');

@@ -251,8 +251,19 @@ router.get('/communities/:communityId/contract', async (req, res) => {
 // lines (qty reset) if there is a prior invoice, else the default_on_invoice
 // rate rows (mig 271), qty 0. Extracted so the generate-preview endpoint and
 // the create endpoint share ONE definition of "what lines go on this invoice".
+// Management-fee commencement (Ed 2026-11-29, lib/billing/fee_commencement): a community whose fees begin at a
+// triggering event (August Meadows: the first closing to an individual homeowner) bills no management fee before
+// the date, and none while the date is unset; the month containing it bills the days from the date.
+async function fixedFeeGate(communityId, period) {
+  const FC = require('../lib/billing/fee_commencement');
+  const { start, end } = periodBoundaries(period);
+  return FC.feesForPeriod(await FC.forCommunity(supabase, communityId), start, end);
+}
+
 async function buildDraftLineItems({ contractId, type, period, communityId }) {
   if (type === 'fixed') {
+    const gate = await fixedFeeGate(communityId, period);
+    if (!gate.allowed) return [];
     const { data: fixed, error } = await supabase
       .from('contract_fixed_items').select('*').eq('contract_id', contractId).order('sort_order');
     if (error) throw error;
@@ -274,7 +285,7 @@ async function buildDraftLineItems({ contractId, type, period, communityId }) {
         amount: money(rate * lots), sort_order: 15,
       });
     }
-    return lines.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    return require('../lib/billing/fee_commencement').applyToLines(lines, gate, money).lines.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
   }
   // activity — categories are sorted ALPHABETICALLY by description (Ed 2026-07-10,
   // easier to find), with sort_order reassigned so the order persists onto the
@@ -407,7 +418,8 @@ router.get('/communities/:communityId/draft-invoice/preview', async (req, res) =
         added_pending: m.added_pending, dropped_pending: m.dropped_pending,
       });
     }
-    res.json({ line_items: [...lineItems, ...pending], pending_count: pending.length, restored: false, saved_draft: null });
+    const fee_commencement = type === 'fixed' ? await fixedFeeGate(communityId, period) : undefined;
+    res.json({ line_items: [...lineItems, ...pending], pending_count: pending.length, restored: false, saved_draft: null, ...(fee_commencement && fee_commencement.factor !== 1 ? { fee_commencement } : {}) });
   } catch (err) {
     console.error('[billing] draft-invoice preview failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -546,6 +558,16 @@ router.post('/communities/:communityId/draft-invoice', async (req, res) => {
     }
     const contract = contracts[0];
 
+    // Management fees before their commencement are never invoiced (Ed 2026-11-29): refused, not zero-billed.
+    if (type === 'fixed') {
+      const gate = await fixedFeeGate(communityId, period);
+      if (!gate.allowed) return res.status(409).json({ error: gate.reason, code: 'management_fees_not_commenced' });
+      if (gate.partial && Array.isArray(clientLines) && clientLines.length) {
+        const cap = (await buildDraftLineItems({ contractId: contract.id, type, period, communityId })).reduce((t, l) => t + Number(l.amount || 0), 0);
+        const asked = sanitizeDraftLines(clientLines).reduce((t, l) => t + Number(l.amount || 0), 0);
+        if (asked > cap + 0.005) return res.status(409).json({ error: `${gate.text}; the lines total ${money(asked)}, more than the ${money(cap)} the fees from that date allow`, code: 'management_fees_partial_period' });
+      }
+    }
     // Build line items: use the operator's reviewed/edited lines from the
     // generate preview when supplied, else the default builder (same source the
     // preview endpoint uses, so they match).
@@ -1928,6 +1950,8 @@ async function ensureFixedInvoice(communityId, period) {
   const { data: contracts } = await supabase.from('contracts').select('id, version, payment_terms').eq('community_id', communityId).eq('status', 'active').order('version', { ascending: false }).limit(1);
   if (!contracts || !contracts.length) return { missingContract: true };
   const contract = contracts[0];
+  const gate = await fixedFeeGate(communityId, period);
+  if (!gate.allowed) return { notCommenced: true, reason: gate.reason };
   const lineItems = sanitizeDraftLines(await buildDraftLineItems({ contractId: contract.id, type: 'fixed', period, communityId }));
   const subtotal = money(lineItems.reduce((s, li) => s + Number(li.amount || 0), 0));
   const invoiceNumber = buildInvoiceNumber({ billingCode: comm.billing_code, vantacaCode: comm.vantaca_code, period, type: 'fixed' });
@@ -1967,6 +1991,7 @@ router.post('/communities/:communityId/monthly-package', async (req, res) => {
 
     const fixed = await ensureFixedInvoice(communityId, month);
     if (fixed.missingContract) return res.status(400).json({ error: 'No active contract for this community.' });
+    if (fixed.notCommenced) return res.status(409).json({ error: fixed.reason, code: 'management_fees_not_commenced' });
 
     const { data: activityInv } = await supabase.from('invoices')
       .select('id, invoice_number').eq('community_id', communityId).eq('invoice_type', 'activity')
@@ -2047,6 +2072,7 @@ router.post('/communities/:communityId/send-package-to-board', express.json(), a
 
     const fixed = await ensureFixedInvoice(communityId, month);
     if (fixed.missingContract) return res.status(400).json({ error: 'No active contract for this community.' });
+    if (fixed.notCommenced) return res.status(409).json({ error: fixed.reason, code: 'management_fees_not_commenced' });
     const { data: activityInv } = await supabase.from('invoices')
       .select('id, invoice_number').eq('community_id', communityId).eq('invoice_type', 'activity')
       .eq('service_period_start', aStart).neq('status', 'void').limit(1).maybeSingle();
