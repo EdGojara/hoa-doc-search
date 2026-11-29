@@ -1222,6 +1222,38 @@ router.post('/vendor-credits/:id/apply', express.json({ limit: '32kb' }), async 
 
 // POST /payments/:id/void — void a recorded ACH / automatic-draft / card payment through the engine (reversal,
 // payment voided, its bills reopened from the subsidiary ledger). Checks are voided from the check register.
+// POST /invoices/:id/restore { reason, evidence, posting_date? } — a bill voided in error re-posted through the engine
+// (the void kept and linked; a pre-cutover bill posts at the cutover flagged prior-period). Migration 610.
+router.post('/invoices/:id/restore', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_restore').restoreVoidedInvoice(supabase, { invoice_id: req.params.id, actor, reason: b.reason, evidence: b.evidence, posting_date: b.posting_date || null });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_input', 'invalid_state', 'period_closed', 'control_account'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[ap] restore bill failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message });
+  }
+});
+
+// POST /payments/attach-existing { community_id, journal_entry_line_id, payment: { payment_method, check_number, bank_account_id, payment_date }, applications: [{ invoice_id, applied_cents }], reason, evidence }
+// A payment already in the GL (posted to AP before the engine) attached to its bills; posts nothing. Migration 610.
+router.post('/payments/attach-existing', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_restore').attachExistingPayment(supabase, { community_id: b.community_id, journal_entry_line_id: b.journal_entry_line_id, payment: b.payment || {}, applications: b.applications, actor, reason: b.reason, evidence: b.evidence });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'invalid_input' ? 409 : 500;
+    if (code === 500) console.error('[ap] attach existing payment failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message });
+  }
+});
+
 router.post('/payments/:id/void', express.json({ limit: '8kb' }), async (req, res) => {
   try {
     const reason = String((req.body || {}).reason || '').trim();

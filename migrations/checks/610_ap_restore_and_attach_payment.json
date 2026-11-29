@@ -1,0 +1,117 @@
+{
+  "migration": "610_ap_restore_and_attach_payment.sql",
+  "summary": "Two AP paths through the engine: restore a bill voided in error (the same invoice row re-posted through gl_post_entry, the void kept and linked in ap_invoice_restorations with actor, reason and evidence; a pre-cutover bill posts at the cutover flagged prior_period_through), and attach a payment already in the GL to its ap_payments row and bills (gl_ap_attach_payment: amounts equal, same vendor, open bills, evidence; posts nothing). gl_post_entry now records prior_period_through; gl_jsonb_insert accepts ap_invoice_restorations. No existing rows change.",
+  "requires": [
+    "609_expense_subledgers.sql"
+  ],
+  "preflight": [
+    {
+      "name": "609 is applied (the accrual item table exists)",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'accrued_expense_items' AND relkind = 'r'",
+      "expect": 1
+    },
+    {
+      "name": "the prior-period flag column exists (509)",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'journal_entries' AND column_name = 'prior_period_through'",
+      "expect": 1
+    },
+    {
+      "name": "the restoration table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'ap_invoice_restorations' AND relkind = 'r'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds ap_invoice_restorations and ap_payment_attachments (append-only; engine-written; service_role SELECT).",
+    "Replaces gl_post_entry (records prior_period_through) and gl_jsonb_insert (accepts ap_invoice_restorations).",
+    "Adds gl_ap_attach_payment (service_role only). No existing rows change."
+  ],
+  "objects": {
+    "added": [
+      "column:ap_invoice_restorations.actor",
+      "column:ap_invoice_restorations.community_id",
+      "column:ap_invoice_restorations.created_at",
+      "column:ap_invoice_restorations.evidence",
+      "column:ap_invoice_restorations.id",
+      "column:ap_invoice_restorations.invoice_id",
+      "column:ap_invoice_restorations.reason",
+      "column:ap_invoice_restorations.restoring_journal_entry_id",
+      "column:ap_invoice_restorations.voided_at",
+      "column:ap_invoice_restorations.voided_journal_entry_id",
+      "column:ap_invoice_restorations.voided_reason",
+      "column:ap_payment_attachments.actor",
+      "column:ap_payment_attachments.applications",
+      "column:ap_payment_attachments.community_id",
+      "column:ap_payment_attachments.created_at",
+      "column:ap_payment_attachments.evidence",
+      "column:ap_payment_attachments.id",
+      "column:ap_payment_attachments.journal_entry_id",
+      "column:ap_payment_attachments.journal_entry_line_id",
+      "column:ap_payment_attachments.payment_id",
+      "column:ap_payment_attachments.reason",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_actor_check",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_community_id_fkey",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_evidence_check",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_invoice_id_fkey",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_pkey",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_reason_check",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_restoring_journal_entry_id_fkey",
+      "constraint:ap_invoice_restorations.ap_invoice_restorations_voided_journal_entry_id_fkey",
+      "constraint:ap_payment_attachments.ap_payment_attachments_actor_check",
+      "constraint:ap_payment_attachments.ap_payment_attachments_community_id_fkey",
+      "constraint:ap_payment_attachments.ap_payment_attachments_evidence_check",
+      "constraint:ap_payment_attachments.ap_payment_attachments_journal_entry_id_fkey",
+      "constraint:ap_payment_attachments.ap_payment_attachments_journal_entry_line_id_fkey",
+      "constraint:ap_payment_attachments.ap_payment_attachments_payment_id_fkey",
+      "constraint:ap_payment_attachments.ap_payment_attachments_pkey",
+      "constraint:ap_payment_attachments.ap_payment_attachments_reason_check",
+      "function:ap_invoice_restorations_guard",
+      "function:ap_payment_attachments_guard",
+      "function:gl_ap_attach_payment",
+      "index:ap_invoice_restorations_entry_unique",
+      "index:ap_invoice_restorations_pkey",
+      "index:ap_payment_attachments_line_unique",
+      "index:ap_payment_attachments_pkey",
+      "index:idx_ap_invoice_restorations_invoice",
+      "table:ap_invoice_restorations",
+      "table:ap_payment_attachments",
+      "trigger:ap_invoice_restorations.trg_ap_invoice_restorations_guard",
+      "trigger:ap_payment_attachments.trg_ap_payment_attachments_guard"
+    ],
+    "changed": [
+      "function:gl_jsonb_insert",
+      "function:gl_post_entry"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payments",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the attach function is not executable by signed-in users",
+      "sql": "SELECT (count(*))::int - has_function_privilege('authenticated', 'gl_ap_attach_payment(jsonb)', 'EXECUTE')::int FROM pg_proc WHERE proname = 'gl_ap_attach_payment'",
+      "expect": 1
+    }
+  ]
+}
