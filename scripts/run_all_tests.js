@@ -97,6 +97,7 @@ const CHECKS = [
   'tests/test_recognition_balance_per_account.js',
   'tests/test_collection_notices.js',
   'tests/test_lockbox_scanline.js',
+  'tests/test_newfirst_payor_file.js',
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',
