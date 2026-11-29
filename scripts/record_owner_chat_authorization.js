@@ -9,7 +9,7 @@
 //   node --env-file=.env scripts/record_owner_chat_authorization.js \
 //     --session <session-id> --message <uuid> --quote "<exact words>" \
 //     --scope <accounting_runs|check_receipt_records|check_receipt_allocations|ap_autodraft_records|
-//              closing_packages|legal_posting_reversals|delegated_authority_policy> \
+//              closing_packages|legal_posting_reversals|bedrock_invoice_ap_postings|delegated_authority_policy> \
 //     --items <json array or comma list> [--summary "..."] [--transcript <path>] [--max-age-hours 24]
 //   or, for a request that ALREADY exists, however it was delivered (migration 597):
 //     --session <id> --message <uuid> --quote "<exact words>" --request <request code, e.g. C509C918>
@@ -30,6 +30,7 @@
 //   ap_autodraft_records        [{ "invoice_id": "...", "bank_transaction_id": "..." }]
 //   closing_packages            [community id]
 //   legal_posting_reversals     [{ "posting_id": "...", "reason": "...", "reversal_date"?: "YYYY-MM-DD" }]
+//   bedrock_invoice_ap_postings [one Bedrock invoice id] (recording in the association's payables only, never payment)
 //   delegated_authority_policy  [{ "op": "grant"|"revoke", "persona", "action_class", ...row spec }]
 // The authorized_by email is the owner address from the owner config (lib/auth/owner_email), never typed here.
 // ============================================================================
@@ -43,7 +44,7 @@ function args(argv) {
   const out = {}; for (let i = 2; i < argv.length; i++) { const a = argv[i]; if (!a.startsWith('--')) continue; const k = a.slice(2); const v = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true; out[k] = v; }
   return out;
 }
-const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'delegated_authority_policy'];
+const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'bedrock_invoice_ap_postings', 'delegated_authority_policy'];
 
 function parseItems(raw) {
   if (!raw || raw === true) return [];
@@ -116,6 +117,11 @@ async function createRequest(supabase, rpc, scope, items, { subject, summary, ow
     if (!pkg.rows.length) throw new Error('no completed builder closings are pending');
     return rpc('owner_authorization_request_closing_package', { p_subject: subject, p_summary: summary, p_community_id: items[0], p_items: TP.authorizationItems(pkg), p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
   }
+  if (scope === 'bedrock_invoice_ap_postings') {
+    const ids = items.map((i) => (typeof i === 'string' ? i : i.invoice_id));
+    if (ids.length !== 1 || !ids[0]) throw new Error('a Bedrock invoice authorization names exactly one invoice');
+    return rpc('owner_authorization_request_bedrock_invoice_ap', { p_subject: subject, p_summary: summary, p_invoice_id: ids[0], p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  }
   if (scope === 'delegated_authority_policy') return rpc('owner_authorization_request_policy', { p_subject: subject, p_summary: summary, p_items: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
   throw new Error(`unknown scope ${scope}`);
 }
@@ -185,4 +191,4 @@ async function main() {
 }
 
 if (require.main === module) main().catch((e) => { console.error(e.message); process.exit(1); });
-module.exports = { loadLines, refsOf, parseItems };
+module.exports = { loadLines, refsOf, parseItems, createRequest, SCOPES };
