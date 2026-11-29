@@ -99,6 +99,7 @@ const CHECKS = [
   'tests/test_lockbox_scanline.js',
   'tests/test_newfirst_payor_file.js',
   'tests/test_owner_display_name.js',
+  'tests/test_owner_name_parse.js',        // the one Vantaca owner-name parser + every importer that uses it
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',
