@@ -83,7 +83,11 @@ async function loadLines(file, messageUuid, quote) {
         const t = (Array.isArray(j.message && j.message.content) ? j.message.content : []).filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n');
         c.message = { content: [{ type: 'text', text: t.length > 8000 ? (t.includes(quote) ? quote : t.slice(0, 8000)) : t }] };
       }
+      // A queued delivery is verified from its attachment and the harness's queue records (owner_chat.queuedDelivery).
+      if (j.type === 'attachment' && j.attachment && j.attachment.type === 'queued_command') c.attachment = { type: j.attachment.type, prompt: j.attachment.prompt };
       compact.push({ raw: '', index, json: c });
+    } else if (j && j.type === 'queue-operation') {
+      compact.push({ raw: '', index, json: { type: j.type, operation: j.operation, timestamp: j.timestamp, sessionId: j.sessionId, content: typeof j.content === 'string' ? j.content : undefined } });
     }
     lastRaw = raw; index++;
   }
