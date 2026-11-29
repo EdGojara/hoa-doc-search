@@ -46,6 +46,31 @@ console.log('with the links: each line closes its opening item');
   check('each pair is in the report (info) with who linked it', r.exceptions.filter((e) => e.code === 'opening_item_corrected' && e.severity === 'info' && /linked by Kat/.test(e.text)).length === 3);
 }
 
+console.log('a closed opening item, and its link, carry into later months through the stored prior');
+{
+  const stored = (r) => ({ period_end: r.period_end, reconciled_balance_cents: r.totals.adjusted_bank_cents, difference_cents: r.totals.difference_cents, bank_ending_balance_cents: r.totals.bank_ending_cents,
+    gl_ending_balance_cents: r.totals.gl_ending_cents, statement_period_end: r.statement.period_end, prepared_at: '2026-12-01T00:00:00Z',
+    // as the table stores them (no item_key column)
+    items: r.items.map(({ item_key, ...i }) => i) });
+  const aug = run();
+  const closed = aug.items.filter((i) => i.match_method === 'opening_item_link');
+  check('August stores each closed opening item with its link (matched, opening_item_link)', closed.length === 3 && closed.every((i) => /closed by JE-2026-01035/.test(i.description) && /recorded link by Kat/.test(i.operator_notes)), JSON.stringify(closed));
+  const month = (start, end, prior) => B.reconcileAccountMonth({ account: { id: 'opr', label: 'Operating', gl_account_number: '1000' }, period_start: start, period_end: end, opening,
+    statements: [{ id: 'imp8', statement_period_start: '2026-08-01', statement_period_end: '2026-08-31', beginning_balance_cents: 1000000, ending_balance_cents: 1000000 },
+      { id: 'imp9', statement_period_start: '2026-09-01', statement_period_end: '2026-09-30', beginning_balance_cents: 1000000, ending_balance_cents: 1000000 },
+      { id: 'imp10', statement_period_start: '2026-10-01', statement_period_end: '2026-10-31', beginning_balance_cents: 1000000, ending_balance_cents: 1000000 }],
+    bankTxns: [], glLines: [openGl, ...lines], otherBankTxns: [], homeownerPayments: [], settings: {}, codings: [], openingLinks: links, prior });
+  const sep = month('2026-09-01', '2026-09-30', stored(aug));
+  check('September: the opening exception August resolved stays resolved', !sep.exceptions.some((e) => e.code === 'opening_unsupported'), JSON.stringify(sep.exceptions.filter((e) => e.severity !== 'info')));
+  check('September: reconciled, $0.00 unresolved, no open items', sep.status === 'reconciled' && sep.totals.unresolved_difference_cents === 0 && !sep.items.some((i) => i.category !== 'matched'), JSON.stringify({ s: sep.status, t: sep.totals, x: sep.exceptions.filter((e) => e.severity !== 'info') }));
+  check('September carries the three closed items, naming the month they closed in', sep.items.filter((i) => i.match_method === 'opening_item_link' && /carried from 2026-08-31/.test(i.operator_notes)).length === 3);
+  const oct = month('2026-10-01', '2026-10-31', stored(sep));
+  check('October (carried from September): still resolved and reconciled', oct.status === 'reconciled' && !oct.exceptions.some((e) => e.code === 'opening_unsupported') && oct.items.filter((i) => i.match_method === 'opening_item_link').length === 3, JSON.stringify(oct.exceptions.filter((e) => e.severity !== 'info')));
+  const noRow = stored(aug); noRow.items = noRow.items.filter((i) => i.match_method !== 'opening_item_link');
+  const sep2 = month('2026-09-01', '2026-09-30', noRow);
+  check('a stored month without the closed-item rows (stored before this change) still raises the exception: store August again', sep2.exceptions.some((e) => e.code === 'opening_unsupported'));
+}
+
 console.log('only when opposite and equal; never on amount alone');
 {
   const wrong = run({ glLines: [adj('L25', 2400, 'Opening difference'), lines[1], lines[2]] });

@@ -64,6 +64,21 @@ const L1 = { trial: {}, je: {}, bills: {} };
 const exp = (facts) => CT.expenseControls(facts, { period_end: facts.period_end || '2026-11-30' }, L1);
 const by = (rs, code) => rs.find((r) => r.code === code) || {};
 
+console.log('a conversion re-post nets against the void reversal of its original (not a duplicate)');
+{
+  const ORIG = '57171f83-0000-4000-8000-000000000121';
+  const withPair = (rev) => { const f = base(); f.lines.push(
+    L({ date: '2026-11-01', acct: 5900, cents: 10000, vendor: V.GATE, module: 'manual', ref: 'CONV-X-20260731-REPOST-JE-2026-00121', sref: ORIG, period: ['2026-11-01', '2026-11-30'] }),
+    L({ date: '2026-11-01', acct: 5900, cents: 10000, vendor: V.GATE, inv: 'inv-gate-nov', period: ['2026-11-01', '2026-11-30'] }));
+    if (rev) f.lines.push(L({ date: '2026-11-30', acct: 5900, cents: -10000, vendor: V.GATE, module: 'reversal', reverses: ORIG, sref: ORIG }));
+    return f; };
+  check('without the reversal, the re-post and the bill ARE a duplicate', kinds(run(withPair(false)), 'DUPLICATE').length === 1);
+  const r = run(withPair(true));
+  check('with the void reversal of the original in the month, no duplicate', kinds(r, 'DUPLICATE').length === 0, JSON.stringify(kinds(r, 'DUPLICATE').map((x) => x.text)));
+  const notRepost = withPair(true); notRepost.lines.find((l) => /REPOST/.test(l.reference)).reference = 'JE-2026-00999';
+  check('an ordinary entry that merely names the same source is not netted (the re-post reference is required)', kinds(run(notRepost), 'DUPLICATE').length === 1);
+}
+
 console.log('a clean month');
 {
   const r = run(base());
