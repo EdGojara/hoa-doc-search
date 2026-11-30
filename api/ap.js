@@ -27,7 +27,7 @@ const { createClient } = require('@supabase/supabase-js');
 const Anthropic = require('../lib/ai/anthropic');
 const { createInvoice, attachSourceAndRecode, approveInvoice, recordPayment, autoCodeGlAccount } = require('../lib/accounting/ap_engine');
 const { safeErrorMessage } = require('./_safe_error');
-const { voidLiveEntry, assertCorrectionLogReady, recordCorrection, describeCorrection } = require('../lib/accounting/correct_entry');
+const { voidLiveEntry, assertCorrectionLogReady, recordCorrection, describeCorrection, keptInvoiceState, ensureInvoiceState } = require('../lib/accounting/correct_entry');
 const { captureServerError } = require('../lib/capture_error');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
@@ -1465,6 +1465,9 @@ router.post('/invoices/:id/code', express.json(), async (req, res) => {
     const originalJeId = inv.posting_journal_entry_id;
     let jeId = originalJeId;
     let corrected = null;
+    // The bill keeps its state across the re-code: captured BEFORE the reversal (which voids an unpaid bill),
+    // set back by the replacement accrual in the same engine transaction (Ed 2026-11-30).
+    const keep = isRecode ? keptInvoiceState(inv, { coded_gl_account_id: gl_account_id }) : null;
     if (isRecode) {
       try {
         await assertCorrectionLogReady(supabase);
@@ -1476,7 +1479,10 @@ router.post('/invoices/:id/code', express.json(), async (req, res) => {
       }
       jeId = null;
     }
-    await supabase.from('ap_invoices').update({ coded_gl_account_id: gl_account_id, auto_coded: false, needs_review: false, posting_journal_entry_id: jeId, updated_at: new Date().toISOString() }).eq('id', id);
+    // The posting pointer is the engine's (the accrual links it in its own transaction). Writing it here was
+    // refused by the control-account guard on a re-code, which threw away the account change with it.
+    { const { error: codeErr } = await supabase.from('ap_invoices').update({ coded_gl_account_id: gl_account_id, auto_coded: false, needs_review: false, updated_at: new Date().toISOString() }).eq('id', id);
+      if (codeErr) console.error('[ap] recode: header account not saved:', codeErr.message); }
     // Sync the LINE-level GL accounts to the invoice-level change, so the Line
     // Items table matches the posted entry — no more hand-editing each line after
     // an invoice-level recode. The split guard above already blocked a genuine
@@ -1493,8 +1499,10 @@ router.post('/invoices/:id/code', express.json(), async (req, res) => {
         communityId: inv.community_id, vendorInvoiceNumber: inv.vendor_invoice_number,
         vendorName: (inv.vendors && inv.vendors.name) || inv.vendor_name, vendorId: inv.vendor_id, invoiceId: inv.id,
         classificationReason: 'Manually coded by staff', sourceDocumentPath: inv.source_storage_path || null,
+        invoiceSet: keep || undefined,
       });
     }
+    const stateWarning = isRecode && jeId ? await ensureInvoiceState(supabase, id, keep) : null;
     // Teach the vendor->community->GL map so the next identical bill auto-codes.
     try { const { learnMapping } = require('../lib/ap/vendor_community'); await learnMapping({ accountNumber: inv.account_number || null, vendorId: inv.vendor_id || null, vendorName: (inv.vendors && inv.vendors.name) || inv.vendor_name || null, communityId: inv.community_id, glAccountId: gl_account_id }); } catch (e) { console.warn('[ap] learn map:', e.message); }
 
@@ -1511,6 +1519,7 @@ router.post('/invoices/:id/code', express.json(), async (req, res) => {
         reason: `${prevLabel} -> ${acct.account_number} ${acct.account_name}: ${reason}`,
       });
       if (!jeId) auditWarning = [auditWarning, 'The original entry was reversed but the replacement could not be posted; the bill is not on the books until it is re-posted.'].filter(Boolean).join(' ');
+      if (stateWarning) auditWarning = [auditWarning, stateWarning].filter(Boolean).join(' ');
       const { error: audErr } = await supabase.from('ap_invoice_approvals').insert({
         invoice_id: id, action: 'recoded', user_id: (ctx.user && ctx.user.id) || null, user_name: who,
         amount_at_time_cents: inv.total_cents,
@@ -1582,6 +1591,9 @@ router.post('/invoices/:id/lines/:lineId/code', express.json(), async (req, res)
     const originalJeId = inv.posting_journal_entry_id;
     let jeId = originalJeId;
     let corrected = null;
+    const biggest = (lines || []).filter((l) => l.amount_cents > 0).sort((a, b) => b.amount_cents - a.amount_cents)[0];
+    // The bill keeps its state across the re-code (see the invoice-level route; Ed 2026-11-30).
+    const keep = posted ? keptInvoiceState(inv, { coded_gl_account_id: biggest ? biggest.gl_account_id : null }) : null;
     if (posted) {
       // Same shared rule as the invoice-level control above
       // (lib/accounting/correct_entry.js): reverse the live entry, never delete.
@@ -1607,10 +1619,13 @@ router.post('/invoices/:id/lines/:lineId/code', express.json(), async (req, res)
         vendorInvoiceNumber: inv.vendor_invoice_number, vendorName: (inv.vendors && inv.vendors.name) || inv.vendor_name,
         sourceDocumentPath: inv.source_storage_path || null,
         classificationReason: `Coded line by line from the invoice — ${lines.length} lines across ${new Set(lines.map((l) => l.gl_account_id)).size} account(s).`,
+        invoiceSet: keep || undefined,
       });
     }
-    const biggest = (lines || []).filter((l) => l.amount_cents > 0).sort((a, b) => b.amount_cents - a.amount_cents)[0];
-    await supabase.from('ap_invoices').update({ coded_gl_account_id: biggest ? biggest.gl_account_id : null, posting_journal_entry_id: jeId || null, updated_at: new Date().toISOString() }).eq('id', id);
+    // The posting pointer is the engine's (see the invoice-level route).
+    { const { error: codeErr } = await supabase.from('ap_invoices').update({ coded_gl_account_id: biggest ? biggest.gl_account_id : null, updated_at: new Date().toISOString() }).eq('id', id);
+      if (codeErr) console.error('[ap] line recode: header account not saved:', codeErr.message); }
+    const stateWarning = posted && jeId ? await ensureInvoiceState(supabase, id, keep) : null;
 
     let auditWarning = null;
     if (posted) {
@@ -1621,6 +1636,7 @@ router.post('/invoices/:id/lines/:lineId/code', express.json(), async (req, res)
         reason: `Line ${line.line_number} ${prevLabel} -> ${acct.account_number} ${acct.account_name}: ${reason}`,
       });
       if (!jeId) auditWarning = [auditWarning, 'The original entry was reversed but no replacement was posted (every line must be coded, and the lines must add up to the bill); the bill is not on the books until it is re-posted.'].filter(Boolean).join(' ');
+      if (stateWarning) auditWarning = [auditWarning, stateWarning].filter(Boolean).join(' ');
       const { error: audErr } = await supabase.from('ap_invoice_approvals').insert({
         invoice_id: id, action: 'recoded', user_id: (ctx.user && ctx.user.id) || null, user_name: who,
         amount_at_time_cents: line.amount_cents,
@@ -1664,7 +1680,8 @@ router.post('/invoices/:id/post-coded', async (req, res) => {
       classificationReason: `Posted as coded — ${lines.length} line(s) across ${new Set(lines.map((l) => l.gl_account_id)).size} account(s).`,
     });
     const biggest = lines.filter((l) => l.amount_cents > 0).sort((a, b) => b.amount_cents - a.amount_cents)[0];
-    await supabase.from('ap_invoices').update({ coded_gl_account_id: biggest ? biggest.gl_account_id : null, posting_journal_entry_id: jeId || null, updated_at: new Date().toISOString() }).eq('id', id);
+    // The posting pointer is the engine's (the accrual links it); writing it here is refused on the engine.
+    await supabase.from('ap_invoices').update({ coded_gl_account_id: biggest ? biggest.gl_account_id : null, updated_at: new Date().toISOString() }).eq('id', id);
     res.json({ ok: true, posting_journal_entry_id: jeId, posted: !!jeId, accounts: new Set(lines.map((l) => l.gl_account_id)).size });
     if (jeId) require('../lib/onboarding/resume').resumeAfter({ communityId: inv.community_id, reason: 'AP bill posted' });
   } catch (err) { console.error('[ap] post-coded failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
@@ -1711,6 +1728,10 @@ router.post('/invoices/:id/hold-prior-periods', express.json(), async (req, res)
     const originalJeId = inv.posting_journal_entry_id;
     const holdReason = `Prior-period restatement: ${r.prior_period_count} prior invoice(s)${r.has_adjustment ? ' + re-listed adjustment' : ''} held; current month ${(r.current_cents / 100).toFixed(2)} only.${(req.body || {}).reason ? ' ' + String(req.body.reason).trim() : ''}`;
     let corrected = null;
+    const singleAcct = new Set(glLines.map((g) => g.accountId)).size === 1 ? glLines[0].accountId : (inv.coded_gl_account_id || null);
+    // The new payable and the bill's state are set by the replacement accrual, in its own transaction
+    // (a direct write of the total is refused on the engine; the reversal voids the unpaid bill). Ed 2026-11-30.
+    const keep = keptInvoiceState(inv, { total_cents: r.current_cents, coded_gl_account_id: singleAcct });
     if (originalJeId) {
       try {
         await assertCorrectionLogReady(supabase);
@@ -1729,6 +1750,7 @@ router.post('/invoices/:id/hold-prior-periods', express.json(), async (req, res)
       vendorName: (inv.vendors && inv.vendors.name) || inv.vendor_name, vendorId: inv.vendor_id, invoiceId: inv.id,
       classificationReason: `Prior-period restatement — current month only; ${r.prior_period_count} prior invoice(s)${r.has_adjustment ? ' + re-listed adjustment' : ''} held (${who})`,
       sourceDocumentPath: inv.source_storage_path || null,
+      invoiceSet: keep,
     });
     if (!newJe) {
       if (corrected) {
@@ -1750,11 +1772,10 @@ router.post('/invoices/:id/hold-prior-periods', express.json(), async (req, res)
       if (!le) heldCount += 1; else console.warn('[ap] hold line skip:', le.message);
     }
 
-    const singleAcct = new Set(glLines.map((g) => g.accountId)).size === 1 ? glLines[0].accountId : (inv.coded_gl_account_id || null);
-    await supabase.from('ap_invoices').update({ total_cents: r.current_cents, coded_gl_account_id: singleAcct, posting_journal_entry_id: newJe, updated_at: new Date().toISOString() }).eq('id', id);
+    const stateWarning = await ensureInvoiceState(supabase, id, keep);
 
     // The correction link (data) and the audit trail on the bill.
-    let auditWarning = null;
+    let auditWarning = stateWarning;
     if (corrected) {
       auditWarning = await recordCorrection(supabase, {
         kind: 'ap_hold_prior_periods', community_id: inv.community_id, invoice_id: id, original_je_id: originalJeId,
@@ -1833,6 +1854,9 @@ router.post('/invoices/:id/lines/:lineId/split', express.json(), async (req, res
     const { data: lines } = await supabase.from('ap_invoice_lines').select('*').eq('invoice_id', id).order('line_number');
     const allCoded = (lines || []).length > 0 && lines.every((l) => l.gl_account_id);
     let jeId = inv.posting_journal_entry_id;
+    const biggest = (lines || []).filter((l) => l.amount_cents > 0).sort((a, b) => b.amount_cents - a.amount_cents)[0];
+    // The bill keeps its state across the re-post (see the invoice-level re-code; Ed 2026-11-30).
+    const keep = posted ? keptInvoiceState(inv, { coded_gl_account_id: biggest ? biggest.gl_account_id : null }) : null;
     if (posted) {
       try { const { voidJournalEntry } = require('../lib/accounting/posting'); await voidJournalEntry({ journal_entry_id: jeId, void_reason: `Line ${line.line_number} split into ${clean.length} by ${who}: ${reason}` }); }
       catch (e) { console.error('[ap] split reversal FAILED — refusing to re-post:', e.message); return res.status(500).json({ error: 'reversal_failed', detail: 'Could not reverse the existing journal entry, so nothing was posted (re-posting would double-count the expense).' }); }
@@ -1846,10 +1870,12 @@ router.post('/invoices/:id/lines/:lineId/split', express.json(), async (req, res
         totalCents: inv.total_cents, taxCents: inv.tax_cents, invoiceDate: inv.invoice_date,
         vendorInvoiceNumber: inv.vendor_invoice_number, vendorName: (inv.vendors && inv.vendors.name) || inv.vendor_name,
         classificationReason: `Line split — ${lines.length} lines across ${new Set(lines.map((l) => l.gl_account_id)).size} account(s).`,
+        invoiceSet: keep || undefined,
       });
     }
-    const biggest = (lines || []).filter((l) => l.amount_cents > 0).sort((a, b) => b.amount_cents - a.amount_cents)[0];
-    await supabase.from('ap_invoices').update({ coded_gl_account_id: biggest ? biggest.gl_account_id : null, posting_journal_entry_id: jeId || null, auto_coded: allCoded, updated_at: new Date().toISOString() }).eq('id', id);
+    // The posting pointer is the engine's (the accrual links it).
+    await supabase.from('ap_invoices').update({ coded_gl_account_id: biggest ? biggest.gl_account_id : null, auto_coded: allCoded, updated_at: new Date().toISOString() }).eq('id', id);
+    const stateWarning = posted && jeId ? await ensureInvoiceState(supabase, id, keep) : null;
 
     if (posted) {
       await supabase.from('ap_invoice_approvals').insert({
@@ -1858,7 +1884,7 @@ router.post('/invoices/:id/lines/:lineId/split', express.json(), async (req, res
         notes: `Line ${line.line_number} ("${String(line.description || '').slice(0, 100)}") split into ${clean.length} lines after posting. Entry reversed and re-posted. Reason: ${reason}`,
       });
     }
-    res.json({ ok: true, parts: clean.length, posting_journal_entry_id: jeId, posted: !!jeId });
+    res.json({ ok: true, parts: clean.length, posting_journal_entry_id: jeId, posted: !!jeId, warning: stateWarning || undefined });
   } catch (err) { console.error('[ap] line split failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
