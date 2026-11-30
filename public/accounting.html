@@ -3353,7 +3353,7 @@
   };
   window.opSearch = async function(q) {
     if (!q || q.trim().length < 2) { $('opResults').innerHTML=''; return; }
-    const j = await fetch(`/api/home-sales/properties/search?community_id=${CID}&q=${encodeURIComponent(q)}`).then((r)=>r.json()).catch(()=>({properties:[]}));
+    const j = await fetch(`/api/home-sales/properties/search?community_id=${CID}&q=${encodeURIComponent(q)}`, { headers: await chkAuthHeader() }).then((r)=>r.json()).catch(()=>({properties:[]}));
     $('opResults').innerHTML = (j.properties||[]).map((p)=>`<div style="padding:7px 0; border-bottom:1px solid #f1efe8; display:flex; justify-content:space-between; align-items:center; gap:10px;">
       <span>${esc(p.street_address)}${p.unit?(' '+esc(p.unit)):''} <span class="muted" style="font-size:12px;">${esc(p.owner_name||'')}</span></span>
       <span style="display:flex; gap:6px;">${OP_MODE === 'live' ? '' : `<button style="padding:5px 12px; border-radius:6px; border:1px solid var(--navy); background:#fff; color:var(--navy); font-weight:600; cursor:pointer; font-size:12px;" onclick="opTestPay('${p.property_id}')">Create $1 test charge</button>`}
