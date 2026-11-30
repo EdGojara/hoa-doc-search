@@ -803,7 +803,7 @@ router.post('/followups/:id/nudge-draft', express.json(), async (req, res) => {
     // ("...with Melody", "Melody's availability"), else the address local-part.
     let name = null;
     try { const { data: c } = await supabase.from('ea_contacts').select('name').ilike('email', to).limit(1); if (c && c[0]) name = c[0].name; } catch (_) {}
-    if (!name) { const m = String(fu.title || '').match(/\bwith\s+([A-Z][a-z]+)|\b([A-Z][a-z]+)'s\b/); name = (m && (m[1] || m[2])) || to.split('@')[0]; }
+    if (!name) { const m = String(fu.title || '').match(/\bwith\s+([A-Z][a-z]+)|\b([A-Z][a-z]+)'s\b/); name = (m && (m[1] || m[2])) || null; }   // never a guess from the address
     const first = require('../lib/email/salutation').firstKnownName([name]) || 'there';
     // Topic: the title with the tracking verbs and the person stripped off.
     let topic = String(fu.title || 'this')
