@@ -998,7 +998,7 @@ router.post('/', express.json({ limit: '2mb' }), async (req, res) => {
     (async () => {
       try {
         if (!body.submitter_email) return;
-        const firstName = (body.submitter_name || '').trim().split(/\s+/)[0] || 'there';
+        const firstName = require('../lib/email/salutation').firstKnownName([body.submitter_name]) || 'there';
         const propertyShort = (body.street_address || '').split(',')[0];
         await sendEmail({
           to: body.submitter_email,
@@ -2360,7 +2360,7 @@ router.post('/batch-approve-send', express.json({ limit: '1mb' }), async (req, r
       }
       if (!envelopes.length) continue;
       const commName = envelopes[0].env.app.community.name;
-      const greeting = envelopes[0].env.app.builder_company?.primary_contact_name || g.name || 'Team';
+      const greeting = require('../lib/email/salutation').greeting([envelopes[0].env.app.builder_company?.primary_contact_name, g.name]).replace(/,$/, '');
       const lotLines = envelopes.map((e) => `&bull; ${(e.a.street_address || '').split(',')[0]} (${e.a.reference_number})`).join('<br>');
       const n = envelopes.length;
       const html = `<p>${greeting},</p>
