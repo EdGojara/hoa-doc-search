@@ -88,7 +88,7 @@ async function forCommunity(s, name, o, today) {
 
   const rows = owners.map((w) => {
     const hold = holdFromState(stateBy.get(w.property_id) || null);
-    return { ref: w.property_id, remittance: remittanceNumber(w), name: ownerDisplayName(w.owner_name), association_id: assocId, stop: false, _hold: hold, _state: (stateBy.get(w.property_id) || {}).state || null };
+    return { ref: w.property_id, remittance: remittanceNumber(w, lb), name: ownerDisplayName(w.owner_name), association_id: assocId, stop: false, _hold: hold, _state: (stateBy.get(w.property_id) || {}).state || null };
   });
   const payor = P.buildPayorFile(rows, { pendingAssociation: pending });
   const stopRows = rows.filter((r) => r._hold).map((r) => ({ ...r, stop: true }));
