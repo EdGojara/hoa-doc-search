@@ -624,6 +624,44 @@ router.post('/:id/retry-posting', async (req, res) => {
   }
 });
 
+// GET /api/payments/by-confirmation/:number  (staff)
+// A homeowner quotes the Bedrock confirmation number from their receipt; staff
+// find the payment. Typed loosely (case, O/0, I/1, missing dashes) and normalized.
+router.get('/by-confirmation/:number', async (req, res) => {
+  try {
+    const { normalizeConfirmationNumber } = require('../lib/payments/confirmation_number');
+    const n = normalizeConfirmationNumber(req.params.number);
+    if (!n) return res.status(400).json({ error: 'confirmation_number_invalid', hint: 'A confirmation number looks like BP-7K3M-9QXA.' });
+    const { data, error } = await supabase.from('payments')
+      .select('id, community_id, property_id, payment_group_id, confirmation_number, fee_type, payee, amount_cents, payment_method_type, status, settlement_state, posting_state, posting_note, '
+        + 'settled_at, created_at, receipt_email, receipt_sent_at, submitted_notice_sent_at, notice_error, needs_review, review_reason, journal_entry_id, homeowner_txn_id')
+      .eq('confirmation_number', n).order('fee_type').limit(5);
+    if (error) throw error;
+    if (!data || !data.length) return res.status(404).json({ error: 'not_found', confirmation_number: n });
+    res.json({ ok: true, confirmation_number: n, payment: data.find((r) => r.fee_type === 'assessment') || data[0], group: data });
+  } catch (err) {
+    console.error('[payments] by-confirmation failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /api/payments/:id/send-receipt  (staff)
+// Sends the receipt for a SETTLED assessment payment whose automatic receipt did
+// not go out (notice_error on the payment record). Same once-only claim as the
+// webhook: a receipt already sent is never sent again from here.
+router.post('/:id/send-receipt', async (req, res) => {
+  try {
+    const { createPaymentNotifier } = require('../lib/payments/payment_receipts');
+    const r = await createPaymentNotifier({ supabase, sendEmail }).notify(req.params.id, 'receipt');
+    if (r.action === 'sent') return res.json({ ok: true, ...r });
+    const status = r.action === 'already_sent' || r.action === 'already_claimed' ? 409 : r.action === 'error' ? 500 : 422;
+    res.status(status).json({ error: r.action, reason: r.reason || null });
+  } catch (err) {
+    console.error('[payments] send-receipt failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 // POST /api/payments/payment-link  { community_id, property_id }  (staff)
 // Mint a STABLE, emailable pay link for a homeowner's balance. Does NOT require
 // Stripe to be live to mint (staff can prepare), but reports readiness. The link
@@ -1171,7 +1209,7 @@ router.post('/:id/refund', express.json({ limit: '32kb' }), async (req, res) => 
       amountCents: amount_cents, reason, reverseTransfer: reverse_transfer,
       refundApplicationFee: req.body.refund_application_fee === true,
     });
-    if (!refund.ok) return res.status(refund.status || 500).json({ error: refund.error });
+    if (!refund.ok) return res.status(refund.status || 500).json({ error: refund.error, ...(refund.hint ? { hint: refund.hint } : {}) });
 
     res.json({
       ok: true,
