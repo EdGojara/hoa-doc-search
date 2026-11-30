@@ -361,13 +361,13 @@ async function main() {
     await page.evaluate(() => document.fonts.ready);
     ocrLoaded = await page.evaluate(() => document.fonts.check('12pt "StatementOCR"') && [...document.fonts].some((f) => f.family.replace(/["']/g, '') === 'StatementOCR' && f.status === 'loaded'));
     if (lockbox && good.length && !ocrLoaded) throw new Error('no OCR-A font is installed on this machine; the scanline would not read at the bank. Install OCR-A and rerun.');
-    const pdf = await page.pdf({ format: 'Letter', printBackground: true, preferCSSPageSize: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } });
+    const pdf = await page.pdf({ format: 'Letter', printBackground: true, preferCSSPageSize: true, margin: { top: 0, right: 0, bottom: 0, left: 0 }, timeout: 0 });
     fs.writeFileSync(path.join(out, `${stem}.pdf`), pdf);
     if (cn && cn.send.length) {
       const ch2 = renderCounselNoticesHTML(cn.send, { sampleLabel: label || 'DRAFT - COUNSEL APPROVAL REQUIRED', title: `${stem} counsel notices`, year: billing.year, assessment_cents: billing.assessment_cents, due_date: billing.due_date });
       const p2 = await browser.newPage();
       await p2.setContent(ch2, { waitUntil: 'load', timeout: 0 });
-      fs.writeFileSync(path.join(out, `${stem}_counsel_notices.pdf`), await p2.pdf({ format: 'Letter', printBackground: true, preferCSSPageSize: true, margin: { top: 0, right: 0, bottom: 0, left: 0 } }));
+      fs.writeFileSync(path.join(out, `${stem}_counsel_notices.pdf`), await p2.pdf({ format: 'Letter', printBackground: true, preferCSSPageSize: true, margin: { top: 0, right: 0, bottom: 0, left: 0 }, timeout: 0 }));
     }
   } finally { await browser.close(); }
 
