@@ -3667,7 +3667,7 @@ async function _accFinalizeHandler(req, res) {
       } catch (e) { console.warn('[acc finalize] recipient name lookup failed (neutral greeting):', e.message); }
       const m = companion
         ? require('./lib/email/acc_cover_note').composeMultiItemEmail({ homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, communityName: dec.community_name, reference: String(dec.reference_number || '').replace(/-\d+$/, '') || null, items: companion.items, firstContact, recipientName })
-        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, firstContact, conversation, recipientName });
+        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, recipientName, firstContact, conversation });
       const built = require('./lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
       const files = [{ name: letterFileName, buf: pdfBuffer }];
       if (companion && companion.letter_text) {
