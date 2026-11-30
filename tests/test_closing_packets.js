@@ -103,7 +103,9 @@ check('a closing recorded for the same lot and settlement date counts as recorde
 
 check('wiring: scan files the packet; record-closing links it; the list endpoint and screen exist', () => {
   const api = fs.readFileSync(path.join(__dirname, '..', 'api', 'home_sales.js'), 'utf8');
-  assert.ok(/CP\.fileClosingPacket\(supabase/.test(api), 'scan files the packet');
+  // The reading + filing moved to lib/home_sales/closing_document_read.js (shared with Mail Scan and the closing notice intake).
+  assert.ok(/CDR\.readAndFileClosingPacket\(/.test(api), 'scan files the packet through the shared lib');
+  assert.ok(/CP\.fileClosingPacket\(supabase/.test(fs.readFileSync(path.join(__dirname, '..', 'lib', 'home_sales', 'closing_document_read.js'), 'utf8')), 'the shared lib files the packet');
   assert.ok(/source_document_id: packet && packet\.id/.test(api), 'scan returns the document id');
   assert.ok(/source_document_id: b\.source_document_id/.test(api), 'record-closing links the packet');
   assert.ok(/router\.get\('\/closing-packets'/.test(api));

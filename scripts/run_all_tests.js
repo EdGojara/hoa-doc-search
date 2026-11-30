@@ -154,6 +154,7 @@ const CHECKS = [
   'tests/sql/599_subledger_control_accounts_e2e.mjs',           // control accounts: registry, engine, observe -> enforce (2026-11-28)
   'tests/sql/606_607_rec_links_e2e.mjs',                       // opening-item links (606) and attached recognition postings (607), through the tool (2026-11-29)
   'tests/sql/616_cutoff_release_e2e.mjs',                       // a one-month cutoff deferral's release attaches as its recognition (616), through the tool (2026-11-29)
+  'tests/sql/618_closing_notice_intakes_e2e.mjs',             // closing notice intake ledger: one row per email + document, one primary per closing (2026-11-29)
   'tests/test_interest_catchup.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
@@ -308,6 +309,7 @@ const CHECKS = [
   'tests/test_amanda_internal_replies.js',
   'tests/test_closing_statement.js',
   'tests/test_closing_packets.js',
+  'tests/test_closing_notice_ingest.js',
   'tests/test_builder_ownership.js',
   'tests/test_builder_positions.js',
   'tests/test_builder_accrual.js',
