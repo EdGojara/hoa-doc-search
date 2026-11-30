@@ -58,7 +58,7 @@ const pages = html.split('<section class="page').length - 1;
 check('announcement page prints before each statement (2 pages per homeowner)', pages === 2 && html.indexOf('trustEd homeowner portal') < html.indexOf('ACCOUNT STATEMENT'));
 check('portal URL and two-click sign-in steps', /portal\.example\.test\/portal-login\.html/.test(html) && /click <b>Sign in<\/b>/.test(html));
 check('fee schedule printed', /3\.5% processing fee on card payments/.test(html) && /\$5\.95 above \$350\.00/.test(html) && /no fee to pay by check/.test(html));
-check('autopay does not transfer; set up again in trustEd', /Automatic payments do not transfer/.test(html) && /set up autopay again/.test(html));
+check('autopay does not transfer; pay each time in trustEd or by check', /Automatic payments do not transfer/.test(html) && /does not offer automatic payments yet/.test(html) && !/set up autopay again/.test(html));
 check('Vantaca change note with dates', /Starting January 4, 2027, trustEd is the only place to pay online/.test(html) && /end on January 3, 2027/.test(html));
 check('check instructions use the remit address and account number', /PO Box 1/.test(html) && /account number <b>9990001<\/b>/.test(html));
 check('the false "instant processing" portal line is gone', !/instant processing/i.test(html) && !/your owner portal/i.test(html));
