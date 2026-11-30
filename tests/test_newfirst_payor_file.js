@@ -99,7 +99,7 @@ check('removed and stop lifted', (() => { const back = P.diffPayor(next, recs); 
 console.log('\nAssociation IDs (bank IDs, not Vantaca account prefixes)');
 check('Lakes of Pine Forest = 020 (bank files and Research screen), not 201', LOCKBOXES['Lakes of Pine Forest'].association_code === '020');
 check('Waterview = 101, Still Creek = 102', LOCKBOXES['Waterview Estates'].association_code === '101' && LOCKBOXES['Still Creek Ranch'].association_code === '102');
-check('Canyon Gate has no verified lockbox: no payor file, no scanline', lockboxFor('Canyon Gate at Cinco Ranch') === null);
+check('Canyon Gate = 105 (bank asked for and recorded the ID 2026-04-28)', LOCKBOXES['Canyon Gate at Cinco Ranch'].association_code === '105' && !!lockboxFor('Canyon Gate at Cinco Ranch'));
 
 console.log('\nAssociation ID pending (prepared before the bank gives the ID)');
 const pend = P.buildPayorFile([{ remittance: '10599991', name: 'Pat Testerson', association_id: P.PENDING_ASSOCIATION_ID }, { remittance: '10599992', name: 'Chris Example', association_id: 'PENDING', stop: true }], { pendingAssociation: true });
@@ -116,7 +116,7 @@ check('account-only cross-check: a number listed twice fails', !P.crossCheckAcco
 const PS = require('../scripts/newfirst_payor_file');
 const a1 = PS.args(['--community', 'X', '--association-id-pending', '--out', 'd']);
 check('--association-id-pending is a flag: the next option is not swallowed', a1['association-id-pending'] === true && a1.out === 'd' && a1.community[0] === 'X', JSON.stringify(a1));
-check('no lockbox entry is invented for a pending association', lockboxFor('Canyon Gate at Cinco Ranch') === null);
+check('no lockbox entry is invented for an association without one', lockboxFor('Quail Ridge') === null);
 
 console.log(failures ? `\n${failures} FAILED` : '\nAll passed');
 process.exit(failures ? 1 : 0);

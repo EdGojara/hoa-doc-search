@@ -33,12 +33,12 @@ check('"Richard Testman II" -> TESTMANII', scanName('Richard Testman II') === 'T
 check('truncated to 12', scanName('Ann Abcdefghijklmnop') === 'ABCDEFGHIJKL');
 
 console.log('\nWhich associations get a lockbox');
-check('Waterview, Lakes of Pine Forest, Still Creek Ranch: verified NewFirst lockbox', ['Waterview Estates', 'Lakes of Pine Forest', 'Still Creek Ranch'].every((n) => lockboxFor(n) && /PO Box 1992/.test(lockboxFor(n).lines.join(' '))));
-check('Canyon Gate is PROPOSED only: no production lockbox until NewFirst confirms', !lockboxFor('Canyon Gate at Cinco Ranch') && LOCKBOXES['Canyon Gate at Cinco Ranch'].proposed === true);
+check('Waterview, Lakes of Pine Forest, Still Creek Ranch, Canyon Gate: verified NewFirst lockbox', ['Waterview Estates', 'Lakes of Pine Forest', 'Still Creek Ranch', 'Canyon Gate at Cinco Ranch'].every((n) => lockboxFor(n) && /PO Box 1992/.test(lockboxFor(n).lines.join(' '))));
+check('Canyon Gate = NewFirst association 105, scan line not yet bank-verified', lockboxFor('Canyon Gate at Cinco Ranch').association_code === '105' && !LOCKBOXES['Canyon Gate at Cinco Ranch'].proposed && LOCKBOXES['Canyon Gate at Cinco Ranch'].scanline_verified === false);
 check('an association with no entry gets none (no copying another association)', lockboxFor('Quail Ridge') === null);
 const r1 = remitTo({ name: 'Waterview Estates', hoa_legal_name: 'Waterview Estates Owners Association, Inc.' }, 'Waterview Estates Owners Association, Inc.');
 check('remittance: verified lockbox first', /PO Box 1992/.test(r1.block) && r1.lockbox);
-const r2 = remitTo({ name: 'Canyon Gate at Cinco Ranch' }, 'Canyon Gate at Cinco Ranch Owners Association, Inc.');
+const r2 = remitTo({ name: 'Quail Ridge' }, 'Quail Ridge Owners Association, Inc.');
 check('remittance: unconfirmed association falls back to the office, not a guessed lockbox', /1601 Industrial Blvd/.test(r2.block) && !r2.lockbox);
 
 console.log(failures ? `\n\x1b[31m${failures} failed\x1b[0m` : '\n\x1b[32mall lockbox scanline checks passed\x1b[0m');
