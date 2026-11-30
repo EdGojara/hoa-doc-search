@@ -153,6 +153,7 @@ const CHECKS = [
   'tests/sql/597_channel_independent_authorization_e2e.mjs',   // possible-duplicate check is owner-aware (2026-11-28)
   'tests/sql/599_subledger_control_accounts_e2e.mjs',           // control accounts: registry, engine, observe -> enforce (2026-11-28)
   'tests/sql/606_607_rec_links_e2e.mjs',                       // opening-item links (606) and attached recognition postings (607), through the tool (2026-11-29)
+  'tests/sql/616_cutoff_release_e2e.mjs',                       // a one-month cutoff deferral's release attaches as its recognition (616), through the tool (2026-11-29)
   'tests/test_interest_catchup.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
@@ -514,6 +515,7 @@ const CHECKS = [
   'tests/test_schema_snapshot.js',                              // control accounts: owner-level rules (2026-11-28)
   'tests/test_close_policy.js',
   'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
+  'tests/test_close_check_defects.js',       // pre-cutover scope, EXP-01 corrections + vendor accounts, DATA-03 as-of backing, AP prepayments (Ed 2026-11-29)
   'tests/test_fee_commencement_and_account_addition.js', // any-type account addition (owner only); management-fee commencement (2026-11-29)
   'tests/test_vendor_activity.js',          // vendor subsidiary ledger read model, AP-03/04 (Ed 2026-11-29)
   'tests/test_subledger_rollout_fixes.js',  // conversion owners without tenure, lineless neutralization corrections (2026-11-29)

@@ -1015,7 +1015,9 @@ router.get('/:communityId/ap-aging/vendor/:vendorId', async (req, res) => {
       : await _fetchAll('ap_invoices',
           'id, vendor_invoice_number, invoice_date, due_date, total_cents, amount_paid_cents, status',
           { community_id: req.params.communityId, vendor_id: req.params.vendorId });
-    const rows = invoices.filter((i) => (Number(i.total_cents) - Number(i.amount_paid_cents)) > 0 && (asOf < _today() || !['paid', 'voided'].includes(i.status))).map((i) => ({
+    // A past as_of also lists the vendor's unapplied prepayments (negative rows, lib/accounting/ap_as_of.js).
+    const rows = invoices.filter((i) => (i.kind === 'vendor_prepayment' || (Number(i.total_cents) - Number(i.amount_paid_cents)) > 0) && (asOf < _today() || !['paid', 'voided'].includes(i.status))).map((i) => ({
+      kind: i.kind || 'invoice',
       invoice_number: i.vendor_invoice_number, invoice_date: i.invoice_date, due_date: i.due_date,
       total_cents: Number(i.total_cents), balance_cents: Number(i.total_cents) - Number(i.amount_paid_cents),
       days_past_due: Math.max(0, Math.floor((Date.parse(asOf) - Date.parse(String(i.due_date || '').slice(0, 10))) / 86400000)),
