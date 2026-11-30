@@ -1,0 +1,59 @@
+{
+  "migration": "616_recognition_attach_cutoff_release.sql",
+  "summary": "A one-month cutoff deferral's own release (the entry that reverses the cutoff:%:defer source entry, dated in the schedule's month) may attach as that schedule's recognition through recognition_attach_existing_postings. recognition_is_cutoff_release(schedule, entry, month) (read only) decides it. The attach function and recognition_postings_guard are re-created from 607 with only that exception; every 607 / 466 guard on amount, month, account, fund, actor, reason and evidence is unchanged. No rows change.",
+  "requires": [
+    "466_recognition_schedules_controls.sql",
+    "607_recognition_attach_existing_postings.sql"
+  ],
+  "preflight": [
+    {
+      "name": "607 is applied (the attach function and the posting guard exist)",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('recognition_attach_existing_postings', 'recognition_postings_guard')",
+      "expect": 2
+    },
+    {
+      "name": "the cutoff-release check does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'recognition_is_cutoff_release'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds recognition_is_cutoff_release(uuid, uuid, date), read only, executable by service_role only.",
+    "Replaces recognition_attach_existing_postings and recognition_postings_guard: the 607 checks unchanged, except that the release of the schedule's own one-month cutoff deferral is no longer refused as a reversal entry.",
+    "No existing rows change; no journal entry is written or changed."
+  ],
+  "objects": {
+    "added": [
+      "function:recognition_is_cutoff_release"
+    ],
+    "changed": [
+      "function:recognition_attach_existing_postings",
+      "function:recognition_postings_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "journal_entries", "order_by": "id" },
+    { "table": "journal_entry_lines", "order_by": "id" },
+    { "table": "recognition_postings", "order_by": "id" },
+    { "table": "recognition_schedules", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "the guard and the attach function both know the cutoff release",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('recognition_attach_existing_postings', 'recognition_postings_guard') AND prosrc LIKE '%recognition_is_cutoff_release%'",
+      "expect": 2
+    },
+    {
+      "name": "signed-in users cannot execute the attach or the release check",
+      "sql": "SELECT (has_function_privilege('authenticated', 'recognition_attach_existing_postings(uuid, jsonb, text, text, jsonb)', 'EXECUTE') OR has_function_privilege('authenticated', 'recognition_is_cutoff_release(uuid, uuid, date)', 'EXECUTE'))::int",
+      "expect": 0
+    },
+    {
+      "name": "an unknown schedule is never a cutoff release",
+      "sql": "SELECT recognition_is_cutoff_release('00000000-0000-0000-0000-000000000000'::uuid, '00000000-0000-0000-0000-000000000000'::uuid, '2026-09-01'::date)::int",
+      "expect": 0
+    }
+  ]
+}
