@@ -65,7 +65,7 @@ const M = (a, l = LOTS) => { const r = matchAddress(l, a); return [r.status, r.m
   function screen(answers) {
     const els = {}; const $ = (id) => els[id] || (els[id] = { innerHTML: '', style: {}, value: '', textContent: '' });
     const w = {};
-    const ctx = { window: w, $, CID: 'c', fetch: (u) => answers(u), renderChecks() {}, drvBadge: () => '', esc: String, payoffCheck: () => null, payoffKey: () => null, console, fmt: (c) => '$' + (c / 100).toFixed(2) };
+    const ctx = { window: w, $, CID: 'c', fetch: (u) => answers(u), staffFetch: (u) => answers(u), renderChecks() {}, drvBadge: () => '', esc: String, payoffCheck: () => null, payoffKey: () => null, console, fmt: (c) => '$' + (c / 100).toFixed(2) };
     vm.createContext(ctx);
     vm.runInContext(grab('  const balBadge', '  const esc'), ctx);
     vm.runInContext(grab('  const LOOKUP_FAILED', '  function snapshotCard') + grab('  function renderSellerCheck', '  // ── Closing checks') + grab('  function recordBlockers', '  function updateRecordGate') + '\n;this.sel = selectScanProperty; this.block = recordBlockers;', ctx);
