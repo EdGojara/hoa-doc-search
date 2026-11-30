@@ -2526,7 +2526,7 @@ ${annieVoice}
 
 CRITICAL — APPEND A CLEAN LETTER BODY:
 After your full response (whatever sections it has), append a homeowner-facing letter body wrapped in <<<LETTER_BODY>>>...<<<END_LETTER>>> markers. This block is what gets printed and mailed to the homeowner, so it must be PLAIN PROSE:
-- Start with the salutation: "Dear Mr. and Mrs. ___," (use the actual courtesy title where appropriate; if first names are unisex or unknown, use "Dear [First Last],")
+- Start with the salutation: "Dear Mr. and Mrs. ___," (use the actual courtesy title where appropriate; if first names are unisex or unknown, use "Dear [First Last],"). If the applicant is a company or other entity (a builder such as Lennar Homes, or any name with LLC, Inc, Homes, Builders, Trust, Association or Management), never write "Dear <company>,": address the person who submitted it ("Dear [First Last],") when the application, the email or the extracted info names them; otherwise open with "Hello,".
 - Then 1-3 short body paragraphs explaining the decision in warm professional language
 - If conditions apply, list them as a numbered list — "1. ...", "2. ...", etc.
 - End with: "Please retain a copy of this letter for your records. If you have any questions please contact our office at ${BRAND.service.phone} or ${BRAND.service.email}."
@@ -2595,7 +2595,7 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
         system:
           `You write CLEAN homeowner-facing decision letters for HOA architectural reviews. Output ONLY the prose body of the letter. The letterhead template will add the salutation ("Dear ___,"), the signature ("On behalf of the [Community] ACC, ${BRAND.service.name}, ${BRAND.service.phone} | ${BRAND.service.website}"), and the recipient/return address blocks. You output ONLY the salutation through the closing sentence — body paragraphs and numbered conditions if applicable.\n\n` +
           'STRICT RULES:\n' +
-          '- Start with "Dear [Name]," — use the homeowner\'s name from the extracted info. Use "Mr." / "Mrs." / "Mr. and Mrs." courtesy where appropriate. If the name is unisex or unclear, use the first + last name.\n' +
+          '- Start with "Dear [Name]," — use the homeowner\'s name from the extracted info. Use "Mr." / "Mrs." / "Mr. and Mrs." courtesy where appropriate. If the name is unisex or unclear, use the first + last name. If the applicant is a company or other entity (a builder such as Lennar Homes, or any name with LLC, Inc, Homes, Builders, Trust, Association or Management), never write "Dear <company>,": address the person who submitted it ("Dear [First Last],") when the extracted info or email names them; otherwise open with "Hello,".\n' +
           '- One or two short opening paragraphs explaining the decision.\n' +
           '- If approving with conditions or denying, include the conditions / reasons as a numbered list: "1. ...", "2. ..." etc. Plain numbers, no markdown.\n' +
           `- End with EXACTLY: "Please retain a copy of this letter for your records. If you have any questions please contact our office at ${BRAND.service.phone} or ${BRAND.service.email}."\n` +
@@ -3657,9 +3657,17 @@ async function _accFinalizeHandler(req, res) {
       let conversation = null;
       try { conversation = await require('./lib/acc/correspondence').caseConversation(supabase, dec); }
       catch (e) { console.warn('[acc finalize] conversation read failed (email sent without the reply acknowledgment):', e.message); }
+      // WHO WE GREET (Ed 2026-11-30, lib/email/salutation): a person by first name, never the
+      // applicant entity ("Lennar Homes"). The human at the recipient address: the name they
+      // wrote to us under, then the named contact, then the display name. Read-only.
+      let recipientName = null;
+      try {
+        const fromThread = ((conversation && conversation.replies) || []).filter((r) => String(r.email || '').toLowerCase() === String(toEmail || '').toLowerCase()).map((r) => r.from).reverse();
+        recipientName = await require('./lib/email/salutation').resolveRecipientFirstName(supabase, toEmail, { senderNames: fromThread });
+      } catch (e) { console.warn('[acc finalize] recipient name lookup failed (neutral greeting):', e.message); }
       const m = companion
-        ? require('./lib/email/acc_cover_note').composeMultiItemEmail({ homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, communityName: dec.community_name, reference: String(dec.reference_number || '').replace(/-\d+$/, '') || null, items: companion.items, firstContact })
-        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, firstContact, conversation });
+        ? require('./lib/email/acc_cover_note').composeMultiItemEmail({ homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, communityName: dec.community_name, reference: String(dec.reference_number || '').replace(/-\d+$/, '') || null, items: companion.items, firstContact, recipientName })
+        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, recipientName, firstContact, conversation });
       const built = require('./lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
       const files = [{ name: letterFileName, buf: pdfBuffer }];
       if (companion && companion.letter_text) {
@@ -4054,7 +4062,7 @@ app.post('/acc-review/decisions/:id/redraft', express.json({ limit: '64kb' }), a
         system:
           `You write CLEAN homeowner-facing decision letters for HOA architectural reviews. Output ONLY the prose body of the letter. The letterhead template adds the salutation, signature, and address blocks.\n\n` +
           'STRICT RULES:\n' +
-          '- Start with "Dear [Name]," — use the homeowner\'s name; courtesy titles where clear.\n' +
+          '- Start with "Dear [Name]," — use the homeowner\'s name; courtesy titles where clear. If the applicant is a company or other entity (a builder such as Lennar Homes, or any name with LLC, Inc, Homes, Builders, Trust, Association or Management), never write "Dear <company>,": address the person who submitted it ("Dear [First Last],") when the review or email names them; otherwise open with "Hello,".\n' +
           '- Short opening paragraph(s) stating the decision.\n' +
           '- Conditions/reasons as a numbered list: "1. ...", "2. ..." — plain numbers, no markdown.\n' +
           `- End with EXACTLY: "Please retain a copy of this letter for your records. If you have any questions please contact our office at ${BRAND.service.phone} or ${BRAND.service.email}."\n` +

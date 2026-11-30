@@ -212,7 +212,7 @@ router.post('/requests/:id/send-link', express.json({ limit: '4kb' }), async (re
       community_name = c ? (c.legal_name || c.name) : null;
     }
     const link = achLink(token, process.env.TRUSTED_URL || (req.protocol + '://' + req.get('host')));
-    const greeting = row.contact_name ? `Hi ${row.contact_name.split(/\s+/)[0]},` : 'Hello,';
+    const greeting = require('../lib/email/salutation').greeting([row.contact_name]);
     const w9Only = row.request_kind === 'w9_only';
     const bodyText = [
       greeting,

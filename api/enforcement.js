@@ -207,7 +207,10 @@ async function _fireSupplementalNotices(args) {
     const subject = isCertified
       ? `Formal notice (certified) regarding ${propAddr} — ${communityName}`
       : `Compliance concern regarding ${propAddr} — ${communityName}`;
-    const greeting = contact.full_name ? `Dear ${contact.full_name.split(/\s+/).pop()},` : 'Dear Property Owner,';
+    // A person by first name; never the last word of an entity ("Dear LLC,") and never a
+    // guess (lib/email/salutation, Ed 2026-11-30). No person known: the formal fallback.
+    const greetFirst = require('../lib/email/salutation').firstKnownName([contact.full_name]);
+    const greeting = greetFirst ? `Dear ${greetFirst},` : 'Dear Property Owner,';
     const html = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; color: #1a1a1a; line-height: 1.55;">
         <h2 style="color: #1A3050; margin-bottom: 4px;">${communityName}</h2>

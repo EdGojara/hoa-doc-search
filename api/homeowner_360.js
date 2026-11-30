@@ -671,7 +671,7 @@ router.post('/email-letter', express.json(), async (req, res) => {
     let community = null, propAddr = null;
     if (b.property_id) { const { data } = await supabase.from('properties').select('street_address, community:community_id(id, name)').eq('id', b.property_id).maybeSingle(); if (data) { propAddr = data.street_address; community = data.community; } }
 
-    const first = (contact && (contact.preferred_name || String(contact.full_name || '').trim().split(/\s+/)[0])) || 'there';
+    const first = (contact && require('../lib/email/salutation').firstKnownName([contact.preferred_name, contact.full_name])) || 'there';
     const commName = community && community.name ? community.name : null;
     const bodyText = (b.note && String(b.note).trim())
       || `Hi ${first},\n\nPlease see the attached letter${propAddr ? ` regarding ${propAddr}` : ''}. If you have any questions or would like to discuss it, just reply to this email and we'll be glad to help.`;

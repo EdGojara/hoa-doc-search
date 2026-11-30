@@ -267,7 +267,10 @@ module.exports = function accReconsiderationRouter(deps) {
       },
       composeEmail: async ({ pdf }) => {
         if (!graph.isConfigured()) throw new Error('email_not_configured');
-        const m = R.composeRevisedEmail({ dec, outcome, letterBody: letter, communityName: dec.community_name });
+        // A person by first name, never the applicant entity (lib/email/salutation, Ed 2026-11-30).
+        let recipientName = null;
+        try { recipientName = await require('../lib/email/salutation').resolveRecipientFirstName(supabase, toEmail); } catch (_) { /* neutral greeting */ }
+        const m = R.composeRevisedEmail({ dec, outcome, letterBody: letter, communityName: dec.community_name, recipientName });
         const builtMail = require('../lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
         const name = `${String(dec.reference_number || 'ACC_decision').replace(/[^A-Za-z0-9._-]+/g, '_')}_revised.pdf`;
         return { from: graph.ANNIE_MAILBOX, to: toEmail, subject: m.subject, text: m.text, html: builtMail.html,

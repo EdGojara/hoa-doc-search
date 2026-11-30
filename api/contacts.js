@@ -1188,7 +1188,7 @@ router.post('/property-residencies/:id/grant-portal-access', express.json(), asy
     let emailSent = false;
     if (b.send_email === true || b.send_email === 'true') {
       if (emailLibConfigured()) {
-        const firstName = (contact.preferred_name || contact.full_name || '').trim().split(/\s+/)[0] || 'there';
+        const firstName = require('../lib/email/salutation').firstKnownName([contact.preferred_name, contact.full_name]) || 'there';
         try {
           const result = await sendEmailLib({
             to: email,
