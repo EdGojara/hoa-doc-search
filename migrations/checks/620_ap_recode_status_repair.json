@@ -1,0 +1,76 @@
+{
+  "migration": "620_ap_recode_status_repair.sql",
+  "summary": "Adds gl_ap_restore_recoded_status(uuid, text, text, jsonb, boolean): puts an unpaid bill that a re-code left voided (its replacement accrual posted and correct) back to awaiting approval, clears the void fields, sets the header account to the posting's single expense account, and records the repair in ap_invoice_restorations with actor, reason and evidence. Posts nothing. Refused unless the void reason is a re-code's, the current posting is a posted, unreversed ap_invoice entry naming the bill that credits AP by the bill's total, it is the bill's only live accrual, and the bill is unpaid. Dry run by default. SECURITY DEFINER, service_role only. No rows change on apply.",
+  "requires": [
+    "609_expense_subledgers.sql",
+    "610_ap_restore_and_attach_payment.sql"
+  ],
+  "preflight": [
+    {
+      "name": "610's restoration table exists",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'ap_invoice_restorations' AND relkind = 'r'",
+      "expect": 1
+    },
+    {
+      "name": "599's control-position helper exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_control_position'",
+      "expect": 1
+    },
+    {
+      "name": "the repair function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_restore_recoded_status'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds gl_ap_restore_recoded_status(uuid, text, text, jsonb, boolean), SECURITY DEFINER, executable by service_role only.",
+    "No table, constraint, trigger or row changes."
+  ],
+  "objects": {
+    "added": [
+      "function:gl_ap_restore_recoded_status"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoice_restorations",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the repair function is SECURITY DEFINER",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_restore_recoded_status' AND prosecdef",
+      "expect": 1
+    },
+    {
+      "name": "signed-in users cannot execute it",
+      "sql": "SELECT has_function_privilege('authenticated', 'gl_ap_restore_recoded_status(uuid, text, text, jsonb, boolean)', 'EXECUTE')::int",
+      "expect": 0
+    },
+    {
+      "name": "the function carries its refusals and posts nothing",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_restore_recoded_status' AND prosrc LIKE '%posts_nothing%' AND prosrc LIKE '%not_one_accrual%'",
+      "expect": 1
+    }
+  ]
+}
