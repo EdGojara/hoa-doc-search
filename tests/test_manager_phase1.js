@@ -206,7 +206,9 @@ check('state-only mode (MANAGER_EXECUTE=off) writes only objectives / objective_
     const src = fs.readFileSync(path.join(dir, f), 'utf8');
     const reqs = [...src.matchAll(/require\(['"]([^'"]+)['"]\)/g)].map((m) => m[1]);
     // Execution (Ed 2026-10-12) reaches only these existing capabilities; every email is a draft.
-    const ALLOWED = ['../email/outbound_drafts', '../ap/intake', '../ap/intake_exceptions', '../legal/team', '../acc/pending_intake', '../feed/build', '../accounting/ownership'];
+    const ALLOWED = ['../email/outbound_drafts', '../ap/intake', '../ap/intake_exceptions', '../legal/team', '../acc/pending_intake', '../feed/build', '../accounting/ownership',
+      // the shared greeting rule: pure text, sends nothing (Ed 2026-11-30)
+      '../email/salutation'];
     for (const r of reqs) assert.ok(ALLOWED.includes(r) || !/ai\/|anthropic|openai|graph_send|notifications|\/ap\/|sms|resend|email/.test(r), `${f} requires ${r}`);
     assert.ok(!/messages\.create|sendAs|sendEmail|textOwner/.test(src), `${f} calls a model or sends`);
   }

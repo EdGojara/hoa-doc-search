@@ -462,7 +462,7 @@ router.post('/request', express.json({ limit: '16kb' }), async (req, res) => {
             attendeeNames: out.to.map((p) => p.name).filter(Boolean),
           });
           if (!inviteBody) {
-            const who = out.to.map((p) => (p.name || '').split(/s+/)[0]).filter(Boolean).join(' and ') || 'there';
+            const who = out.to.map((p) => require('../lib/email/salutation').personFirstNames(p.name)).filter(Boolean).join(' and ') || 'there';
             inviteBody = `Hi ${who}, I'm setting up this meeting on Ed's behalf${out.meeting.message ? ', ' + out.meeting.message : (out.meeting.title ? ' to ' + out.meeting.title.toLowerCase() : '')}.${mode === 'online' ? ' The Teams join link is on this invite.' : ''}`;
           }
         }
@@ -803,8 +803,8 @@ router.post('/followups/:id/nudge-draft', express.json(), async (req, res) => {
     // ("...with Melody", "Melody's availability"), else the address local-part.
     let name = null;
     try { const { data: c } = await supabase.from('ea_contacts').select('name').ilike('email', to).limit(1); if (c && c[0]) name = c[0].name; } catch (_) {}
-    if (!name) { const m = String(fu.title || '').match(/\bwith\s+([A-Z][a-z]+)|\b([A-Z][a-z]+)'s\b/); name = (m && (m[1] || m[2])) || to.split('@')[0]; }
-    const first = String(name).trim().split(/\s+/)[0];
+    if (!name) { const m = String(fu.title || '').match(/\bwith\s+([A-Z][a-z]+)|\b([A-Z][a-z]+)'s\b/); name = (m && (m[1] || m[2])) || null; }   // never a guess from the address
+    const first = require('../lib/email/salutation').firstKnownName([name]) || 'there';
     // Topic: the title with the tracking verbs and the person stripped off.
     let topic = String(fu.title || 'this')
       .replace(/^\s*(schedule|set up|wait for|follow ?up on|confirm)\s+/i, '')

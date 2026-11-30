@@ -250,7 +250,7 @@ router.post('/public', upload.array('files', 6), async (req, res) => {
       try {
         const { sendEmail, isConfigured } = require('../lib/notifications/email');
         if (!isConfigured() || !b.submitter_email) return;
-        const firstName = (b.submitter_name || '').trim().split(/\s+/)[0] || 'there';
+        const firstName = require('../lib/email/salutation').firstKnownName([b.submitter_name]) || 'there';
         const planLine = planNumbers.length
           ? `Plans: ${planNumbers.join(', ')}.`
           : '';

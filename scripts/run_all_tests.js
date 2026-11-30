@@ -486,6 +486,8 @@ const CHECKS = [
   'tests/test_acc_receipt.js',
   'tests/test_acc_work_views.js',
   'tests/test_acc_first_contact.js',
+  // WHO WE GREET (Ed 2026-11-30): a person by first name, never an entity ("Lennar Homes").
+  'tests/test_greeting_rule.js',
   // Paint colors as ACC evidence + Annie answering the conversation (Ed 2026-11-29).
   'tests/test_acc_paint_colors.js',
   'tests/test_acc_correspondence.js',

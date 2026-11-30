@@ -290,7 +290,7 @@ router.post('/send', express.json({ limit: '64kb' }), async (req, res) => {
     let vendorMessageId = null;
     try {
       const { sendEmail } = require('../lib/notifications/email');
-      const first = bundle.owner.name ? String(bundle.owner.name).trim().split(/\s+/)[0] : '';
+      const first = require('../lib/email/salutation').firstKnownName([bundle.owner.name]) || '';
       const subject = `Welcome to ${bundle.community.name}`;
       const intro = first ? `Hi ${first},` : 'Hello,';
       const text = `${intro}

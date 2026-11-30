@@ -1709,7 +1709,7 @@ router.post('/:id/send-decision', express.json({ limit: '2mb' }), async (req, re
           await sendEmail({
             to: contact.primary_email,
             subject: `ACC review needed — ${commWorkflow?.name || 'application'} ${app.reference_number}`,
-            html: `<p>Hi ${contact.full_name || ''},</p>
+            html: `<p>${require('../lib/email/salutation').greeting([contact.preferred_name, contact.full_name])}</p>
               <p>An ARC application is ready for your review:</p>
               <ul>
                 <li><strong>Reference:</strong> ${app.reference_number}</li>
@@ -1794,7 +1794,7 @@ router.post('/:id/send-decision', express.json({ limit: '2mb' }), async (req, re
     let emailOk = false;       // never sent directly from this endpoint anymore
     let emailError = null;
     let queued = false;
-    const plainBody = `Dear ${app.submitter_name},\n\nAttached is the Architectural Control Committee's decision regarding your application (reference ${app.reference_number}). Please open the attached PDF for the full letter.\n\nIf you have any questions about this decision, please reply to this email or contact us at annie@bedrocktx.com or (832) 588-2485.\n\nThank you,\nAnnie Reeves\nArchitectural Review Coordinator\nBedrock Association Management — on behalf of ${app.community?.name || 'your association'}`;
+    const plainBody = `${require('../lib/email/salutation').greeting([app.submitter_name], { casual: false })}\n\nAttached is the Architectural Control Committee's decision regarding your application (reference ${app.reference_number}). Please open the attached PDF for the full letter.\n\nIf you have any questions about this decision, please reply to this email or contact us at annie@bedrocktx.com or (832) 588-2485.\n\nThank you,\nAnnie Reeves\nArchitectural Review Coordinator\nBedrock Association Management — on behalf of ${app.community?.name || 'your association'}`;
     try {
       const { queueDraft } = require('../lib/email/outbound_drafts');
       const q = await queueDraft({
