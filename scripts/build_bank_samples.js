@@ -43,7 +43,7 @@ const LABEL = 'SAMPLE — BANK VALIDATION ONLY — DO NOT PAY';
 const SAMPLES = [
   { community: 'Waterview Estates', legal: 'Waterview Estates Owners Association, Inc.', account: '10199991', owner: 'Pat Testerson', amount: 61234,
     mail: ['100 Sample Lane', 'Richmond, TX 77407'], property: '100 Sample Lane' },
-  { community: 'Lakes of Pine Forest', legal: 'Lakes of Pine Forest Homeowners Association, Inc.', account: '2019991', owner: 'Chris Validation', amount: 45678,
+  { community: 'Lakes of Pine Forest', legal: 'Lakes of Pine Forest Homeowners Association, Inc.', account: '02019991', owner: 'Chris Validation', amount: 45678,
     mail: ['200 Sample Lane', 'Houston, TX 77084'], property: '200 Sample Lane' },
   { community: 'Still Creek Ranch', legal: 'Still Creek Ranch Homeowners Association, Inc.', account: '10299991', owner: 'Alex Lockboxer', amount: 49512,
     mail: ['300 Sample Lane', 'Richmond, TX 77406'], property: '300 Sample Lane' },

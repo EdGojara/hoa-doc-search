@@ -21,6 +21,9 @@ const line = buildScanline(NF, { accountNumber: '10199991', ownerName: 'Pat Test
 check('fields: mgmt, association, 16-digit account, 12-char name, 6-digit cents, check', line === '0000 000101 0000000010199991 TESTERSON000 061234 8', line);
 check('50 characters', line.length === 50);
 check('7-digit account zero-filled to 16', buildScanline({ mgmt_code: '0000', association_code: '201' }, { accountNumber: '2019991', ownerName: 'Chris Validation', amountCents: 45678 }) === '0000 000201 0000000002019991 VALIDATION00 045678 9');
+check('leading zero carried: "02019991" scans as "0000000002019991"', buildScanline({ mgmt_code: '0000', association_code: '020' }, { accountNumber: '02019991', ownerName: 'Chris Validation', amountCents: 45678 }) === '0000 000020 0000000002019991 VALIDATION00 045678 3');
+check('same line, same check digit, with or without the leading zero', buildScanline({ mgmt_code: '0000', association_code: '020' }, { accountNumber: '02019991', ownerName: 'Chris Validation', amountCents: 45678 }) === buildScanline({ mgmt_code: '0000', association_code: '020' }, { accountNumber: '2019991', ownerName: 'Chris Validation', amountCents: 45678 }));
+check('all-zero account: no line', buildScanline(NF, { accountNumber: '0000', ownerName: 'A B', amountCents: 100 }) === null);
 check('credit balance prints 000000, never a negative', / 000000 \d$/.test(buildScanline(NF, { accountNumber: '10199991', ownerName: 'A B', amountCents: -500 })));
 check('amount over $9,999.99 cannot be encoded: no line', buildScanline(NF, { accountNumber: '10199991', ownerName: 'A B', amountCents: 1000000 }) === null);
 check('no account: no line', buildScanline(NF, { accountNumber: '', ownerName: 'A B', amountCents: 100 }) === null);
