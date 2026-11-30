@@ -1,0 +1,158 @@
+{
+  "migration": "619_ai_homeowner_record_maintenance.sql",
+  "summary": "The AI path for a homeowner's mailing address and contact methods (Ed 2026-11-29), beside the unchanged staff paths. contacts: mailing_address_source may be 'ai_verified_document', mailing_address_updated_by_persona added; the 549 contacts guard re-created so the AI function writes like the staff one and an import replaces neither a staff-entered nor an AI-verified address. contact_mailing_address_changes gains the AI actor (changed_by_persona, delegated_authority_id, evidence, idempotency_key; kinds ai_change / ai_confirmed; exactly one actor kind). New: set_contact_mailing_address_ai() (an employee-entered address changes only after Amanda's independent review and with newer evidence), contact_info_ai_changes (append-only) and contact_info_ai_update() (opt-out always honoured; opt-in only on the homeowner's own message), with their shared checks. Every call needs an ACTIVE homeowner_record_update authority (granted only by the owner's approval of a policy request), source evidence and an idempotency key, and writes an AI audit event (617). No existing row changes.",
+  "requires": [
+    "549_mailing_address_management.sql",
+    "596_delegated_authority.sql",
+    "617_ai_actor_audit_identity.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the tables 619 builds on exist",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('contacts', 'contact_methods', 'contact_mailing_address_changes', 'mailing_address_letter_reviews', 'letter_mail_holds', 'delegated_authorities', 'library_documents', 'email_messages', 'objectives', 'audit_events', 'property_ownerships', 'properties')",
+      "expect": 12
+    },
+    {
+      "name": "617 is applied (audit_events has the AI actor)",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name IN ('actor_persona', 'delegated_authority_id', 'evidence', 'idempotency_key')",
+      "expect": 4
+    },
+    {
+      "name": "the AI record path does not exist yet",
+      "sql": "SELECT (SELECT count(*) FROM pg_proc WHERE proname IN ('set_contact_mailing_address_ai', 'contact_info_ai_update'))::int + (SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'contact_info_ai_changes')::int",
+      "expect": 0
+    },
+    {
+      "name": "contacts has the consent columns the opt-in / opt-out path writes",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contacts' AND column_name IN ('sms_opt_in', 'sms_opt_in_at', 'sms_opt_in_source', 'sms_opt_out', 'sms_opt_out_at', 'email_opt_out', 'email_opt_out_at', 'primary_email', 'secondary_email', 'primary_phone')",
+      "expect": 10
+    }
+  ],
+  "expected_changes": [
+    "contacts: column mailing_address_updated_by_persona + CHECK; contacts_mailing_address_source_check allows 'ai_verified_document'; contacts_mailing_address_guard re-created (staff behavior unchanged; an AI-verified address is protected from imports like a staff one).",
+    "contact_mailing_address_changes: 4 columns (changed_by_persona, delegated_authority_id, evidence, idempotency_key), FK to delegated_authorities, kind CHECK adds ai_change / ai_confirmed, the 549 actor CHECK becomes contact_mailing_address_changes_actor_kind (exactly one actor kind), unique index on idempotency_key.",
+    "New table contact_info_ai_changes (association_record, append-only, community FK, RLS on, server read only).",
+    "New functions (service_role only): homeowner_record_authority, homeowner_record_evidence, homeowner_record_review_cleared, homeowner_record_contact_community, homeowner_record_own_message, set_contact_mailing_address_ai, contact_info_ai_update, contact_info_ai_changes_append_only.",
+    "set_contact_mailing_address (549, the staff path) is not changed. No row changes."
+  ],
+  "objects": {
+    "added": [
+      "column:contact_info_ai_changes.changed_by_persona",
+      "column:contact_info_ai_changes.community_id",
+      "column:contact_info_ai_changes.contact_id",
+      "column:contact_info_ai_changes.created_at",
+      "column:contact_info_ai_changes.delegated_authority_id",
+      "column:contact_info_ai_changes.evidence",
+      "column:contact_info_ai_changes.id",
+      "column:contact_info_ai_changes.idempotency_key",
+      "column:contact_info_ai_changes.kind",
+      "column:contact_info_ai_changes.method_id",
+      "column:contact_info_ai_changes.new_value",
+      "column:contact_info_ai_changes.previous_value",
+      "column:contact_info_ai_changes.reason",
+      "column:contact_mailing_address_changes.changed_by_persona",
+      "column:contact_mailing_address_changes.delegated_authority_id",
+      "column:contact_mailing_address_changes.evidence",
+      "column:contact_mailing_address_changes.idempotency_key",
+      "column:contacts.mailing_address_updated_by_persona",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_changed_by_persona_check",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_community_id_fkey",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_contact_id_fkey",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_delegated_authority_id_fkey",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_evidence_check",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_idempotency_key_check",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_idempotency_key_key",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_kind_check",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_method_id_fkey",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_pkey",
+      "constraint:contact_info_ai_changes.contact_info_ai_changes_reason_check",
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_actor_kind",
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_authority_fkey",
+      "constraint:contacts.contacts_mailing_updated_by_persona_check",
+      "function:contact_info_ai_changes_append_only",
+      "function:contact_info_ai_update",
+      "function:homeowner_record_authority",
+      "function:homeowner_record_contact_community",
+      "function:homeowner_record_evidence",
+      "function:homeowner_record_own_message",
+      "function:homeowner_record_review_cleared",
+      "function:set_contact_mailing_address_ai",
+      "index:contact_info_ai_changes_idempotency_key_key",
+      "index:contact_info_ai_changes_pkey",
+      "index:idx_contact_info_ai_changes_community",
+      "index:idx_contact_info_ai_changes_contact",
+      "index:uq_contact_mailing_changes_idempotency",
+      "table:contact_info_ai_changes",
+      "trigger:contact_info_ai_changes.trg_contact_info_ai_changes_append_only"
+    ],
+    "changed": [
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_kind_check",
+      "constraint:contacts.contacts_mailing_address_source_check",
+      "function:contacts_mailing_address_guard"
+    ],
+    "removed": [
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_check"
+    ]
+  },
+  "row_changes": {
+    "contacts": 0,
+    "contact_methods": 0,
+    "contact_mailing_address_changes": 0,
+    "audit_events": 0
+  },
+  "protected": [
+    {
+      "table": "contacts",
+      "order_by": "id"
+    },
+    {
+      "table": "contact_methods",
+      "order_by": "id"
+    },
+    {
+      "table": "contact_mailing_address_changes",
+      "order_by": "id"
+    },
+    {
+      "table": "mailing_address_letter_reviews",
+      "order_by": "id"
+    },
+    {
+      "table": "letter_mail_holds",
+      "order_by": "id"
+    },
+    {
+      "table": "audit_events",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the two AI record functions exist and only the server can call them",
+      "sql": "SELECT (has_function_privilege('service_role', 'public.set_contact_mailing_address_ai(uuid,text,text,text,text,text,text,text,text,uuid,jsonb,text,jsonb,text)', 'EXECUTE') AND has_function_privilege('service_role', 'public.contact_info_ai_update(uuid,jsonb,text,text,uuid,jsonb,text,jsonb,text)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'public.set_contact_mailing_address_ai(uuid,text,text,text,text,text,text,text,text,uuid,jsonb,text,jsonb,text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.contact_info_ai_update(uuid,jsonb,text,text,uuid,jsonb,text,jsonb,text)', 'EXECUTE'))::int",
+      "expect": 1
+    },
+    {
+      "name": "the staff function is unchanged (still requires an active employee)",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'set_contact_mailing_address' AND prosrc LIKE '%only an active employee can change a mailing address%' AND prosrc NOT LIKE '%ai_verified_document%'",
+      "expect": 1
+    },
+    {
+      "name": "no contact is marked AI-verified yet and the new history table is empty",
+      "sql": "SELECT (SELECT count(*) FROM contacts WHERE mailing_address_source = 'ai_verified_document' OR mailing_address_updated_by_persona IS NOT NULL)::int + (SELECT count(*) FROM contact_info_ai_changes)::int",
+      "expect": 0
+    },
+    {
+      "name": "contact_info_ai_changes has RLS on and no client access; the server cannot change it",
+      "sql": "SELECT ((SELECT relrowsecurity FROM pg_class WHERE oid = 'public.contact_info_ai_changes'::regclass) AND NOT has_table_privilege('authenticated', 'public.contact_info_ai_changes', 'SELECT') AND NOT has_table_privilege('anon', 'public.contact_info_ai_changes', 'SELECT') AND has_table_privilege('service_role', 'public.contact_info_ai_changes', 'SELECT') AND NOT has_table_privilege('service_role', 'public.contact_info_ai_changes', 'UPDATE'))::int",
+      "expect": 1
+    }
+  ],
+  "api_checks": [
+    {
+      "table": "contact_info_ai_changes",
+      "expect_count": 0
+    }
+  ],
+  "reload_schema": true
+}
