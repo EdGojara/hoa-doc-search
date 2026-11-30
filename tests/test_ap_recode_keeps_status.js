@@ -99,6 +99,8 @@ const check = (name, ok, extra) => { if (ok) { pass++; console.log('  ✓ ' + na
   const ap5 = (v) => _test.apControls({ open_rows: [], gl_ap_cents: 0, ap_account_number: '2000', held: [], voided_live: v }, {}).find((r) => r.code === 'AP-05');
   check('close control AP-05: BLOCK naming each flagged bill and its posting; Kat investigates; no automatic repair', ap5(flagged).status === 'BLOCK' && ap5(flagged).count === 2 && /JE-1/.test(ap5(flagged).explanation) && /Kat investigates/.test(ap5(flagged).action) && /Never repaired automatically/.test(ap5(flagged).action));
   check('close control AP-05: PASS when none', ap5([]).status === 'PASS');
+  check('close control AP-05: a fully paid bill closed out records-only (no open payable) is a WARNING for Kat, not a block',
+    ap5([{ ...flagged[1], open_cents: 0, cause: 'unknown' }]).status === 'WARNING');
   check('the close gather reads the exception for the community', /findVoidedBillsWithLivePostings\(supabase, cid\)/.test(fs.readFileSync(path.join(__dirname, '..', 'lib', 'close', 'gather.js'), 'utf8')));
   const vsrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'ap', 'voided_live_postings.js'), 'utf8');
   check('the exception check never writes (no update, insert, delete, upsert or rpc)', !/\.(update|insert|delete|upsert|rpc)\(/.test(vsrc));
