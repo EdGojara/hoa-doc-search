@@ -69,14 +69,15 @@
   <div id="list"><div class="muted" style="padding:30px; text-align:center;">Loading…</div></div>
 </div>
 
+<script src="/staff-fetch.js"></script>
 <script src="/transfer-proration.js"></script>
 <script>
   const $ = (id) => document.getElementById(id);
   const fmt = (cents) => '$' + (Number(cents||0)/100).toLocaleString(undefined,{minimumFractionDigits:2, maximumFractionDigits:2});
   // Seller balance badge. null = no balance on file = UNKNOWN; it must never
   // render as $0 or "cleared" (fmt(null) would print $0.00).
-  const balBadge = (cents, clearedText, owedSuffix) => cents == null
-    ? '<span class="badge err">UNKNOWN: no balance on file, verify before disclosing</span>'
+  const balBadge = (cents, clearedText, owedSuffix, unknownText) => cents == null
+    ? '<span class="badge err">' + (unknownText || 'UNKNOWN: no balance on file, verify before disclosing') + '</span>'
     : (Number(cents) === 0 ? `<span class="badge ok">${clearedText}</span>` : `<span class="badge err">${fmt(cents)}${owedSuffix}</span>`);
   const esc = (s) => String(s==null?'':s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
   const fmtDate = (d) => { if (!d) return '—'; const t = new Date(d + (String(d).length===10?'T00:00:00':'')); return isNaN(t)? d : t.toLocaleDateString(undefined,{year:'numeric',month:'short',day:'numeric'}); };
@@ -105,7 +106,7 @@
     document.body.appendChild(m);
     $('drvClose').addEventListener('click', closeDrv);
     try {
-      const r = await fetch('/api/enforcement/properties/' + encodeURIComponent(propertyId) + '/violations');
+      const r = await staffFetch('/api/enforcement/properties/' + encodeURIComponent(propertyId) + '/violations');
       const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
       const all = j.violations || [];
       const open = all.filter((v) => v.open), closed = all.filter((v) => !v.open);
@@ -139,7 +140,7 @@
   };
 
   async function init() {
-    const r = await fetch('/api/communities');
+    const r = await staffFetch('/api/communities');
     const j = await r.json();
     COMMS = j.communities || [];
     $('commSel').innerHTML = COMMS.map((c)=>`<option value="${c.id}">${esc(c.name)}</option>`).join('') || '<option>No communities</option>';
@@ -160,12 +161,12 @@
   async function loadProrationQueue() {
     const host = $('tp-queue'); if (!host || !CID) return;
     try {
-      const r = await fetch('/api/assessment-proration/transfer/queue?community_id=' + encodeURIComponent(CID));
+      const r = await staffFetch('/api/assessment-proration/transfer/queue?community_id=' + encodeURIComponent(CID));
       const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
       // Builder assessment coverage status (issue #96) sits above the queue; its failure never hides the queue.
       let cov = '';
       const covErr = (m) => '<div class="card" style="color:var(--err)">Could not load builder assessment coverage: ' + esc(m) + '</div>';
-      try { const cr = await fetch('/api/assessment-proration/builder-coverage?community_id=' + encodeURIComponent(CID)); const cj = await cr.json(); cov = cr.ok && !cj.error ? TransferProration.coverageHtml(cj.status) : covErr(cj.error || ('HTTP ' + cr.status)); }
+      try { const cr = await staffFetch('/api/assessment-proration/builder-coverage?community_id=' + encodeURIComponent(CID)); const cj = await cr.json(); cov = cr.ok && !cj.error ? TransferProration.coverageHtml(cj.status) : covErr(cj.error || ('HTTP ' + cr.status)); }
       catch (ce) { cov = covErr(ce.message); }
       host.innerHTML = cov + TransferProration.queueHtml(j.queue || []);
       TransferProration.wireQueue(host, loadList);
@@ -177,7 +178,7 @@
   async function loadPacketQueue() {
     const host = $('cp-queue'); if (!host || !CID) return;
     try {
-      const r = await fetch('/api/home-sales/closing-packets?community_id=' + encodeURIComponent(CID));
+      const r = await staffFetch('/api/home-sales/closing-packets?community_id=' + encodeURIComponent(CID));
       const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
       const ps = j.packets || [];
       if (!ps.length) { host.innerHTML = ''; return; }
@@ -190,7 +191,7 @@
         + '</tbody></table></div></div>';
       host.querySelectorAll('[data-cp]').forEach((a) => a.addEventListener('click', async (ev) => {
         ev.preventDefault();
-        try { const r = await fetch('/api/mail-scan/file/' + encodeURIComponent(a.getAttribute('data-cp'))); const jj = await r.json(); if (!r.ok || !jj.url) throw new Error(jj.error || ('HTTP ' + r.status)); window.open(jj.url, '_blank'); }
+        try { const r = await staffFetch('/api/mail-scan/file/' + encodeURIComponent(a.getAttribute('data-cp'))); const jj = await r.json(); if (!r.ok || !jj.url) throw new Error(jj.error || ('HTTP ' + r.status)); window.open(jj.url, '_blank'); }
         catch (er) { alert('Could not open the packet: ' + er.message); }
       }));
     } catch (e) { host.innerHTML = '<div class="card" style="color:var(--err)">Could not load scanned closing packets: ' + esc(e.message) + '</div>'; }
@@ -200,7 +201,7 @@
     $('list').innerHTML = '<div class="muted" style="padding:30px; text-align:center;">Loading…</div>';
     try {
       await loadWelcomeSent();
-      const r = await fetch(`/api/home-sales?community_id=${CID}`);
+      const r = await staffFetch(`/api/home-sales?community_id=${CID}`);
       const j = await r.json(); if (j.error) throw new Error(j.error);
       const sales = j.sales || [];
       if (!sales.length) {
@@ -210,9 +211,17 @@
       }
       const rows = sales.map((s)=>{
         const addr = s.properties ? (s.properties.street_address + (s.properties.unit?(' '+s.properties.unit):'')) : '—';
+        // A closed sale's missing balance or fee is UNKNOWN / needs review, never $0 or a blank
+        // (sales recorded from a transfer carry no money that was not on file).
+        const UNK = 'UNKNOWN / needs review';
         const bal = s.status==='closed'
-          ? balBadge(s.seller_final_balance_cents, 'cleared $0', '')
+          ? balBadge(s.seller_final_balance_cents, 'cleared $0', '', UNK)
           : balBadge(s.balance_cents, '$0', '');
+        const feeCell = s.transfer_fee_cents!=null ? fmt(s.transfer_fee_cents)
+          : (s.status==='closed' ? '<span class="badge err">' + UNK + '</span>' : '—');
+        const mgmtFee = s.status==='closed'
+          ? '<div style="font-size:11.5px; margin-top:3px;" class="muted">Mgmt fee: ' + (s.management_transfer_fee_cents!=null ? fmt(s.management_transfer_fee_cents) : '<span style="color:var(--err); font-weight:700;">' + UNK + '</span>') + '</div>' : '';
+        const review = String(s.notes||'').startsWith('NEEDS REVIEW:') ? ' <span class="badge req" title="' + esc(s.notes) + '">needs review</span>' : '';
         const drv = s.drv_clean==null ? '—' : (s.drv_clean ? '<span class="badge ok">clean</span>' : drvBadge(s.property_id, addr, `${s.open_violations_count||0} open`));
         // The welcome packet, for closed sales only. A closed sale with no
         // packet is a new owner nobody has spoken to, so it shows as an action
@@ -224,12 +233,12 @@
                 : `<a class="link" onclick="openWelcomeFor('${s.property_id}','${s.id}','${esc(s.buyer_name||'')}','${esc(s.closing_date||'')}')">send</a>`);
         return `<tr>
           <td><a class="link" onclick="openHistory('${s.property_id}')">${esc(addr)}</a></td>
-          <td>${STAGE_BADGE[s.status]||esc(s.status)}</td>
+          <td>${STAGE_BADGE[s.status]||esc(s.status)}${review}</td>
           <td>${esc(s.seller_name||'—')}${s.buyer_name?(' <span class="muted">→</span> '+esc(s.buyer_name)):''}</td>
           <td>${s.closing_date?fmtDate(s.closing_date):(s.request_received_at?('req '+fmtDate(s.request_received_at)):'—')}</td>
           <td>${drv}</td>
           <td class="num">${bal}</td>
-          <td class="num">${s.transfer_fee_cents!=null?fmt(s.transfer_fee_cents):'—'}</td>
+          <td class="num">${feeCell}${mgmtFee}</td>
           <td>${packet}</td>
         </tr>`;
       }).join('');
@@ -258,7 +267,7 @@
 
   async function propSearch(q, ctx) {
     if (!q || q.trim().length < 2) { $(ctx+'-results').innerHTML = ''; return; }
-    const r = await fetch(`/api/home-sales/properties/search?community_id=${CID}&q=${encodeURIComponent(q)}`);
+    const r = await staffFetch(`/api/home-sales/properties/search?community_id=${CID}&q=${encodeURIComponent(q)}`);
     const j = await r.json().catch(() => ({}));
     if (!r.ok || !Array.isArray(j.properties)) { $(ctx+'-results').innerHTML = '<div class="result-warn" style="padding:8px 12px;">Search failed. Try again.</div>'; return; }
     const props = j.properties;
@@ -306,7 +315,7 @@
   const LOOKUP_FAILED = '<div class="result-warn" style="padding:10px 12px;"><b>Could not load this property\'s account.</b> The balance is not known. Select the property again; do not quote or record a balance until it loads.</div>';
   async function fetchSnapshot(property_id) {
     try {
-      const r = await fetch(`/api/home-sales/property/${property_id}/snapshot?community_id=${CID}`);
+      const r = await staffFetch(`/api/home-sales/property/${property_id}/snapshot?community_id=${CID}`);
       if (!r.ok) return null;
       const j = await r.json();
       return j && j.property && j.balance_status ? j : null;
@@ -341,7 +350,7 @@
 
   window.submitRequest = async function(property_id) {
     const body = { community_id: CID, property_id, requested_by: $('rq-by').value || null, request_source: $('rq-source').value };
-    const r = await fetch('/api/home-sales/request', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+    const r = await staffFetch('/api/home-sales/request', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
     const j = await r.json(); if (j.error) { alert('Couldn\'t log: '+j.error); return; }
     clearPanel(); loadList();
   };
@@ -366,7 +375,7 @@
     try {
       window._scanFileName = f.name || null;
       const fd = new FormData(); fd.append('file', f); fd.append('community_id', CID);
-      const r = await fetch('/api/home-sales/scan', { method:'POST', body: fd });
+      const r = await staffFetch('/api/home-sales/scan', { method:'POST', body: fd });
       const j = await r.json();
       if (j.error) { $('sc-out').innerHTML = '<div class="result-warn">Couldn\'t read it: '+esc(j.error)+(j.raw_extracted?'<pre style="white-space:pre-wrap; font-size:11px;">'+esc(String(j.raw_extracted))+'</pre>':'')+'</div>'; return; }
       window._scanRaw = j.raw_extracted || null;
@@ -503,7 +512,7 @@
     if (!window._scanProp || !c) return;
     out.innerHTML = '<div class="muted">Working out the application…</div>';
     try {
-      const r = await fetch('/api/home-sales/payoff-preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      const r = await staffFetch('/api/home-sales/payoff-preview', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
         community_id: CID, property_id: window._scanProp, check_number: c.check_number, amount_cents: c.amount_cents, check_date: c.check_date, payee: c.payee }) });
       const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
       const p = j.plan;
@@ -547,7 +556,7 @@
   async function retryPayoff(saleId) {
     const el = $('sc-payoff-result'); el.innerHTML = '<span class="muted">Retrying…</span>';
     try {
-      const r = await fetch('/api/home-sales/payoff-retry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ home_sale_id: saleId }) });
+      const r = await staffFetch('/api/home-sales/payoff-retry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ home_sale_id: saleId }) });
       const j = await r.json(); if (!r.ok || j.error) throw new Error(j.error || ('HTTP ' + r.status));
       el.innerHTML = payoffResultHtml(j.payoff, saleId);
     } catch (e) { el.innerHTML = '<span class="badge err">Payoff still pending: ' + esc(e.message) + '</span> <a class="link" onclick="retryPayoff(\'' + saleId + '\')">Retry</a>'; }
@@ -556,7 +565,7 @@
   async function retryProration(saleId, confirmed) {
     const el = $('sc-proration-result'); el.innerHTML = '<span class="muted">Posting…</span>';
     try {
-      const r = await fetch('/api/home-sales/proration-retry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ home_sale_id: saleId, confirmed: confirmed === true }) });
+      const r = await staffFetch('/api/home-sales/proration-retry', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ home_sale_id: saleId, confirmed: confirmed === true }) });
       const j = await r.json();
       if (r.status === 409 && j.proration) {
         // A staged proration after the conversion: show the recomputed numbers first.
@@ -609,7 +618,7 @@
     };
     window._tpConfirm = false; window._tpAck = false;   // one click, one request
     try {
-      const r = await fetch('/api/home-sales/record-closing', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      const r = await staffFetch('/api/home-sales/record-closing', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
       const j = await r.json();
       if (r.status === 409 && j.proration) {
         // Builder-to-homeowner proration: show the calculation; nothing was written.
@@ -649,7 +658,7 @@
   window.openHistory = async function(property_id) {
     clearPanel();
     $('panel').innerHTML = '<div class="card muted">Loading history…</div>';
-    const r = await fetch(`/api/home-sales/property/${property_id}/history`);
+    const r = await staffFetch(`/api/home-sales/property/${property_id}/history`);
     const j = await r.json();
     const owns = j.ownerships || [], sales = j.sales || [];
     const tl = owns.map((o)=>{
@@ -662,7 +671,7 @@
     }).join('');
     const saleRows = sales.filter((s)=>s.status==='closed').map((s)=>
       `<div class="kv"><span class="k">${fmtDate(s.closing_date)} — ${esc(s.seller_name||'')} → ${esc(s.buyer_name||'')}</span>
-       <span class="v">${balBadge(s.seller_final_balance_cents, 'cleared', '')}${s.transfer_fee_cents!=null?(' · fee '+fmt(s.transfer_fee_cents)):''}</span></div>`).join('');
+       <span class="v">${balBadge(s.seller_final_balance_cents, 'cleared', '', 'UNKNOWN / needs review')}${s.transfer_fee_cents!=null?(' · fee '+fmt(s.transfer_fee_cents)):' · fee <span class="badge err">UNKNOWN / needs review</span>'}</span></div>`).join('');
     $('panel').innerHTML = `<div class="card">
       <div class="row" style="justify-content:space-between;"><h2 class="sec">Ownership history</h2><a class="link" onclick="clearPanel()">close</a></div>
       <ul class="timeline">${tl || '<li class="muted">No ownership records.</li>'}</ul>
@@ -715,7 +724,7 @@
     if (ctx.occasion) qs.set('occasion', ctx.occasion);
     let j, r;
     try {
-      r = await fetch('/api/welcome/preview?' + qs.toString());
+      r = await staffFetch('/api/welcome/preview?' + qs.toString());
       j = await r.json();
     } catch (e) { host.innerHTML = '<div class="result-warn">Could not build it: '+esc(e.message)+'</div>'; return; }
 
@@ -794,7 +803,7 @@
       home_sale_id: ctx.home_sale_id || null,
     };
     try {
-      const r = await fetch('/api/welcome/send', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
+      const r = await staffFetch('/api/welcome/send', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body) });
       const j = await r.json();
       if (!r.ok) throw new Error(j.detail || j.reason || j.error || 'failed');
       st.innerHTML = j.emailed
@@ -812,7 +821,7 @@
   let WELCOME_BY_PROP = {};
   async function loadWelcomeSent() {
     try {
-      const r = await fetch(`/api/welcome/history?community_id=${CID}`);
+      const r = await staffFetch(`/api/welcome/history?community_id=${CID}`);
       if (!r.ok) { WELCOME_BY_PROP = {}; return; }
       const j = await r.json();
       const map = {};
@@ -832,7 +841,7 @@
   async function openProrateFlow(){
     if (!CID) { alert('Pick a community first.'); return; }
     clearPanel();
-    const rates = await fetch(`/api/assessment-proration/rates?community_id=${CID}`).then(r=>r.json()).catch(()=>({rates:[]}));
+    const rates = await staffFetch(`/api/assessment-proration/rates?community_id=${CID}`).then(r=>r.json()).catch(()=>({rates:[]}));
     const rateOf = (cls)=>{ const r=(rates.rates||[]).find(x=>x.owner_class===cls); return r? (r.annual_amount_cents/100).toFixed(2):''; };
     const typeOpts = PR_TYPES.map(([v,l])=>`<option value="${v}">${esc(l)}</option>`).join('');
     $('panel').innerHTML = `
@@ -869,7 +878,7 @@
       for (const cls of ['builder','homeowner']){
         const cents = dollarsToCents($('pr-rate-'+cls).value);
         if (cents==null) continue;
-        const r = await fetch('/api/assessment-proration/rates',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id:CID, owner_class:cls, annual_amount_cents:cents})});
+        const r = await staffFetch('/api/assessment-proration/rates',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id:CID, owner_class:cls, annual_amount_cents:cents})});
         if (!r.ok){ const j=await r.json(); throw new Error(j.error||'save failed'); }
       }
       st.textContent='Saved.'; prPreview();
@@ -880,7 +889,7 @@
     const property_id = window._prProp; const transfer_type = ($('pr-type')||{}).value; const effective_date = ($('pr-date')||{}).value;
     if (!property_id || !effective_date){ box.innerHTML = '<div class="muted" style="font-size:12.5px;">Pick a property, transfer type, and date to preview.</div>'; return; }
     box.innerHTML = '<div class="muted" style="font-size:12.5px;">Calculating…</div>';
-    const j = await fetch('/api/assessment-proration/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id:CID, property_id, transfer_type, effective_date})}).then(r=>r.json()).catch(()=>({error:'preview_failed'}));
+    const j = await staffFetch('/api/assessment-proration/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id:CID, property_id, transfer_type, effective_date})}).then(r=>r.json()).catch(()=>({error:'preview_failed'}));
     if (j.error==='no_rate'){ box.innerHTML = '<div class="card" style="background:#fff7ed; border-color:#fed7aa; font-size:12.5px; padding:10px 12px;">⚠ '+esc(j.note||'No rate set.')+' Set it above and save.</div>'; return; }
     if (j.error){ box.innerHTML = '<div style="color:#b00; font-size:12.5px;">Could not preview: '+esc(j.detail||j.error)+'</div>'; return; }
     if (!j.charge){
@@ -902,7 +911,7 @@
   window.prPost = async function(force){
     const property_id = window._prProp; const transfer_type = $('pr-type').value; const effective_date = $('pr-date').value;
     const st = $('pr-post-status'); if (st) st.textContent='Posting…';
-    const r = await fetch('/api/assessment-proration/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id:CID, property_id, transfer_type, effective_date, allow_duplicate:!!force})});
+    const r = await staffFetch('/api/assessment-proration/post',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id:CID, property_id, transfer_type, effective_date, allow_duplicate:!!force})});
     const j = await r.json();
     if (r.status===409 && j.error==='already_prorated'){
       if (confirm((j.detail||'Already prorated.')+'\n\nPost it again anyway?')) return prPost(true);
@@ -914,7 +923,7 @@
   };
   async function prLoadHistory(){
     const box = $('pr-history'); if (!box) return;
-    const j = await fetch(`/api/assessment-proration/history?community_id=${CID}`).then(r=>r.json()).catch(()=>({history:[]}));
+    const j = await staffFetch(`/api/assessment-proration/history?community_id=${CID}`).then(r=>r.json()).catch(()=>({history:[]}));
     const h = j.history||[];
     if (!h.length){ box.innerHTML = 'No prorations yet.'; return; }
     box.innerHTML = '<table style="width:100%; font-size:12.5px;"><thead><tr><th style="text-align:left;">Property</th><th style="text-align:left;">Type</th><th style="text-align:left;">Effective</th><th style="text-align:right;">Days</th><th style="text-align:right;">Amount</th></tr></thead><tbody>'

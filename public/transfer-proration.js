@@ -120,7 +120,7 @@
       const row = el.querySelector('[data-tpq-row="' + id + '"]'); const cell = row.firstChild;
       row.style.display = ''; cell.innerHTML = '<span class="muted">Recalculating…</span>';
       const post = async (confirmed) => {
-        const r = await fetch('/api/assessment-proration/transfer/' + encodeURIComponent(id) + '/post', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: confirmed === true }) });
+        const r = await (window.staffFetch || fetch)('/api/assessment-proration/transfer/' + encodeURIComponent(id) + '/post', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed: confirmed === true }) });
         const j = await r.json();
         if (r.status === 409 && j.proration) {
           cell.innerHTML = '';

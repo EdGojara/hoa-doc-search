@@ -1,7 +1,7 @@
 // ============================================================================
 // Prorated-assessment API — mounted at /api/assessment-proration.
-// Protected by the global staff-cookie gate (like /api/home-sales and
-// /api/checks); closings are normal staff operations.
+// Protected by the global staff-cookie gate AND the employee's own sign-in
+// (requireStaff, any active role); closings are normal staff operations.
 //   GET  /rates?community_id                 the builder + homeowner annual rates
 //   PUT  /rates                              upsert a rate
 //   POST /preview                            compute a proration (no write)
@@ -24,6 +24,16 @@ const { requireStaff, requireAdmin } = require('./_require_admin');
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 
 const router = express.Router();
+
+// Every route needs the employee's own trustEd sign-in (Ed 2026-11-30). The shared gate cookie names
+// nobody; the queue, history, rates and coverage were readable with it alone, while
+// /builder-coverage already required the sign-in and so failed on Home Sales, which sent none.
+// Any active staffer passes (the same people as before); the admin routes keep requireAdmin.
+router.use(async (req, res, next) => {
+  const u = await requireStaff(req, res); if (!u) return;
+  req.staffUser = u;
+  next();
+});
 
 function fail(res, feature, err) {
   if (err.code === 'invalid_input' || err.code === 'invalid_state') return res.status(400).json({ error: err.message, code: err.code });
@@ -91,7 +101,6 @@ router.post('/transfer/:proposalId/post', express.json(), async (req, res) => {
 const centralToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
 router.get('/builder-coverage', async (req, res) => {
   try {
-    const u = await requireStaff(req, res); if (!u) return;
     if (!req.query.community_id) return res.status(400).json({ error: 'community_id_required' });
     const asOf = /^\d{4}-\d{2}-\d{2}$/.test(req.query.as_of || '') ? req.query.as_of : centralToday();
     res.json({ status: await BA.status(supabase, { communityId: req.query.community_id, asOf }) });

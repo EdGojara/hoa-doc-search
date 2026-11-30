@@ -43,6 +43,16 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 25 * 1024 * 1024 } });
 const router = express.Router();
 
+// Every Home Sales route needs the employee's own trustEd sign-in (Ed 2026-11-30): the sales and
+// resale queue, balances and closings were reachable with the shared gate cookie alone, which names
+// nobody. Any active staffer passes, as before.
+const { requireStaff } = require('./_require_admin');
+router.use(async (req, res, next) => {
+  const u = await requireStaff(req, res); if (!u) return;
+  req.staffUser = u;
+  next();
+});
+
 // Stages that mean a violation is still OPEN (everything else = resolved).
 const OPEN_VIOLATION_STAGES = ['courtesy_1', 'courtesy_2', 'certified_209', 'fine_assessed'];
 

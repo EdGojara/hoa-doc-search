@@ -23,6 +23,7 @@ const { safeErrorMessage } = require('./_safe_error');
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 const { BEDROCK_MGMT_CO_ID } = require('../lib/company');
 const TP = require('../lib/accounting/transfer_proration');
+const SALE = require('../lib/home_sales/closing_sale');
 
 const router = express.Router();
 
@@ -163,7 +164,15 @@ router.post('/:id/approve', express.json({ limit: '16kb' }), async (req, res) =>
       throw error;
     }
     const proration = await TP.afterTransfer(supabase, prorationGate, { proposalId: req.params.id, postedBy: String(reviewed_by).trim() });
-    res.json({ ...data, proration });
+    // Recorded in Home Sales: a closing approved here had no sale row for the transfer to close, so it
+    // never reached the Sales list (Ed 2026-11-30). The transfer stands even if this write fails; the
+    // backfill (scripts/backfill_transfer_sales.js) records it on its next run.
+    let homeSale = data && data.home_sale_id ? { action: 'already', sale_id: data.home_sale_id } : null;
+    if (!homeSale) {
+      try { homeSale = await SALE.ensureSaleForTransfer(supabase, { proposalId: req.params.id, recordedBy: String(reviewed_by).trim(), origin: 'Recorded from the transfer approved in Ownership Review' }); }
+      catch (e) { console.error('[ownership-proposals] sale row not recorded (transfer stands):', e.message); homeSale = { action: 'pending', error: safeErrorMessage(e) }; }
+    }
+    res.json({ ...data, proration, home_sale: homeSale });
     require('../lib/onboarding/resume').resumeAfter({ reason: 'ownership change approved' });
   } catch (err) {
     console.error('[ownership-proposals] approve failed:', err.message);

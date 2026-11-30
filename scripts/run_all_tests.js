@@ -302,6 +302,7 @@ const CHECKS = [
   'tests/test_tessa_bounced_address.js',
   'tests/test_transfer_proration.js',
   'tests/test_transfer_package.js',
+  'tests/test_transfer_sale_sync.js',
   'tests/test_resale_closing_package.js',
   'tests/test_closing_completion.js',
   'tests/test_check_allocations.js',

@@ -62,7 +62,7 @@ check('resumeAfter never throws and returns at once (the caller is not delayed)'
 check('wiring: each authorized action resumes after it succeeds; execute chains the post-proof after commit', () => {
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
   const legal = read('api/legal_review.js'); assert.ok(/if \(out\.ok\) require\('\.\.\/lib\/onboarding\/resume'\)\.resumeAfter/.test(legal));
-  const own = read('api/ownership_proposals.js'); assert.ok(/res\.json\(\{ \.\.\.data, proration \}\);\s*require\('\.\.\/lib\/onboarding\/resume'\)\.resumeAfter/.test(own));
+  const own = read('api/ownership_proposals.js'); assert.ok(/res\.json\(\{ \.\.\.data, proration(, home_sale: homeSale)? \}\);\s*require\('\.\.\/lib\/onboarding\/resume'\)\.resumeAfter/.test(own));
   const ap = read('api/ap.js'); assert.ok(/if \(jeId\) require\('\.\.\/lib\/onboarding\/resume'\)\.resumeAfter/.test(ap));
   const srv = read('server.js'); assert.ok(/if \(r\.status === 'applied'\) require\('\.\/lib\/onboarding\/resume'\)\.resumeAfter/.test(srv));
   const ob = read('api/onboarding.js');
