@@ -165,6 +165,7 @@ const CHECKS = [
   'tests/test_bank_error_carry.js',
   'tests/test_bank_rec_receipts.js',
   'tests/test_bank_rec_propay_channel.js',
+  'tests/test_bank_rec_propay_grouping.js',  // one ProPay transfer = several owner receipts (2026-11-29)
   'tests/test_bank_rec_standing.js',
   'tests/test_bank_rec_completion_standard.js',
   'tests/test_bank_rec_payout_named_date.js',
