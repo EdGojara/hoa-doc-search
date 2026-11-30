@@ -559,7 +559,6 @@ async function loadAndRenderTransactions(ctx) {
     const r = await fetch('/api/portal/transactions?limit=50', { credentials: 'same-origin' });
     if (!r.ok) return;
     const j = await r.json();
-    if (!j.transactions || !j.transactions.length) return;
 
     const fmtDateShort = (iso) => {
       if (!iso) return '';
@@ -570,6 +569,19 @@ async function loadAndRenderTransactions(ctx) {
     const freshnessLine = j.freshness
       ? `Account activity shown through <strong>${fmtDateShort(j.freshness.as_of_date)}</strong>`
       : 'Transaction history';
+
+    // No rows: say so plainly instead of leaving the section out.
+    if (!j.transactions || !j.transactions.length) {
+      $('transactionsSlot').innerHTML = `
+      <div class="txn-card">
+        <div class="txn-head">
+          <h3>Recent transactions</h3>
+          <div class="txn-freshness">${freshnessLine}</div>
+        </div>
+        <div class="txn-empty" style="padding:14px 0; color: var(--ink-faint);">No transactions yet.</div>
+      </div>`;
+      return;
+    }
 
     // The existing dollars() helper takes whole dollars. Our API returns
     // *_cents — divide before formatting.
@@ -682,14 +694,17 @@ function renderPayCard(ctx) {
   // link). Charges nothing until Stripe is configured + the community onboarded.
   const cid = ctx.community?.id || '';
   const pid = (ctx.property?.id) || propertyId || '';
+  // Online payment off for this association (server-decided, fail-closed): no Pay
+  // online button; the mailing address still shows.
+  const canPay = !!(cid && pid && ctx.community && ctx.community.payments_enabled === true);
   return `
     <div class="pay-card">
       <h2><span class="ic">💳</span>Pay your assessment</h2>
-      <p>Pay your balance securely online, or mail a check to the address below.</p>
-      <button class="pay-btn" onclick="payOnline(this)" data-community="${escapeHtml(cid)}" data-property="${escapeHtml(pid)}" ${(!cid || !pid) ? 'style="display:none;"' : ''}>💳 Pay online →</button>
+      <p>${canPay ? 'Pay your balance securely online, or mail a check to the address below.' : 'Online payment is not available for this association yet.'}</p>
+      <button class="pay-btn" onclick="payOnline(this)" data-community="${escapeHtml(cid)}" data-property="${escapeHtml(pid)}" ${!canPay ? 'style="display:none;"' : ''}>💳 Pay online →</button>
       <div id="payMsg" style="display:none; margin-top:10px; font-size:13px; color: var(--ink);"></div>
       <p style="margin-top:14px; font-size:12.5px; color: var(--ink-faint);">
-        Or mail a check to: ${remitLine(ctx)}.
+        ${canPay ? 'Or mail' : 'Mail'} a check to: ${remitLine(ctx)}.
       </p>
     </div>`;
 }

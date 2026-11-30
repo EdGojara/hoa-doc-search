@@ -303,13 +303,35 @@ async function assertOwnerLikeRole(req, res) {
 // A lot on a verified ledger with no rows for the current owner owes nothing:
 // zero-balance lots got no opening row at conversion, and a buyer's tenure starts
 // empty (the seller's rows never carry over). Shown as $0.00 as of the date the
-// owner verified the ledger complete through. Only when balances are verified for
-// the association, the lot is on that ledger (has its account), and the owner
-// stated that date; otherwise nothing is claimed. (Ed 2026-11-27 balance review.)
+// owner verified the ledger complete through, or, for a stamp written before that
+// date was required, the day the owner verified the balances (balance_as_of, Ed
+// 2026-11-29). Only when balances are verified for the association and the lot is
+// on that ledger (has its account); with no verification nothing is claimed.
+// (Ed 2026-11-27 balance review.)
 function noActivityZeroBalance(prop, access) {
-  if (!access || !access.balance || !access.ledger_through) return null;
+  const asOf = access && (access.ledger_through || access.balance_as_of);
+  if (!access || !access.balance || !asOf) return null;
   if (!prop || !prop.vantaca_account_id) return null;
-  return { as_of: access.ledger_through, source: 'no_activity_verified_ledger' };
+  return { as_of: asOf, source: 'no_activity_verified_ledger' };
+}
+
+// E1 (Ed 2026-11-27): Pay shows only if the stored connected account exists in this
+// Stripe mode and takes charges (a sandbox account stored 'enabled' is not ready under
+// the live key). Cached briefly; fails closed. Shared by /me and /balance so the two
+// Pay buttons can never disagree. Mutates access.payments / access.reason.
+async function applyConnectedAccountCheck(access, community, where) {
+  if (!access || !access.payments) return access;
+  if (!community || !community.stripe_connected_account_id) { access.payments = false; access.reason = 'stripe_not_ready'; return access; }
+  try {
+    const CAC = require('../lib/payments/connected_account_check');
+    const chk = await CAC.checkConnectedAccount(require('../lib/payments/stripe'), community.stripe_connected_account_id,
+      { mode: require('../lib/payments/stripe_mode').stripeMode() });
+    if (CAC.paymentRefusalFor(chk, community)) { access.payments = false; access.reason = 'stripe_not_ready'; }
+  } catch (e) {
+    console.warn(`[portal] ${where} connected account check failed (Pay hidden):`, e.message);
+    access.payments = false; access.reason = 'stripe_not_ready';
+  }
+  return access;
 }
 
 async function resolveScopedProperty(req, supabase, user) {
@@ -1655,17 +1677,7 @@ router.get('/me', async (req, res) => {
     // E1 (Ed 2026-11-27): Pay shows only if the stored connected account exists
     // in this Stripe mode and takes charges (a sandbox account stored 'enabled'
     // is not ready under the live key). Cached briefly; fails closed.
-    if (financialAccess.payments && community.stripe_connected_account_id) {
-      try {
-        const CAC = require('../lib/payments/connected_account_check');
-        const chk = await CAC.checkConnectedAccount(require('../lib/payments/stripe'), community.stripe_connected_account_id,
-          { mode: require('../lib/payments/stripe_mode').stripeMode() });
-        if (CAC.paymentRefusalFor(chk, community)) { financialAccess.payments = false; financialAccess.reason = 'stripe_not_ready'; }
-      } catch (e) {
-        console.warn('[portal] /me connected account check failed (Pay hidden):', e.message);
-        financialAccess.payments = false; financialAccess.reason = 'stripe_not_ready';
-      }
-    }
+    await applyConnectedAccountCheck(financialAccess, community, '/me');
     if (!financialAccess.balance) balance = { status: 'hidden', amount_cents: null, as_of: null };
     else if (balance.amount_cents == null) {
       const zero = noActivityZeroBalance(prop, financialAccess);
@@ -2671,6 +2683,13 @@ router.get('/balance', async (req, res) => {
     const FA = require('../lib/portal/financial_access');
     const access = await FA.financialAccessFor(supabase, prop.community_id);
     if (!access.balance) return res.status(403).json({ error: 'balance_not_available', reason: access.reason, detail: FA.HIDDEN_REASON });
+    // Whether this page may offer "Pay online": the same decision as the home Pay now
+    // (financial_access + the connected account in this Stripe mode). Fail-closed.
+    if (access.payments) {
+      const { data: sc, error: scErr } = await supabase.from('communities').select('name, hoa_legal_name, stripe_connected_account_id').eq('id', prop.community_id).maybeSingle();
+      if (scErr || !sc) { access.payments = false; access.reason = 'stripe_not_ready'; }
+      else await applyConnectedAccountCheck(access, sc, '/balance');
+    }
 
     const community = prop.communities || {};
 
@@ -2748,6 +2767,8 @@ router.get('/balance', async (req, res) => {
         name: community.name,
         slug: community.slug,
         hoa_legal_name: community.hoa_legal_name,
+        // Online payment open for this association right now (boolean only).
+        payments_enabled: access.payments === true,
         // Where to mail a check: the association's lockbox / PO Box if it has
         // one, else c/o Bedrock's office (same source as the printed statement).
         remit: await (async () => {
