@@ -40,9 +40,29 @@ console.log('ledger complete through (Ed 2026-11-27 balance review)');
   const tx = portal.slice(portal.indexOf("router.get('/transactions'"), portal.indexOf("router.get('/chamber'"));
   check('transactions never send an import batch label to homeowners', !tx.includes('period_label') && !tx.includes('v_community_transaction_freshness'));
   check('the running balance is computed from the owner ledger, not the imported column', tx.includes('runningAfter') && !tx.includes('running_balance_cents: t.running_balance_cents'));
-  check('a lot with no activity shows $0.00 only on a verified ledger with a stated date', portal.includes('function noActivityZeroBalance(prop, access)')
-    && /if \(!access \|\| !access\.balance \|\| !access\.ledger_through\) return null;/.test(portal)
+  check('a lot with no activity shows $0.00 only on a verified ledger, as of a date', portal.includes('function noActivityZeroBalance(prop, access)')
+    && /if \(!access \|\| !access\.balance \|\| !asOf\) return null;/.test(portal)
     && /if \(!prop \|\| !prop\.vantaca_account_id\) return null;/.test(portal));
+  // The real function, lifted from the route file (Ed 2026-11-29 launch review: "no data"
+  // instead of $0.00 for a lot with no ledger rows).
+  const fnSrc = portal.slice(portal.indexOf('function noActivityZeroBalance(prop, access)'), portal.indexOf('async function resolveScopedProperty'));
+  const zero = new Function(fnSrc + '; return noActivityZeroBalance;')();
+  const lot = { vantaca_account_id: 'WV-1' };
+  const old = d({ balance: { status: 'live' }, homeowner_financials: verified });
+  check('an older stamp without ledger_through: $0.00 as of the verification day (not "no data")', (() => { const z = zero(lot, old); return z && z.as_of === '2026-12-01' && old.ledger_through === null && old.balance_as_of === '2026-12-01'; })());
+  check('a stated ledger-through date wins over the verification day', zero(lot, d(on)).as_of === '2026-11-30');
+  check('nothing verified: no $0.00 (fail-closed)', zero(lot, d({ balance: { status: 'live' } })) === null && zero(lot, d({ balance: { status: 'live' }, homeowner_financials: { verified_by: 'x' } })) === null);
+  check('a lot not on the ledger (no account): no $0.00', zero({ vantaca_account_id: null }, old) === null);
+  const demo = FA.decideFinancialAccess({ is_demo: true, stripe_connected_account_id: 'acct_demo' });
+  check('demo communities carry a date, so a no-activity demo lot shows $0.00', FA.isIsoDate(demo.ledger_through) && !!zero(lot, demo) && zero(lot, demo).as_of === demo.ledger_through);
+  const home = src('public/portal.html');
+  check('the home tile shows $0.00, never the word Current, for a zero balance', home.includes('balVal.textContent = dollars(bal.amount_cents ?? 0);') && !home.includes("balVal.textContent = 'Current';"));
+  check('the homeowner portal has no Sign out (Ed 2026-06-11)', !/>\s*Sign out\s*</.test(home) && !home.includes("$('logoutBtn')") && !home.includes('pickerLogoutBtn'));
+  const bp = src('public/portal-balance.html');
+  check('balance page: Pay online only when the server says payments are enabled', bp.includes('ctx.community.payments_enabled === true') && bp.includes("!canPay ? 'style=\"display:none;\"' : ''"));
+  check('balance page: an empty history says "No transactions yet."', bp.includes('No transactions yet.') && !bp.includes('if (!j.transactions || !j.transactions.length) return;'));
+  const bal = portal.slice(portal.indexOf("router.get('/balance'"), portal.indexOf("router.get('/transactions'"));
+  check('GET /balance tells the page whether online payment is enabled', /payments_enabled:/.test(bal));
   const admin = src('api/portal_admin.js');
   check('turning balances on requires the ledger-through date', admin.includes("error: 'ledger_through_required'"));
 }

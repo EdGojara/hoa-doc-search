@@ -191,7 +191,9 @@ t('E1: wiring — onboarding replaces only a missing account, audit first; statu
   assert.ok(/checkConnectedAccount/.test(pf) && /accountInMode !== false/.test(pf), 'portfolio re-checks mode before "onboarded"');
   assert.ok(/clearAccountCheck\(acctId\)/.test(pay), 'account.updated clears the cached check');
   const portal = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
-  assert.ok(/financialAccess\.payments && community\.stripe_connected_account_id[\s\S]{0,600}paymentRefusalFor/.test(portal), '/me hides Pay unless the account is usable in this mode');
+  assert.ok(/await applyConnectedAccountCheck\(financialAccess, community, '\/me'\)/.test(portal)
+    && /async function applyConnectedAccountCheck[\s\S]{0,900}paymentRefusalFor\(chk, community\)/.test(portal), '/me hides Pay unless the account is usable in this mode');
+  assert.ok(/await applyConnectedAccountCheck\(access, sc, '\/balance'\)/.test(portal), '/balance Pay online uses the same account check');
 });
 
 // ---------------------------------------------------------------- E2: live $1 verification
