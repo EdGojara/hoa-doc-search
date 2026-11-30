@@ -786,8 +786,19 @@ router.get('/connect/status', async (req, res) => {
         ...(onboarded ? { stripe_onboarded_at: new Date().toISOString() } : {}),
       }).eq('id', community.id);
     }
+    // Payout bank check (Ed 2026-11-29), READ-ONLY: Stripe's payout bank last 4 against
+    // the bank account mapped to operating cash, plus charges/payouts enabled. A
+    // mismatch is flagged here; nothing is written and nothing in Stripe changes.
+    let payout_bank;
+    try {
+      payout_bank = await require('../lib/payments/payout_bank_check').verifyPayoutBank({ supabase, stripeLib },
+        { communityId: community.id, accountId: community.stripe_connected_account_id, chargesEnabled: st.charges_enabled, payoutsEnabled: st.payouts_enabled });
+    } catch (e) {
+      console.warn('[payments] payout bank check failed:', e.message);
+      payout_bank = { status: 'unavailable', ok: false, reasons: ['The payout bank check could not run.'] };
+    }
     res.json({ ok: true, has_account: true, account_in_mode: true, account_id: community.stripe_connected_account_id, onboarded, status: newStatus, details_submitted: st.details_submitted, charges_enabled: st.charges_enabled, payouts_enabled: st.payouts_enabled,
-      currently_due: st.currently_due, past_due: st.past_due, disabled_reason: st.disabled_reason || null });
+      currently_due: st.currently_due, past_due: st.past_due, disabled_reason: st.disabled_reason || null, payout_bank });
   } catch (err) {
     console.error('[payments] connect status failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });

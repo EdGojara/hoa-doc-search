@@ -3297,6 +3297,8 @@
         ${j.account_in_mode === false && j.hint ? kv('Note', esc(j.hint)) : ''}
         ${j.account_id ? kv('Connected account', `<span style="font-family:ui-monospace,monospace; font-size:12px;">${esc(j.account_id)}</span>`) : ''}
         ${j.has_account && !j.onboarded ? kv('Details submitted', j.details_submitted?'yes':'no') : ''}
+        ${j.account_in_mode !== false && j.has_account && j.charges_enabled != null ? kv('Charges / payouts enabled', `${j.charges_enabled?'<span style="color:var(--ok)">charges ✓</span>':'<span style="color:var(--err)">charges ✗</span>'} · ${j.payouts_enabled?'<span style="color:var(--ok)">payouts ✓</span>':'<span style="color:var(--err)">payouts ✗</span>'}`) : ''}
+        ${j.payout_bank ? opPayoutBankRow(j.payout_bank, kv) : ''}
         ${j.has_account && !j.onboarded && ((j.currently_due||[]).length || (j.past_due||[]).length || j.disabled_reason) ? kv('Stripe still needs', esc([...(j.past_due||[]), ...(j.currently_due||[]).filter((x)=>!(j.past_due||[]).includes(x))].join(', ') || j.disabled_reason)) : ''}
         <div style="margin-top:14px; display:flex; gap:8px; flex-wrap:wrap;">
           <button style="${BTN}" onclick="opConnect()">${j.has_account ? (j.onboarded?'Manage / re-onboard':'Finish onboarding') : 'Set up online payments'}</button>
@@ -3315,6 +3317,16 @@
       </div>` : ''}`;
     const s = $('opSearch');
     if (s) { let t; s.addEventListener('input', (e)=>{ clearTimeout(t); t=setTimeout(()=>opSearch(e.target.value), 250); }); }
+  }
+  // Payout bank check (read-only): Stripe's payout bank last 4 vs the operating account.
+  function opPayoutBankRow(pb, kv) {
+    const banks = (pb.payout_banks||[]).map((b)=>'••••'+esc(b.last4||'????')+(b.bank_name?' '+esc(b.bank_name):'')).join(', ') || 'none';
+    const op = pb.operating ? '••••'+esc(pb.operating.last4||'????')+(pb.operating.nickname?' '+esc(pb.operating.nickname):'')+(pb.operating.gl_account_number?' (GL '+esc(pb.operating.gl_account_number)+')':'') : 'none mapped';
+    const label = { match:'<span class="badge ok">Matches operating account</span>', mismatch:'<span class="badge err">MISMATCH: payouts would not reach the operating account</span>',
+      no_payout_bank:'<span class="badge err">No payout bank in Stripe</span>', no_operating_account:'<span class="badge err">No operating bank account mapped</span>',
+      unavailable:'<span class="badge" style="background:#fef3c7; color:#92400e;">Could not check</span>' }[pb.status] || esc(pb.status||'');
+    const why = (pb.reasons||[]).length ? `<div class="muted" style="font-size:12px; margin-top:4px; text-align:right;">${(pb.reasons||[]).map(esc).join('<br>')}</div>` : '';
+    return kv('Payout bank', `${label}<div style="font-size:12.5px; margin-top:4px; text-align:right;">Stripe pays to ${banks} · operating ${op}</div>${why}`);
   }
   window.opConnect = async function() {
     const st = $('opStatus'); st.textContent = 'Creating onboarding link…';
