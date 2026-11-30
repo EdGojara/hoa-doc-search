@@ -15,6 +15,7 @@ function fakeDb(tables, rpcs = {}) {
       select() { return api; },
       eq(c, v) { rows = rows.filter((r) => r[c] === v); return api; },
       neq(c, v) { rows = rows.filter((r) => r[c] !== v); return api; },
+      in(c, vs) { rows = rows.filter((r) => (vs || []).includes(r[c])); return api; },
       is(c, v) { rows = rows.filter((r) => (r[c] == null) === (v == null)); return api; },
       ilike(c, v) { const re = new RegExp('^' + String(v).replace(/%/g, '.*') + '$', 'i'); rows = rows.filter((r) => re.test(String(r[c] || ''))); return api; },
       gte(c, v) { rows = rows.filter((r) => String(r[c]) >= String(v)); return api; },
