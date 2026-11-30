@@ -85,6 +85,24 @@ const check = (name, ok, extra) => { if (ok) { pass++; console.log('  ✓ ' + na
   }
   check('post-coded: the route never writes the posting pointer itself', !/from\('ap_invoices'\)\.update\(\{[^}]*posting_journal_entry_id: jeId/.test(route("router.post('/invoices/:id/post-coded'", 'router.')));
 
+  // ---- the exception check: a voided bill with a live AP posting (read only; close control AP-05)
+  const { classifyVoidedLive } = require('../lib/ap/voided_live_postings');
+  const flagged = classifyVoidedLive([
+    { id: 'b1', status: 'voided', total_cents: 100000, amount_paid_cents: 0, posting_journal_entry_id: 'j1', voided_reason: 'Re-coded 5260 -> 5905 by staff: x', vendor_invoice_number: '300' },
+    { id: 'b2', status: 'voided', total_cents: 5000, amount_paid_cents: 0, posting_journal_entry_id: 'j2', voided_reason: 'Duplicate' },
+    { id: 'b3', status: 'voided', total_cents: 7000, amount_paid_cents: 0, posting_journal_entry_id: 'j3', voided_reason: 'Duplicate' },
+    { id: 'b4', status: 'awaiting_approval', total_cents: 9000, amount_paid_cents: 0, posting_journal_entry_id: 'j4' },
+  ], { j1: { id: 'j1', reference: 'JE-1', status: 'posted' }, j2: { id: 'j2', reference: 'JE-2', status: 'posted' }, j3: { id: 'j3', reference: 'JE-3', status: 'voided' }, j4: { id: 'j4', reference: 'JE-4', status: 'posted' } });
+  check('exception check: flags only voided bills whose posting is live (a voided posting or a live bill is not flagged)', flagged.map((f) => f.invoice_id).join() === 'b1,b2');
+  check('exception check: a re-code void is named as such; any other cause is left to Kat (never repaired automatically)', flagged[0].cause === 're_code' && flagged[1].cause === 'unknown' && /investigates/.test(flagged[1].next) && /Nothing is repaired automatically/.test(flagged[1].next));
+  const { _test } = require('../lib/close/controls');
+  const ap5 = (v) => _test.apControls({ open_rows: [], gl_ap_cents: 0, ap_account_number: '2000', held: [], voided_live: v }, {}).find((r) => r.code === 'AP-05');
+  check('close control AP-05: BLOCK naming each flagged bill and its posting; Kat investigates; no automatic repair', ap5(flagged).status === 'BLOCK' && ap5(flagged).count === 2 && /JE-1/.test(ap5(flagged).explanation) && /Kat investigates/.test(ap5(flagged).action) && /Never repaired automatically/.test(ap5(flagged).action));
+  check('close control AP-05: PASS when none', ap5([]).status === 'PASS');
+  check('the close gather reads the exception for the community', /findVoidedBillsWithLivePostings\(supabase, cid\)/.test(fs.readFileSync(path.join(__dirname, '..', 'lib', 'close', 'gather.js'), 'utf8')));
+  const vsrc = fs.readFileSync(path.join(__dirname, '..', 'lib', 'ap', 'voided_live_postings.js'), 'utf8');
+  check('the exception check never writes (no update, insert, delete, upsert or rpc)', !/\.(update|insert|delete|upsert|rpc)\(/.test(vsrc));
+
   console.log(`\nap re-code keeps the bill's status: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

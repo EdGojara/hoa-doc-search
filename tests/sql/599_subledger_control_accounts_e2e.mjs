@@ -640,7 +640,64 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   await recode(b1a, E5905, '5260');
   check('620 re-code: an approved bill stays approved', (await bill(b1a)).status === 'approved');
   check('620 re-code: a direct status write is still refused by the control-account guard', /control_account/.test(await tryErr(`UPDATE ap_invoices SET status = 'voided' WHERE id = '${b1}'`) || ''));
+  check('620 re-code: the route header update (account, no posting pointer) is accepted by the guard on a posted bill', (await tryErr(`UPDATE ap_invoices SET coded_gl_account_id = '${E5905}', updated_at = now() WHERE id = '${b1}'`)) === null);
+  check('620 (the old route): the same update WITH posting_journal_entry_id = null is refused, losing the header account change with it', /control_account/.test(await tryErr(`UPDATE ap_invoices SET coded_gl_account_id = '${E5260}', posting_journal_entry_id = NULL WHERE id = '${b1}'`) || '') && (await bill(b1)).coded_gl_account_id === E5905);
 
+  // ---- permanent regression: the invoice-level and the line-level account change, as the routes do them (api/ap.js)
+  {
+    await db.exec(`ALTER TABLE ap_invoice_lines ADD COLUMN IF NOT EXISTS gl_account_id uuid; ALTER TABLE ap_invoice_lines ADD COLUMN IF NOT EXISTS line_number int;`);
+    const E5770 = await exp('5770');
+    const postingAccounts = async (je) => (await db.query(`SELECT l.account_id, l.debit_cents FROM journal_entry_lines l WHERE l.journal_entry_id = $1 AND l.debit_cents > 0 ORDER BY l.account_id, l.debit_cents`, [je])).rows.map((r) => `${r.account_id}:${r.debit_cents}`).join(',');
+    const lineAccounts = async (id) => (await db.query(`SELECT gl_account_id, amount_cents FROM ap_invoice_lines WHERE invoice_id = $1 ORDER BY gl_account_id, amount_cents`, [id])).rows.map((r) => `${r.gl_account_id}:${r.amount_cents}`).join(',');
+    // the split accrual exactly as postSplitAccrual builds it: one debit per line, Cr AP for the total
+    const splitAccrual = async (id, keep) => {
+      const ls = (await db.query(`SELECT gl_account_id, amount_cents FROM ap_invoice_lines WHERE invoice_id = $1 ORDER BY line_number`, [id])).rows;
+      const total = ls.reduce((t, l) => t + Number(l.amount_cents), 0);
+      return (await cgPost({ source_module: 'ap_invoice', source_reference: id, lines: [...ls.map((l) => ({ account_id: l.gl_account_id, debit_cents: Number(l.amount_cents) })), { account_id: C[2000], credit_cents: total, ap_invoice_id: id }],
+        ap: { updates: [...(keep ? [{ table: 'ap_invoices', id, set: keep }] : []), { table: 'ap_invoices', id, set: { posting_journal_entry_id: '$JE' } }] } })).entry.id;
+    };
+    // invoice level (POST /invoices/:id/code): header + every line to the new account, reverse, replacement carries the state
+    const invoiceRecode = async (id, acct) => {
+      const inv = await bill(id);
+      const keep = keptInvoiceState(inv, { coded_gl_account_id: acct });
+      await voidIt(inv.posting_journal_entry_id, 'Re-coded old -> new by staff: regression');
+      await db.query(`UPDATE ap_invoice_lines SET gl_account_id = $2 WHERE invoice_id = $1`, [id, acct]);
+      return (await accrual(id, acct, Number(inv.total_cents), keep)).entry.id;
+    };
+    // line level (POST /invoices/:id/lines/:lineId/code): one line changes, header = the biggest line, split re-posted
+    const lineRecode = async (id, lineNo, acct) => {
+      const inv = await bill(id);
+      await db.query(`UPDATE ap_invoice_lines SET gl_account_id = $3 WHERE invoice_id = $1 AND line_number = $2`, [id, lineNo, acct]);
+      const big = (await q1(`SELECT gl_account_id FROM ap_invoice_lines WHERE invoice_id = $1 ORDER BY amount_cents DESC LIMIT 1`, [id])).gl_account_id;
+      const keep = keptInvoiceState(inv, { coded_gl_account_id: big });
+      await voidIt(inv.posting_journal_entry_id, `Line ${lineNo} re-coded old -> new by staff: regression`);
+      return splitAccrual(id, keep);
+    };
+    // invoice level, on an unpaid single-line bill
+    const bI = await newBill(42000);
+    await db.query(`INSERT INTO ap_invoice_lines (invoice_id, line_number, amount_cents, gl_account_id) VALUES ($1, 1, 42000, $2)`, [bI, E5260]);
+    for (const [step, acct] of [['once', E5905], ['repeated', E5260], ['back again', E5905]]) {
+      const je = await invoiceRecode(bI, acct);
+      const x = await bill(bI); const tt = await tie();
+      check(`regression, invoice-level change (${step}): status kept, exactly one live accrual, header and line accounts match the posting, AP = GL 2000`,
+        x.status === 'awaiting_approval' && x.voided_at === null && x.posting_journal_entry_id === je && (await liveAccruals(bI)).length === 1
+        && x.coded_gl_account_id === acct && (await postingAccounts(je)) === `${acct}:42000` && (await lineAccounts(bI)) === `${acct}:42000` && tied(tt), JSON.stringify({ x, tt }));
+    }
+    // line level, on an unpaid two-line bill (600.00 on 5260 + 400.00 on 5770); change line 2, repeat, change line 1
+    const bL = (await q1(`SELECT gen_random_uuid() AS id`)).id;
+    await db.query(`INSERT INTO ap_invoice_lines (invoice_id, line_number, amount_cents, gl_account_id) VALUES ($1, 1, 60000, $2), ($1, 2, 40000, $3)`, [bL, E5260, E5770]);
+    await cgPost({ source_module: 'ap_invoice', source_reference: bL, lines: [{ account_id: E5260, debit_cents: 60000 }, { account_id: E5770, debit_cents: 40000 }, { account_id: C[2000], credit_cents: 100000, ap_invoice_id: bL }],
+      ap: { inserts: [{ table: 'ap_invoices', row: { id: bL, community_id: CG, vendor_id: VEN, total_cents: 100000, status: 'awaiting_approval', invoice_date: '2026-11-23', coded_gl_account_id: E5260 } }], updates: [{ table: 'ap_invoices', id: bL, set: { posting_journal_entry_id: '$JE' } }] } });
+    for (const [step, lineNo, acct, header] of [['line 2 changed', 2, E5905, E5260], ['line 2 changed again (repeat)', 2, E5905, E5260], ['line 1 changed', 1, E5905, E5905]]) {
+      const je = await lineRecode(bL, lineNo, acct);
+      const x = await bill(bL); const tt = await tie();
+      check(`regression, line-level change (${step}): status kept, exactly one live accrual, header = biggest line, line accounts = the posting, AP = GL 2000`,
+        x.status === 'awaiting_approval' && x.voided_at === null && x.posting_journal_entry_id === je && (await liveAccruals(bL)).length === 1
+        && x.coded_gl_account_id === header && (await postingAccounts(je)) === (await lineAccounts(bL)) && tied(tt), JSON.stringify({ x, tt, p: await postingAccounts(je), l: await lineAccounts(bL) }));
+    }
+    check('regression: the expense balances carry each bill once (5260, 5770, 5905 net of every reversal)',
+      await gl(E5770) === 0 && await gl(E5260) === 0 && await gl(E5905) === 100000 + 5000 + 42000 + 100000, JSON.stringify({ e5260: await gl(E5260), e5770: await gl(E5770), e5905: await gl(E5905) }));
+  }
   // 3) the defect as production has it (the old route): the bill left voided with a live replacement
   const b2 = await newBill(100000);
   const orig2 = (await bill(b2)).posting_journal_entry_id;
