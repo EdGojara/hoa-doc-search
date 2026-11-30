@@ -31,7 +31,11 @@ const paymentsById = { P1: { id: 'P1', payment_date: '2026-08-10', status: 'comp
 const at = (asOf) => openApAsOf({ invoices, jesById: jes, applications, paymentsById, asOf, cutoverDate: '2026-08-01' }).map((r) => r.id).sort();
 
 t('7/31: only the converted open AP', () => assert.deepStrictEqual(at('2026-07-31'), ['conv']));
-t('8/1: native July activity re-posted 8/1 appears; unposted pre-cutover invoice moves to cutover', () => assert.deepStrictEqual(at('2026-08-01'), ['conv', 'native', 'unposted', 'voided']));
+t('8/1: native July activity re-posted 8/1 appears; a bill never posted to the GL never appears', () => assert.deepStrictEqual(at('2026-08-01'), ['conv', 'native', 'voided']));
+t('a bill never posted and later voided is never open, before or after its void (WV)', () => {
+  const kona = [inv('kona', { posting_journal_entry_id: null, invoice_date: '2026-09-05', status: 'voided', voided_at: '2026-10-20T15:00:00Z', total_cents: 87500 })];
+  for (const d of ['2026-09-05', '2026-09-30', '2026-10-19', '2026-10-20', '2026-12-31']) assert.deepStrictEqual(openApAsOf({ invoices: kona, jesById: jes, applications: [], paymentsById: {}, asOf: d, cutoverDate: '2026-08-01' }), []);
+});
 t('a payment dated after as_of does not reduce the as-of balance; on/after its date it does', () => {
   assert.ok(at('2026-08-09').includes('native'));
   assert.ok(!at('2026-08-10').includes('native'));

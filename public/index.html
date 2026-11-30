@@ -2089,6 +2089,7 @@
         <button class="ap-tab-btn" data-aptab="all" onclick="apSubswitch('all')" style="padding:8px 14px; border:none; background:none; cursor:pointer; font-size:13px; font-weight:500; color:#666; border-bottom:2px solid transparent; margin-bottom:-1px;">📋 All Invoices</button>
         <button class="ap-tab-btn" data-aptab="aging" onclick="apSubswitch('aging')" style="padding:8px 14px; border:none; background:none; cursor:pointer; font-size:13px; font-weight:500; color:#666; border-bottom:2px solid transparent; margin-bottom:-1px;">📊 Aging</button>
         <button class="ap-tab-btn" data-aptab="vendors" onclick="apSubswitch('vendors')" style="padding:8px 14px; border:none; background:none; cursor:pointer; font-size:13px; font-weight:500; color:#666; border-bottom:2px solid transparent; margin-bottom:-1px;">👷 Vendors</button>
+        <button class="ap-tab-btn" data-aptab="activity" onclick="apSubswitch('activity')" style="padding:8px 14px; border:none; background:none; cursor:pointer; font-size:13px; font-weight:500; color:#666; border-bottom:2px solid transparent; margin-bottom:-1px;">🧾 Vendor activity</button>
       </div>
     </div>
 
@@ -2163,6 +2164,26 @@
         <div id="ven-list" class="panel" style="flex:1 1 320px; min-width:280px; max-height:70vh; overflow:auto;"><div style="color:#888; font-size:13px; padding:8px;">Loading vendors…</div></div>
         <div id="ven-detail" class="panel" style="flex:2 1 480px; min-width:340px; min-height:200px;"><div style="color:#888; font-size:13px; padding:8px;">Pick a vendor to see their 360 — invoices, payments, 1099 status, and contact.</div></div>
       </div>
+    </div>
+
+    <!-- Vendor activity (Ed 2026-11-29): the vendor subsidiary ledger. Rollforward by vendor tied to AP control,
+         every bill's lifecycle (receipt, GL, accrual / prepaid, approval, payment, bank), disbursements outside AP
+         and the exceptions. Read-only; a field with no source says "not available". -->
+    <div id="ap-activity-section" style="display:none;">
+      <div class="panel" style="margin-bottom:14px;">
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+          <label style="font-size:12.5px; color:#475569;">From <input id="va-from" type="date" style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;"></label>
+          <label style="font-size:12.5px; color:#475569;">To <input id="va-to" type="date" style="padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px;"></label>
+          <select id="va-vendor" onchange="vaRender()" style="padding:7px 10px; border:1px solid #cbd5e1; border-radius:6px; min-width:220px;"><option value="">All vendors</option></select>
+          <button class="action-btn" onclick="vaLoad()">Load</button>
+          <button class="secondary-btn" onclick="vaExport('csv')" title="Every bill's lifecycle, disbursements outside AP, the rollforward and the exceptions">⬇ CSV</button>
+          <button class="secondary-btn" onclick="vaExport('pdf')" title="The rollforward, the AP control tie and the exceptions">⬇ PDF</button>
+          <span id="va-msg" style="font-size:12px; color:#64748b;"></span>
+        </div>
+      </div>
+      <div id="va-summary" class="panel" style="margin-bottom:14px; font-size:13px; color:#888;">Pick the period and load.</div>
+      <div id="va-exceptions" class="panel" style="margin-bottom:14px; display:none;"></div>
+      <div id="va-vendors" class="panel" style="display:none;"></div>
     </div>
 
     <!-- Invoice detail modal -->
@@ -6254,7 +6275,7 @@
           <td style="padding:6px 8px; border-bottom:1px solid #eee; font-size:13px;">${r.invoice_type === 'builder_arc' ? '🏗️ Builder ARC' + (r.recipient_name ? ' <span style="color:#888; font-size:11px;">· ' + escapeHtml(r.recipient_name) + '</span>' : '') : r.invoice_type === 'activity' ? 'Activity' : 'Fixed'}</td>
           <td style="padding:6px 8px; border-bottom:1px solid #eee; font-size:13px;">${r.service_period_start} → ${r.service_period_end}</td>
           <td style="padding:6px 8px; border-bottom:1px solid #eee; font-size:13px;">${statusCell}</td>
-          <td style="padding:6px 8px; border-bottom:1px solid #eee; font-size:13px; text-align:right;">${billingMoney(r.total)}</td>
+          <td style="padding:6px 8px; border-bottom:1px solid #eee; font-size:13px; text-align:right;">${billingMoney(r.total)}${(r.credited_cents || 0) > 0 ? `<div style="font-size:11px; color:#666;">credit -${billingMoney(r.credited_cents / 100)} · net ${billingMoney(r.net_cents / 100)}</div>` : ''}</td>
           <td style="padding:6px 8px; border-bottom:1px solid #eee; font-size:13px; text-align:right; white-space:nowrap;">${actions}</td>
         </tr>`;
       }).join('');
@@ -6591,14 +6612,17 @@
           ${typeLabel} · ${community.name || ''} ${statusBadge}
         </div>
         <div style="margin-top:6px; font-size:14px;">
-          <b>Subtotal:</b> ${billingMoney(inv.subtotal)} · <b>Total:</b> ${billingMoney(inv.total)}
+          <b>Subtotal:</b> ${billingMoney(inv.subtotal)} · <b>Total:</b> ${billingMoney(inv.total)}${(inv.credited_cents || 0) > 0 ? ` · <b>Credits:</b> -${billingMoney(inv.credited_cents / 100)} · <b>Net:</b> ${billingMoney(inv.net_cents / 100)}` : ''}
         </div>
         ${inv.status === 'void' && inv.void_reason ? `<div style="margin-top:6px; font-size:12px; color:#888;">Voided: ${inv.void_reason}</div>` : ''}
+        ${(data.credit_memos || []).length ? `<div style="margin-top:8px; font-size:12px; color:#444;"><b>Credit memos</b> (the issued invoice is unchanged):${(data.credit_memos || []).map(m => `<div style="margin-top:2px;"><span style="font-family:monospace;">${escapeHtml(m.memo_number)}</span> ${escapeHtml(m.memo_date)} · -${billingMoney(Number(m.amount_cents) / 100)} · ${escapeHtml(m.reason)}${m.association_effect === 'linked_vendor_credit' ? ' <span style="color:#888;">(already credited on the association side)</span>' : ''}</div>`).join('')}</div>` : ''}
+        ${inv.credits_unavailable ? '<div style="margin-top:6px; font-size:12px; color:#a60;">Credit memos could not be loaded; the total shown is before any credit.</div>' : ''}
       `;
 
       // Hide Add/Save/Void affordances for void or paid invoices. Sent invoices
       // stay editable (Ed 2026-07-10 — a sent invoice sometimes needs a fix).
-      const editable = ['draft', 'review', 'sent'].includes(inv.status);
+      // A credited invoice is the issued record (migration 614): never edited or voided again.
+      const editable = ['draft', 'review', 'sent'].includes(inv.status) && !((inv.credit_memos || []).length);
       document.getElementById('billing-add-line-panel').style.display = editable ? 'block' : 'none';
       document.querySelectorAll('#billing-invoice-detail .action-btn').forEach(b => {
         b.style.display = editable ? '' : 'none';
@@ -47414,7 +47438,7 @@ ${questionsPage}
       if (onCommunity) {
         apSubswitch(apCurrentTab);
       } else {
-        ['drop-section', 'list-section', 'aging-section'].forEach((s) => {
+        ['drop-section', 'list-section', 'aging-section', 'activity-section'].forEach((s) => {
           const el = document.getElementById('ap-' + s);
           if (el) el.style.display = 'none';
         });
@@ -47527,6 +47551,8 @@ ${questionsPage}
       const showList = tab === 'awaiting' || tab === 'approved' || tab === 'all';
       const showAging = tab === 'aging';
       const showVendors = tab === 'vendors';
+      const showActivity = tab === 'activity';
+      const va = document.getElementById('ap-activity-section'); if (va) va.style.display = showActivity ? 'block' : 'none';
       document.getElementById('ap-drop-section').style.display = showDrop ? 'block' : 'none';
       document.getElementById('ap-list-section').style.display = showList ? 'block' : 'none';
       document.getElementById('ap-aging-section').style.display = showAging ? 'block' : 'none';
@@ -47535,7 +47561,94 @@ ${questionsPage}
       if (showList) apLoadList();
       if (showAging) apLoadAging();
       if (showVendors) venLoadList();
+      if (showActivity) vaInit();
     };
+
+    // ---- Vendor activity (lib/accounting/vendor_activity via /api/ap/vendor-activity). Read-only.
+    var _va = null; var _vaOpen = {};
+    function vaFetch(){ return window._authFetch || fetch; }
+    function vaMoney(c){ if (c == null) return '—'; const n = Number(c) / 100; const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); return n < 0 ? '($' + s + ')' : '$' + s; }
+    function vaVal(x, f){ if (x && x.available === false) return '<span style="color:#b45309;">not available: ' + apEsc(x.why) + '</span>'; if (x == null || x === '') return '—'; return f ? f(x) : apEsc(String(x)); }
+    function vaJe(e){ return e ? '<span style="font-family:monospace;">' + apEsc(e.reference || '') + '</span> ' + apEsc(e.posting_date || '') + (e.status && e.status !== 'posted' ? ' (' + apEsc(e.status) + ')' : '') : '—'; }
+    window.vaInit = function(){
+      const t = document.getElementById('va-to');
+      if (t && !t.value) t.value = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+      if (!_va || _va.community.id !== apCommunityId) vaLoad();
+    };
+    window.vaLoad = async function(){
+      const msg = document.getElementById('va-msg'); const sum = document.getElementById('va-summary');
+      if (!apCommunityId) return;
+      const f = document.getElementById('va-from').value, t = document.getElementById('va-to').value;
+      msg.textContent = 'Loading…'; _vaOpen = {};
+      try {
+        const r = await vaFetch()('/api/ap/vendor-activity?community_id=' + encodeURIComponent(apCommunityId) + (f ? '&from=' + f : '') + (t ? '&to=' + t : ''));
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || ('HTTP ' + r.status));
+        _va = j;
+        if (!f) document.getElementById('va-from').value = j.period.from;
+        const sel = document.getElementById('va-vendor');
+        sel.innerHTML = '<option value="">All vendors</option>' + j.vendors.filter((v) => typeof v.vendor === 'string').sort((a, b) => a.vendor.localeCompare(b.vendor)).map((v) => '<option value="' + apEsc(v.vendor_id) + '">' + apEsc(v.vendor) + '</option>').join('');
+        msg.textContent = '';
+        vaRender();
+      } catch (e) { msg.textContent = ''; sum.style.color = '#991b1b'; sum.textContent = 'Could not load the vendor activity: ' + e.message; }
+    };
+    window.vaExport = function(fmt){
+      if (!apCommunityId) return;
+      const f = document.getElementById('va-from').value, t = document.getElementById('va-to').value, v = document.getElementById('va-vendor').value;
+      window.open('/api/ap/vendor-activity?community_id=' + encodeURIComponent(apCommunityId) + (f ? '&from=' + f : '') + (t ? '&to=' + t : '') + (v ? '&vendor_id=' + v : '') + '&format=' + fmt, '_blank');
+    };
+    window.vaRender = function(){
+      if (!_va) return;
+      const r = _va; const c = r.control || {}; const s = r.summary;
+      const sum = document.getElementById('va-summary'); sum.style.color = '#0B1D34';
+      const tie = c.ending ? (c.ending.ties && c.beginning.ties
+        ? '<span style="color:#166534; font-weight:700;">✓ ties GL ' + apEsc(c.account_number) + '</span>'
+        : '<span style="color:#991b1b; font-weight:700;">✗ GL ' + apEsc(c.account_number) + ' ' + vaMoney(c.ending.gl_cents) + ' vs vendors ' + vaMoney(c.ending.subledger_cents) + ' (difference ' + vaMoney(c.ending.difference_cents) + ')</span>') : vaVal(c);
+      let rec = '';
+      if (c.reconciliation && c.ending && !c.ending.ties) {
+        const k = c.reconciliation;
+        rec = '<div style="margin-top:8px; font-size:12.5px;"><strong>Reconciliation</strong> (every AP line, by the record that carries it; unexplained ' + vaMoney(c.unexplained_cents) + '): '
+          + k.bills.length + ' bill(s) whose entries differ from what AP carries, ' + k.payments.length + ' payment(s) whose entry differs from its applications, GL-only lines ' + vaMoney(k.gl_only_cents) + '.</div>'
+          + '<div style="font-size:12px; color:#475569; margin-top:4px;">' + (c.gl_only_activity || []).slice(0, 12).map((g) => vaJe(g.journal_entry) + ' ' + vaMoney(g.net_payable_cents) + (g.why ? ' — ' + apEsc(g.why) : '')).join('<br>') + '</div>';
+      }
+      sum.innerHTML = '<div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px;"><div><strong>' + apEsc(r.community.name) + '</strong> ' + apEsc(r.period.from) + ' to ' + apEsc(r.period.to)
+        + (r.period.note ? ' <span style="color:#64748b;">(' + apEsc(r.period.note) + ')</span>' : '') + '</div><div>' + tie + '</div></div>'
+        + '<div style="margin-top:6px;">Beginning ' + vaMoney(s.beginning_cents) + ' + invoices ' + vaMoney(s.invoices_cents) + ' + voids ' + vaMoney(s.voids_cents) + ' + credits ' + vaMoney(s.credits_cents)
+        + ' + payments ' + vaMoney(s.payments_cents + s.payment_voids_cents) + ' = <strong>ending ' + vaMoney(s.ending_cents) + '</strong></div>' + rec;
+      const vf = document.getElementById('va-vendor').value;
+      const exs = r.exceptions.filter((e) => !vf || e.vendor_id === vf);
+      const exEl = document.getElementById('va-exceptions'); exEl.style.display = 'block';
+      exEl.innerHTML = '<h3 style="margin:0 0 8px;">Exceptions (' + exs.length + ')</h3>' + (exs.length ? '<table style="width:100%; border-collapse:collapse; font-size:12.5px;"><thead><tr style="text-align:left; color:#64748b;"><th>Kind</th><th>Date</th><th>Vendor</th><th>Bill</th><th style="text-align:right;">Amount</th><th>Detail</th></tr></thead><tbody>'
+        + exs.map((e) => '<tr style="border-top:1px solid #eef2f7;' + (e.severity === 'block' ? 'background:#fef2f2;' : '') + '"><td>' + apEsc(e.kind.replace(/_/g, ' ')) + '</td><td>' + apEsc(e.date || '') + '</td><td>' + apEsc(e.vendor || '—') + '</td><td>'
+          + (e.ref && e.ref.invoice_id ? '<a href="#" onclick="apOpenInvoice(\'' + e.ref.invoice_id + '\'); return false;">' + apEsc(e.invoice_number || 'bill') + '</a>' : apEsc(e.invoice_number || '')) + '</td><td style="text-align:right;">' + vaMoney(e.amount_cents) + '</td><td>' + apEsc(e.text) + '</td></tr>').join('') + '</tbody></table>'
+        : '<div style="color:#166534;">No exceptions.</div>');
+      const vEl = document.getElementById('va-vendors'); vEl.style.display = 'block';
+      const vs = r.vendors.filter((v) => !vf || v.vendor_id === vf);
+      vEl.innerHTML = '<h3 style="margin:0 0 8px;">Rollforward by vendor</h3><table style="width:100%; border-collapse:collapse; font-size:12.5px;"><thead><tr style="text-align:left; color:#64748b;"><th>Vendor</th><th style="text-align:right;">Beginning</th><th style="text-align:right;">Invoices</th><th style="text-align:right;">Voids</th><th style="text-align:right;">Credits</th><th style="text-align:right;">Payments</th><th style="text-align:right;">Ending</th></tr></thead><tbody>'
+        + vs.map((v) => { const f = v.rollforward; const open = !!_vaOpen[v.vendor_id];
+          return '<tr style="border-top:1px solid #eef2f7; cursor:pointer;" onclick="vaToggle(\'' + v.vendor_id + '\')"><td>' + (open ? '▾ ' : '▸ ') + vaVal(v.vendor) + ' <span style="color:#64748b;">(' + v.invoices.length + ' bill' + (v.invoices.length === 1 ? '' : 's') + (v.disbursements.length ? ', ' + v.disbursements.length + ' outside AP' : '') + ')</span>' + (f.ties ? '' : ' <span style="color:#991b1b;">does not tie</span>') + '</td>'
+            + [f.beginning_cents, f.invoices_cents, f.voids_cents, f.credits_cents, f.payments_cents + f.payment_voids_cents, f.ending_cents].map((x) => '<td style="text-align:right;">' + vaMoney(x) + '</td>').join('') + '</tr>'
+            + (open ? '<tr><td colspan="7" style="background:#f8fafc; padding:8px 10px;">' + vaVendorDetail(v) + '</td></tr>' : ''); }).join('') + '</tbody></table>';
+    };
+    window.vaToggle = function(id){ _vaOpen[id] = !_vaOpen[id]; vaRender(); };
+    function vaVendorDetail(v){
+      const bills = v.invoices.map((i) => {
+        const pays = i.payments.map((p) => apEsc(p.payment_date || '') + ' ' + apEsc(p.kind) + ' ' + vaMoney(p.applied_cents) + ' ' + apEsc(p.method || '') + ' ' + vaVal(p.reference) + (p.voided ? ' <span style="color:#991b1b;">voided ' + apEsc(p.voided.date || '') + '</span>' : '')
+          + ' · entry ' + vaVal(p.journal_entry, vaJe) + ' · bank ' + vaVal(p.bank, (b) => apEsc(b.cleared_date) + ' "' + apEsc(String(b.bank_description || '').slice(0, 50)) + '" (' + apEsc(b.via) + ')') + (p.attached ? ' · ' + apEsc(p.attached) : '')).join('<br>');
+        return '<div style="border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:8px; background:#fff;">'
+          + '<div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;"><div><a href="#" onclick="apOpenInvoice(\'' + i.invoice_id + '\'); return false;"><strong>#' + vaVal(i.invoice_number) + '</strong></a> dated ' + vaVal(i.invoice_date) + ' · ' + apEsc(String(i.status || '').replace(/_/g, ' ')) + '</div><div>' + vaMoney(i.total_cents) + ' · open ' + vaMoney(i.open_cents) + '</div></div>'
+          + '<div style="font-size:12px; color:#334155; margin-top:4px; line-height:1.6;">'
+          + '<div><b>Received</b> ' + vaVal(i.received, (x) => apEsc(x.date) + (x.method ? ' by ' + apEsc(x.method) : '')) + ' · <b>Source</b> ' + i.source_documents.map((d) => vaVal(d, (x) => apEsc(x.file_name || x.storage_path || x.reference || x.library_document_id || 'document'))).join(', ') + '</div>'
+          + '<div><b>Fund</b> ' + vaVal(i.fund) + ' · <b>Expense</b> ' + vaVal(i.expense_accounts, (a) => a.map((x) => apEsc((x.account_number || '') + ' ' + (x.account_name || '')) + ' ' + vaMoney(x.amount_cents)).join('; ')) + ' · <b>Service</b> ' + vaVal(i.service_period, (x) => apEsc(x.start + ' to ' + x.end)) + '</div>'
+          + '<div><b>Recorded</b> ' + vaVal(i.recorded, (x) => vaJe(x.journal_entry) + (x.prior_period_through ? ' (prior period through ' + apEsc(x.prior_period_through) + ')' : '') + (x.conversion ? ' (conversion)' : '')) + ' · <b>GL entries</b> ' + (i.gl_entries.length ? i.gl_entries.map((e) => vaJe(e) + ' <i>' + apEsc(e.role) + '</i>').join('; ') : '—') + '</div>'
+          + '<div><b>Accruals</b> ' + vaVal(i.accruals, (a) => a.length ? a.map((x) => apEsc(x.service_period) + ' open ' + vaMoney(x.open_cents) + ' (' + apEsc(x.link) + ')' + (x.stale ? ' <span style="color:#b45309;">stale</span>' : '')).join('; ') : '—') + ' · <b>Prepaid</b> ' + vaVal(i.prepaid_schedules, (a) => a.length ? a.map((x) => apEsc(x.description) + ' unamortized ' + vaMoney(x.unamortized_cents)).join('; ') : '—') + '</div>'
+          + '<div><b>Approval</b> ' + vaVal(i.approval.history, (h) => h.map((x) => apEsc(String(x.at).slice(0, 10) + ' ' + x.action + (x.by ? ' by ' + x.by : ''))).join('; ')) + '</div>'
+          + '<div><b>Payments</b> ' + (pays || '—') + '</div>'
+          + (i.adjustments.length ? '<div><b>Adjustments</b> ' + i.adjustments.map((a) => apEsc(a.kind + ' ' + (a.date || '') + (a.reason ? ': ' + a.reason : ''))).join('; ') + '</div>' : '')
+          + '</div></div>'; }).join('');
+      const out = v.disbursements.length ? '<div style="margin-top:6px;"><b>Paid outside AP</b><br>' + v.disbursements.map((d) => apEsc(d.date) + ' ' + apEsc(d.method) + ' ' + vaMoney(d.amount_cents) + ' · ' + vaJe(d.journal_entry) + ' · bank ' + vaVal(d.bank, (b) => apEsc(b.cleared_date) + ' (' + apEsc(b.via) + ')') + (d.debits_ap_cents ? ' · pays AP ' + vaMoney(d.debits_ap_cents) : ' · no bill on file')).join('<br>') + '</div>' : '';
+      return (bills || '<div style="color:#64748b;">No bills in this period.</div>') + out;
+    }
 
     // ---- Vendor 360 — one searchable source of truth per vendor. All reads/writes
     // go through the canonical /api/vendors (vendor master + ap_invoices +

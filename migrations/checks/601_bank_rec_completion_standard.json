@@ -1,0 +1,124 @@
+{
+  "migration": "601_bank_rec_completion_standard.sql",
+  "summary": "Bank reconciliation completion standard: adds bank_rec_item_investigations (Kat's append-only investigation of a stale reconciling item: item identity, conclusion, note, evidence, who, when) and a journal_entry_corrections kind recorded_correction_link for a correcting entry posted outside an accounting run (actor, reason and evidence required; both entries posted in the row's community; the correcting entry not a reversal; the two offset on at least one account). Adds nullable journal_entry_corrections.evidence. No rows change.",
+  "requires": [
+    "588_journal_entry_corrections.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the correction log has the run columns (588)",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'journal_entry_corrections' AND column_name = 'accounting_run_id'",
+      "expect": 1
+    },
+    {
+      "name": "the investigations table does not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'bank_rec_item_investigations'",
+      "expect": 0
+    },
+    {
+      "name": "the kind check does not yet accept recorded_correction_link",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%recorded_correction_link%'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds table bank_rec_item_investigations (append-only; insert guard: the bank account belongs to the row's community); SELECT/INSERT to service_role, SELECT to authenticated.",
+    "journal_entry_corrections: adds column evidence (nullable); kind check accepts recorded_correction_link; recorded_link_check requires the correcting entry, original = corrected, no run, evidence and reason of at least 10 characters.",
+    "Adds trigger trg_journal_entry_corrections_recorded_link_guard (BEFORE INSERT; only acts on kind recorded_correction_link).",
+    "No journal entry, correction, reconciliation or run rows change."
+  ],
+  "objects": {
+    "added": [
+      "table:bank_rec_item_investigations",
+      "function:bank_rec_item_investigations_append_only",
+      "function:bank_rec_item_investigations_guard",
+      "function:journal_entry_corrections_recorded_link_guard",
+      "column:journal_entry_corrections.evidence",
+      "constraint:journal_entry_corrections.journal_entry_corrections_recorded_link_check",
+      "column:bank_rec_item_investigations.amount_cents",
+      "column:bank_rec_item_investigations.bank_account_id",
+      "column:bank_rec_item_investigations.bank_transaction_id",
+      "column:bank_rec_item_investigations.category",
+      "column:bank_rec_item_investigations.community_id",
+      "column:bank_rec_item_investigations.conclusion",
+      "column:bank_rec_item_investigations.created_at",
+      "column:bank_rec_item_investigations.evidence",
+      "column:bank_rec_item_investigations.gl_ref",
+      "column:bank_rec_item_investigations.id",
+      "column:bank_rec_item_investigations.investigated_at",
+      "column:bank_rec_item_investigations.investigated_by",
+      "column:bank_rec_item_investigations.investigated_by_user_id",
+      "column:bank_rec_item_investigations.item_date",
+      "column:bank_rec_item_investigations.item_key",
+      "column:bank_rec_item_investigations.note",
+      "column:bank_rec_item_investigations.period_end",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_bank_account_id_fkey",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_bank_transaction_id_fkey",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_category_check",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_community_id_fkey",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_conclusion_check",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_evidence_check",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_investigated_by_check",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_item_key_check",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_note_check",
+      "constraint:bank_rec_item_investigations.bank_rec_item_investigations_pkey",
+      "index:bank_rec_item_investigations_pkey",
+      "index:idx_bank_rec_item_investigations_community",
+      "index:idx_bank_rec_item_investigations_item",
+      "trigger:bank_rec_item_investigations.trg_bank_rec_item_investigations_append_only",
+      "trigger:bank_rec_item_investigations.trg_bank_rec_item_investigations_guard",
+      "trigger:journal_entry_corrections.trg_journal_entry_corrections_recorded_link_guard"
+    ],
+    "changed": [
+      "constraint:journal_entry_corrections.journal_entry_corrections_kind_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "journal_entry_corrections": 0,
+    "journal_entries": 0,
+    "bank_reconciliations": 0,
+    "bank_reconciliation_items": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entry_corrections",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "bank_reconciliations",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the investigations table exists and is append-only",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_bank_rec_item_investigations_append_only'",
+      "expect": 1
+    },
+    {
+      "name": "service_role can insert investigations",
+      "sql": "SELECT has_table_privilege('service_role', 'bank_rec_item_investigations', 'INSERT')::int",
+      "expect": 1
+    },
+    {
+      "name": "the kind check accepts recorded_correction_link",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%recorded_correction_link%' AND pg_get_constraintdef(oid) LIKE '%run_correction%'",
+      "expect": 1
+    },
+    {
+      "name": "the recorded-link guard is installed",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_journal_entry_corrections_recorded_link_guard'",
+      "expect": 1
+    },
+    {
+      "name": "the evidence column exists",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'journal_entry_corrections' AND column_name = 'evidence'",
+      "expect": 1
+    }
+  ]
+}

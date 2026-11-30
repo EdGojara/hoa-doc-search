@@ -1,0 +1,45 @@
+{
+  "migration": "613_acc_fee_source_module.sql",
+  "summary": "Allow journal_entries.source_module 'acc_decision' (the ACC processing fee), keeping every value the live constraint already allows. No rows change; past decisions are not charged.",
+  "requires": [
+    "612_recognition_engine_definer.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the source_module constraint exists",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entries_source_module_check'",
+      "expect": 1
+    },
+    {
+      "name": "no ACC fee entry exists yet (the constraint refused them all)",
+      "sql": "SELECT count(*)::int FROM journal_entries WHERE source_module = 'acc_decision'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Replaces journal_entries_source_module_check with the same values plus 'acc_decision'. No rows change."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [
+      "constraint:journal_entries.journal_entries_source_module_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "journal_entries", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "acc_decision is an allowed source module",
+      "sql": "SELECT (pg_get_constraintdef(oid) LIKE '%acc_decision%')::int FROM pg_constraint WHERE conname = 'journal_entries_source_module_check'",
+      "expect": 1
+    },
+    {
+      "name": "no ACC fee was posted by the migration",
+      "sql": "SELECT count(*)::int FROM journal_entries WHERE source_module = 'acc_decision'",
+      "expect": 0
+    }
+  ]
+}

@@ -1,0 +1,238 @@
+{
+  "migration": "599_subledger_control_accounts.sql",
+  "summary": "Migration A of two (control accounts, Ed 2026-11-28). Adds the control-account registry (gl_control_accounts, seeded from the homeowner_ar / prepaid_assessments roles, former-owner 1310 / 2410 and accounts payable 20100 or 2000 for every community whose books trustEd keeps), the subsidiary-detail record (gl_subledger_details, append-only), the observation log (gl_control_observations), link columns on homeowner_transactions (journal_entry_id, journal_entry_line_id, due_date) and on ar_charges (ledger_txn_id, superseded_at, superseded_reason; status superseded), and the atomic posting functions of the existing engine: gl_post_entry (header, lines, owner-ledger rows, AP rows and detail in one transaction, owner-level AR / prepaid classification), gl_void_entry, gl_attach_owner_row, gl_record_history_links, gl_owner_position, and homeowner_receipt_identities (every homeowner receipt carries its source identity; UNIQUE per source system and reference; required by gl_post_entry on every receipt; gl_record_receipt_identities backfills only exact, single-candidate matches). Quail Ridge migrated open-item charges are superseded by its conversion batch (one homeowner subsidiary ledger). Writes outside the engine are OBSERVED, not refused (migration 600 refuses them). No journal entry or owner-ledger row changes.",
+  "requires": [
+    "597_channel_independent_authorization.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the registry does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'gl_control_accounts' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "ar_charges has its status check (replaced in place)",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'ar_charges'::regclass AND conname = 'ar_charges_status_check'",
+      "expect": 1
+    },
+    {
+      "name": "homeowner_transactions has no journal_entry_id yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'homeowner_transactions' AND column_name = 'journal_entry_id'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds gl_control_accounts (RLS on; service_role SELECT only; written only by gl_control_register) and seeds 18 control accounts: Quail Ridge, Waterview, Lakes of Pine Forest and Still Creek 3 each (1300, 2400, 2000), Canyon Gate 5 (1300, 2400, 1310, 2410, 2000), Drama Creek 1 (1300).",
+    "Adds gl_subledger_details (append-only; written only by the engine functions) and gl_control_observations (workpaper).",
+    "homeowner_transactions: adds journal_entry_id, journal_entry_line_id (FK RESTRICT) and due_date.",
+    "ar_charges: adds ledger_txn_id, superseded_at, superseded_reason; the status check also allows superseded; Quail Ridge open vantaca_migration charges become superseded (no row is added or removed).",
+    "Adds gl_post_entry, gl_void_entry, gl_attach_owner_row, gl_record_history_links (service_role only) and the helpers gl_owner_position, gl_owner_tenure, gl_row_owner, gl_control_position, gl_control_account, gl_control_register, gl_jsonb_insert, gl_jsonb_update.",
+    "Adds observation triggers (gl_control_guard, mode observe) on journal_entry_lines, journal_entries (status), homeowner_transactions, transaction_upload_batches, ar_charges and ap_invoices: nothing is refused.",
+    "Adds homeowner_receipt_identities (append-only; UNIQUE community + source system + source reference, and one per owner-ledger row) and gl_record_receipt_identities (service_role only); gl_post_entry refuses a receipt without its identity and a second posting of the same identity."
+  ],
+  "objects": {
+    "added": [
+      "column:ar_charges.ledger_txn_id",
+      "column:ar_charges.superseded_at",
+      "column:ar_charges.superseded_reason",
+      "column:gl_control_accounts.account_id",
+      "column:gl_control_accounts.community_id",
+      "column:gl_control_accounts.created_at",
+      "column:gl_control_accounts.id",
+      "column:gl_control_accounts.position",
+      "column:gl_control_accounts.source",
+      "column:gl_control_accounts.subledger",
+      "column:gl_control_observations.community_id",
+      "column:gl_control_observations.db_user",
+      "column:gl_control_observations.detail",
+      "column:gl_control_observations.id",
+      "column:gl_control_observations.mode",
+      "column:gl_control_observations.observed_at",
+      "column:gl_control_observations.op",
+      "column:gl_control_observations.row_id",
+      "column:gl_control_observations.table_name",
+      "column:gl_subledger_details.account_id",
+      "column:gl_subledger_details.amount_cents",
+      "column:gl_subledger_details.ap_invoice_id",
+      "column:gl_subledger_details.ar_charge_id",
+      "column:gl_subledger_details.community_id",
+      "column:gl_subledger_details.corrects_line_id",
+      "column:gl_subledger_details.created_at",
+      "column:gl_subledger_details.created_by",
+      "column:gl_subledger_details.evidence",
+      "column:gl_subledger_details.homeowner_transaction_id",
+      "column:gl_subledger_details.id",
+      "column:gl_subledger_details.journal_entry_id",
+      "column:gl_subledger_details.journal_entry_line_id",
+      "column:gl_subledger_details.kind",
+      "column:gl_subledger_details.position",
+      "column:gl_subledger_details.property_id",
+      "column:gl_subledger_details.tenure_id",
+      "column:homeowner_receipt_identities.account_ref",
+      "column:homeowner_receipt_identities.amount_cents",
+      "column:homeowner_receipt_identities.community_id",
+      "column:homeowner_receipt_identities.created_at",
+      "column:homeowner_receipt_identities.created_by",
+      "column:homeowner_receipt_identities.evidence",
+      "column:homeowner_receipt_identities.homeowner_transaction_id",
+      "column:homeowner_receipt_identities.id",
+      "column:homeowner_receipt_identities.journal_entry_id",
+      "column:homeowner_receipt_identities.origin",
+      "column:homeowner_receipt_identities.payment_date",
+      "column:homeowner_receipt_identities.source_reference",
+      "column:homeowner_receipt_identities.source_system",
+      "column:homeowner_transactions.due_date",
+      "column:homeowner_transactions.journal_entry_id",
+      "column:homeowner_transactions.journal_entry_line_id",
+      "constraint:ar_charges.ar_charges_ledger_txn_id_fkey",
+      "constraint:ar_charges.ar_charges_superseded_shape",
+      "constraint:gl_control_accounts.gl_control_accounts_account_id_fkey",
+      "constraint:gl_control_accounts.gl_control_accounts_account_unique",
+      "constraint:gl_control_accounts.gl_control_accounts_community_id_fkey",
+      "constraint:gl_control_accounts.gl_control_accounts_kind",
+      "constraint:gl_control_accounts.gl_control_accounts_pkey",
+      "constraint:gl_control_accounts.gl_control_accounts_position_check",
+      "constraint:gl_control_accounts.gl_control_accounts_position_unique",
+      "constraint:gl_control_accounts.gl_control_accounts_subledger_check",
+      "constraint:gl_control_observations.gl_control_observations_pkey",
+      "constraint:gl_subledger_details.gl_subledger_details_account_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_amount_cents_check",
+      "constraint:gl_subledger_details.gl_subledger_details_ap_invoice_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_ap_shape",
+      "constraint:gl_subledger_details.gl_subledger_details_ar_charge_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_community_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_correction_shape",
+      "constraint:gl_subledger_details.gl_subledger_details_corrects_line_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_homeowner_transaction_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_journal_entry_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_journal_entry_line_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_kind_check",
+      "constraint:gl_subledger_details.gl_subledger_details_owner_shape",
+      "constraint:gl_subledger_details.gl_subledger_details_pkey",
+      "constraint:gl_subledger_details.gl_subledger_details_position_check",
+      "constraint:gl_subledger_details.gl_subledger_details_property_id_fkey",
+      "constraint:gl_subledger_details.gl_subledger_details_tenure_id_fkey",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_amount_cents_check",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_community_id_fkey",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_homeowner_transaction_id_fkey",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_journal_entry_id_fkey",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_origin_check",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_pkey",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_row_unique",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_source_reference_check",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_source_system_check",
+      "constraint:homeowner_receipt_identities.homeowner_receipt_identities_unique",
+      "constraint:homeowner_transactions.homeowner_transactions_journal_entry_id_fkey",
+      "constraint:homeowner_transactions.homeowner_transactions_journal_entry_line_id_fkey",
+      "function:gl_attach_owner_row",
+      "function:gl_control_account",
+      "function:gl_control_accounts_guard",
+      "function:gl_control_guard",
+      "function:gl_control_position",
+      "function:gl_control_register",
+      "function:gl_jsonb_insert",
+      "function:gl_jsonb_update",
+      "function:gl_owner_position",
+      "function:gl_owner_tenure",
+      "function:gl_post_entry",
+      "function:gl_record_history_links",
+      "function:gl_record_receipt_identities",
+      "function:gl_row_owner",
+      "function:gl_subledger_details_guard",
+      "function:gl_void_entry",
+      "function:homeowner_receipt_identities_guard",
+      "index:gl_control_accounts_account_unique",
+      "index:gl_control_accounts_pkey",
+      "index:gl_control_accounts_position_unique",
+      "index:gl_control_observations_pkey",
+      "index:gl_subledger_details_pkey",
+      "index:homeowner_receipt_identities_pkey",
+      "index:homeowner_receipt_identities_row_unique",
+      "index:homeowner_receipt_identities_unique",
+      "index:idx_gl_control_observations_at",
+      "index:idx_gl_subledger_details_corrects",
+      "index:idx_gl_subledger_details_entry",
+      "index:idx_gl_subledger_details_invoice",
+      "index:idx_gl_subledger_details_line",
+      "index:idx_gl_subledger_details_owner_row",
+      "index:idx_gl_subledger_details_tenure",
+      "index:idx_homeowner_transactions_journal_entry",
+      "index:idx_homeowner_transactions_tenure_date",
+      "table:gl_control_accounts",
+      "table:gl_control_observations",
+      "table:gl_subledger_details",
+      "table:homeowner_receipt_identities",
+      "trigger:ap_invoices.trg_gl_control_api",
+      "trigger:ar_charges.trg_gl_control_arc",
+      "trigger:gl_control_accounts.trg_gl_control_accounts_guard",
+      "trigger:gl_subledger_details.trg_gl_subledger_details_guard",
+      "trigger:homeowner_receipt_identities.trg_homeowner_receipt_identities_guard",
+      "trigger:homeowner_transactions.trg_gl_control_ht",
+      "trigger:journal_entries.trg_gl_control_je",
+      "trigger:journal_entry_lines.trg_gl_control_jel",
+      "trigger:transaction_upload_batches.trg_gl_control_tub"
+    ],
+    "changed": [
+      "constraint:ar_charges.ar_charges_status_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "gl_control_accounts": 18,
+    "ar_charges": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_transactions",
+      "order_by": "id"
+    },
+    {
+      "table": "transaction_upload_batches",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "18 control accounts registered",
+      "sql": "SELECT count(*)::int FROM gl_control_accounts",
+      "expect": 18
+    },
+    {
+      "name": "every registered account belongs to its community",
+      "sql": "SELECT count(*)::int FROM gl_control_accounts g JOIN chart_of_accounts a ON a.id = g.account_id WHERE a.community_id <> g.community_id",
+      "expect": 0
+    },
+    {
+      "name": "no open Quail Ridge migrated charge remains a balance source",
+      "sql": "SELECT count(*)::int FROM ar_charges WHERE community_id = 'a0000000-0000-4000-8000-000000000005' AND source_module = 'vantaca_migration' AND status = 'open'",
+      "expect": 0
+    },
+    {
+      "name": "the posting engine is not executable by signed-in users",
+      "sql": "SELECT has_function_privilege('authenticated', 'gl_post_entry(jsonb)', 'EXECUTE')::int",
+      "expect": 0
+    },
+    {
+      "name": "observation triggers installed (observe mode)",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_gl_control_jel', 'trg_gl_control_je', 'trg_gl_control_ht', 'trg_gl_control_tub', 'trg_gl_control_arc', 'trg_gl_control_api') AND NOT tgisinternal",
+      "expect": 6
+    },
+    {
+      "name": "a receipt identity can never post twice (unique constraint)",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'homeowner_receipt_identities_unique'",
+      "expect": 1
+    }
+  ]
+}

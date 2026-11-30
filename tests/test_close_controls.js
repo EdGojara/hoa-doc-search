@@ -80,6 +80,18 @@ const cg2410 = clean(); cg2410.ar.reconciliation.prepaid = { subledger_cents: 74
 check('Canyon Gate 9/30: current $7,432.61 + former $4,707.28 = 2400 $9,189.05 + 2410 $2,950.84: AR-02 PASS', by(evaluateClose(cg2410).results, 'AR-02').status === 'PASS' && /2410/.test(by(evaluateClose(cg2410).results, 'AR-02').explanation));
 check('owner credit balances are listed separately (AR-03)', by(ok.results, 'AR-03').count === 1);
 check('AR aging failing to compute is a BLOCK, never a silent pass', by(evaluateClose({ ...clean(), ar: { error: 'boom' } }).results, 'AR-01').status === 'BLOCK');
+// The dated subsidiary-ledger invariant (control accounts, 2026-11-28): AR and prepaid separately, former owners, detail.
+const tieOf = (g, sub, accounts) => ({ accounts, gl_cents: g, subledger_cents: sub, difference_cents: g - sub, ties: g === sub });
+const invOk = () => ({ as_of: '2026-09-30', ar: tieOf(222051, 222051, ['1300']), prepaid: tieOf(-25303, -25303, ['2400']), former: tieOf(0, 0, []), total: tieOf(196748, 196748, ['1300', '2400']),
+  unsupported_lines: [], unsupported_cents: 0, owner_exceptions: [], classification_moves: [], owners_in_credit: [{ tenure_id: 't', cents: -100 }] });
+const withInv = (inv) => ({ ...clean(), ar: { as_of: inv.as_of, invariant: inv, summary: 'x' } });
+check('invariant ties: AR-01 and AR-02 PASS separately; AR-05 PASS', ['AR-01', 'AR-02', 'AR-05'].every((c) => by(evaluateClose(withInv(invOk())).results, c).status === 'PASS'));
+const invMis = invOk(); invMis.ar = tieOf(228132, 228981, ['1300']); invMis.prepaid = tieOf(-25303, -26152, ['2400']);
+invMis.classification_moves = [{ tenure_id: 't', debit_position: 'receivable', credit_position: 'prepaid', amount_cents: 849 }];
+check('owner credits inside AR (classification): AR-01 and AR-02 both BLOCK, and the action forbids a balancing entry', by(evaluateClose(withInv(invMis)).results, 'AR-01').status === 'BLOCK' && by(evaluateClose(withInv(invMis)).results, 'AR-02').status === 'BLOCK'
+  && /balancing entry/.test(by(evaluateClose(withInv(invMis)).results, 'AR-01').action) && by(evaluateClose(withInv(invMis)).results, 'AR-05').status === 'BLOCK');
+const invUns = invOk(); invUns.unsupported_lines = [{ reference: 'JE-1', position: 'prepaid', unsupported_cents: -5000 }]; invUns.unsupported_cents = -5000;
+check('a control line without owner detail: AR-05 BLOCK even when the totals tie', by(evaluateClose(withInv(invUns)).results, 'AR-05').status === 'BLOCK' && by(evaluateClose(withInv(invUns)).results, 'AR-01').status === 'PASS');
 const apOff = clean(); apOff.ap.gl_ap_cents = 43715;   // LOPF: the stray $3,409.50 debit in 2000
 check('open AP ≠ GL 2000: AP-01 BLOCK with the difference ($3,409.50 LOPF shape)', by(evaluateClose(apOff).results, 'AP-01').status === 'BLOCK' && by(evaluateClose(apOff).results, 'AP-01').amount_cents === 3410);
 const held = clean(); held.ap.held = [{ id: 'h', vendor: 'Lake Pro', vendor_invoice_number: '9', total_cents: 1000, status: 'on_hold' }];
@@ -101,10 +113,49 @@ check('no homeowner feed covering the month: DATA-01 BLOCK, even though every GL
 check('a manual one-off row or the conversion opening is not a feed (the 10/1 manual payoff does not satisfy September)', /not a feed/.test(d1.explanation));
 const reverted = clean(); reverted.sources.homeowner.batches[0].status = 'reverted';
 check('a reverted import does not count', by(evaluateClose(reverted).results, 'DATA-01').status === 'BLOCK');
-const nativeOk = clean(); nativeOk.sources.homeowner = { applies: true, batches: [], mode: 'native', assessment_revenue_cents: 1324125, receipt_entries: 41 };
-check('native billing: assessment revenue AND receipts posted in the month satisfies the feed', by(evaluateClose(nativeOk).results, 'DATA-01').status === 'PASS');
-const cgShape = clean(); cgShape.sources.homeowner = { applies: true, batches: [], mode: 'native', assessment_revenue_cents: 0, receipt_entries: 41 };
-check('Canyon Gate shape: receipts but $0 assessment revenue in the month is a BLOCK', by(evaluateClose(cgShape).results, 'DATA-01').status === 'BLOCK' && /no assessment revenue/.test(by(evaluateClose(cgShape).results, 'DATA-01').explanation));
+// Native books (Ed 2026-11-30): trustEd keeps the homeowner books, so DATA-01 checks the month's charges and receipts
+// are complete in trustEd's own records, not that an external feed was loaded.
+const HC = require('../lib/close/homeowner_completeness');
+const nat = (o = {}) => ({ applies: true, batches: [], mode: 'native',
+  charges: { assessment_revenue_cents: 3247483, billing_entries: [], schedules: [{ id: 's1', description: '2026 assessments', scheduled_cents: 3247483, posted_cents: 3247483 }], late_fee: { enabled: false, policy: false }, ...(o.charges || {}) },
+  receipts: { owner_receipts: 2, owner_receipt_cents: 18540, with_identity: 0, payouts: [{ id: 'p1', trxn_date: '2026-09-04', account_ref: '2000001', amount_cents: 15000, matched: 'owner_receipt' }],
+    checks: [], unidentified_balance_cents: 12190, unidentified_configured: true, ...(o.receipts || {}) } });
+const nativeOk = clean(); nativeOk.sources.homeowner = nat();
+const nOk = by(evaluateClose(nativeOk).results, 'DATA-01');
+check('native books: the month\'s assessment recognition posted and every processor payment recorded PASSes, with no external feed', nOk.status === 'PASS' && /charges and receipts are complete/.test(nOk.explanation) && /AR-01/.test(nOk.explanation), nOk.explanation);
+const noCharge = clean(); noCharge.sources.homeowner = nat({ charges: { assessment_revenue_cents: 0, schedules: [] } });
+check('native books: no assessment billing or recognition in the month is a BLOCK', by(evaluateClose(noCharge).results, 'DATA-01').status === 'BLOCK' && /no assessment billing or recognition/.test(by(evaluateClose(noCharge).results, 'DATA-01').explanation));
+const behindSch = clean(); behindSch.sources.homeowner = nat({ charges: { schedules: [{ id: 's1', description: '2026 assessments', scheduled_cents: 3247483, posted_cents: 0 }] } });
+check('native books: an assessment recognition due in the month but not posted is a BLOCK', by(evaluateClose(behindSch).results, 'DATA-01').status === 'BLOCK' && /not posted/.test(by(evaluateClose(behindSch).results, 'DATA-01').explanation));
+const lateFee = clean(); lateFee.sources.homeowner = nat({ charges: { late_fee: { enabled: true, policy: true, approved: true, amount_cents: 1000, run: null } } });
+check('native books: a board-approved late fee with no posted run is a BLOCK', by(evaluateClose(lateFee).results, 'DATA-01').status === 'BLOCK' && /late-fee run/.test(by(evaluateClose(lateFee).results, 'DATA-01').explanation));
+const missPay = clean(); missPay.sources.homeowner = nat({ receipts: { payouts: [{ id: 'p2', trxn_date: '2026-09-14', account_ref: '2000002', amount_cents: 13300, matched: null }] } });
+check('native books: a processor payment not recorded as an owner receipt (nor classified) is a BLOCK naming it', by(evaluateClose(missPay).results, 'DATA-01').status === 'BLOCK' && /2000002 \$133\.00/.test(by(evaluateClose(missPay).results, 'DATA-01').explanation));
+const unrec = clean(); unrec.sources.homeowner = nat(); unrec.bank.rec_items = [{ id: 'bi', reconciliation_id: 'r1', category: 'bank_only', amount_cents: 7300, date_ref: '2026-09-30', description: 'PROPAY TRANSFER' }];
+check('native books: an unrecorded deposit on the month\'s reconciliation is a BLOCK', by(evaluateClose(unrec).results, 'DATA-01').status === 'BLOCK' && /bank deposit/.test(by(evaluateClose(unrec).results, 'DATA-01').explanation));
+const since = clean(); since.sources.homeowner = nat({ receipts: { bank_unrecorded: [{ id: 'bs', date: '2026-09-23', amount_cents: 40000, description: 'IOLTA', recorded_since: 'JE-2026-00967' }] } });
+const sinceR = by(evaluateClose(since).results, 'DATA-01');
+check('native books: a deposit a stale reconciliation lists as unrecorded but now in the GL is not a missing receipt (named, routed to CASH-01)', sinceR.status === 'PASS' && /JE-2026-00967/.test(sinceR.explanation) && /CASH-01/.test(sinceR.explanation), sinceR.explanation);
+const fee = clean(); fee.sources.homeowner = nat(); fee.bank.rec_items = [{ id: 'bf', reconciliation_id: 'r1', category: 'bank_only', amount_cents: -1500, description: 'SERVICE CHARGE' }];
+check('native books: an unrecorded bank FEE is CASH-01\'s, not a missing homeowner receipt', by(evaluateClose(fee).results, 'DATA-01').status === 'PASS');
+check('modeFor: books in trustEd from an 8/1 cutover are native for September, import for July, and an explicit requirement wins',
+  HC.modeFor({ books_of_record: 'trusted', gl_cutover_date: '2026-08-01' }, { period_end: '2026-09-30' }) === 'native'
+  && HC.modeFor({ books_of_record: 'trusted', gl_cutover_date: '2026-08-01' }, { period_end: '2026-07-31' }) === 'import'
+  && HC.modeFor({ books_of_record: 'vantaca', gl_cutover_date: '2026-08-01' }, { period_end: '2026-09-30' }) === 'import'
+  && HC.modeFor({ books_of_record: 'trusted', gl_cutover_date: '2026-08-01' }, { period_end: '2026-09-30' }, { config: { mode: 'import' } }) === 'import');
+const m = HC.matchReceipts({
+  payouts: [{ id: 'a', trxn_date: '2026-09-04', payout_date: '2026-09-09', account_ref: '2001', amount_cents: 15000 },
+    { id: 'b', trxn_date: '2026-09-06', payout_date: '2026-09-11', account_ref: '2002', amount_cents: 3540 },
+    { id: 'c', trxn_date: '2026-09-14', payout_date: '2026-09-16', account_ref: '2003', amount_cents: 13300 },
+    { id: 'd', trxn_date: '2026-09-20', payout_date: '2026-09-22', account_ref: '2004', amount_cents: 9900 },
+    { id: 'e', trxn_date: '2026-09-21', payout_date: '2026-09-23', account_ref: '2005', amount_cents: 15000 }],
+  ownerReceipts: [{ id: 'r1', vantaca_account_id: '2001', transaction_date: '2026-09-04', amount_cents: -15000 },
+    { id: 'r2', vantaca_account_id: '2009', transaction_date: '2026-09-06', amount_cents: -3540 }],
+  identities: [{ source_reference: 'vantaca_payout:c', homeowner_transaction_id: 'r3' }],
+  unidentifiedCredits: [{ id: 'u1', amount_cents: 9900, posting_date: '2026-09-22', reference: 'JE-U' }] });
+const got = Object.fromEntries(m.payouts.map((p) => [p.id, p.matched]));
+check('matchReceipts: exact owner row (account, amount, date), identity, unidentified credit; a wrong-account row and a reused row never match',
+  got.a === 'owner_receipt' && got.b === null && got.c === 'identity' && got.d === 'unidentified' && got.e === null, JSON.stringify(got));
 const noHo = clean(); noHo.sources.homeowner = { applies: false };
 check('no homeowner ledger at all: the feed is not required', by(evaluateClose(noHo).results, 'DATA-01').status === 'PASS');
 const noStmt = clean(); noStmt.bank.statements = [stmt('a1', '2026-08-29')];

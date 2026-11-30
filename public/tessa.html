@@ -1140,6 +1140,16 @@ async function askTessa(extra){
 function renderAsk(j){
   const to = j.to || [], cc = j.cc || [], q = j.questions || [];
   let h = '<div style="margin-top:14px;border-top:1px solid var(--line);padding-top:12px;">';
+  // A question she answered from the records (nothing drafted or staged).
+  if(j.answered){
+    h += '<div style="margin-bottom:10px;padding:9px 11px;background:#f8fafc;border:1px solid var(--line);border-radius:8px;">'
+       + '<div style="white-space:pre-wrap;font-size:14px;color:var(--ink);">'+esc(j.answer||'')+'</div>'
+       + ((j.asked||[]).length ? '<div class="note" style="margin-top:6px;">Asked '+j.asked.map(function(a){ return esc(a.teammate)+(a.resolved?' (answered)':' (still open)'); }).join(', ')+'</div>' : '')
+       + (!j.resolved && (j.needs||[]).length ? '<div class="note" style="margin-top:4px;">Still open: '+esc(j.needs.join('; '))+(j.tracked?' (tracked as open work)':'')+'</div>' : '')
+       + '</div></div>';
+    $('askOut').innerHTML = h;
+    return;
+  }
 
   // Contacts she added to your book (findable next time too).
   if((j.created_contacts||[]).length){

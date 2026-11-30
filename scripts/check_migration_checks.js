@@ -16,7 +16,15 @@ const DIR = path.join(__dirname, '..', 'migrations');
 const FIRST = 469;
 const files = fs.readdirSync(DIR).filter((f) => /^\d{3}_[a-z0-9_]+\.sql$/.test(f) && Number(f.slice(0, 3)) >= FIRST).sort();
 const problems = [];
+// Superseded files (migrations/SUPERSEDED.json) are never applied: not linted as pending work, but
+// each must name a replacement that exists.
+const SUPERSEDED = require('../lib/migrations/superseded').load(DIR);
+for (const [f, s] of Object.entries(SUPERSEDED)) {
+  if (!fs.existsSync(path.join(DIR, f))) problems.push(`SUPERSEDED.json: ${f} is not a migration file`);
+  if (!fs.existsSync(path.join(DIR, s.superseded_by))) problems.push(`SUPERSEDED.json: ${f} names ${s.superseded_by}, which does not exist`);
+}
 for (const f of files) {
+  if (SUPERSEDED[f]) continue;
   try { loadMigration(f, DIR, { normalizeLineEndings: true }); } catch (e) { problems.push(`${f}: ${e.message}`); }
 }
 // Declared objects (Ed 2026-10-12, migration 513 VERIFY_FAILED on an undeclared

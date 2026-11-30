@@ -195,6 +195,34 @@ router.get('/:communityId/journal-entries', async (req, res) => {
 });
 
 // ----------------------------------------------------------------------------
+// The journal entry register (Ed 2026-11-28, lib/accounting/journal_register): every posted entry with its
+// accounts, amounts, explanation, supporting documents, the responsible AI employee, the authority used
+// (standing authority, owner authorization by email or chat, in-app, module) and its correction links.
+// Read only; staff-scoped like every /api/gl path. The page: /admin/journal-register.
+//   GET /:communityId/journal-register?from=YYYY-MM-DD&to=YYYY-MM-DD[&authority=..][&persona=kat][&format=csv]
+// ----------------------------------------------------------------------------
+router.get('/:communityId/journal-register', async (req, res) => {
+  try {
+    const JR = require('../lib/accounting/journal_register');
+    const iso = (v) => (v && /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? String(v) : null);
+    if ((req.query.from && !iso(req.query.from)) || (req.query.to && !iso(req.query.to))) return res.status(400).json({ error: 'dates_must_be_YYYY-MM-DD' });
+    const authority = ['standing', 'owner_chat', 'owner_email', 'owner_grant', 'in_app', 'module', 'run'].includes(String(req.query.authority || '')) ? String(req.query.authority) : null;
+    const persona = /^[a-z]{2,20}$/i.test(String(req.query.persona || '')) ? String(req.query.persona) : null;
+    const rows = await JR.register(supabase, { community_id: req.params.communityId, from: iso(req.query.from), to: iso(req.query.to), authority, persona });
+    if (String(req.query.format || '') === 'csv') {
+      res.set('Content-Type', 'text/csv; charset=utf-8');
+      res.set('Content-Disposition', `attachment; filename="journal-register-${String(req.params.communityId).slice(0, 8)}-${iso(req.query.from) || 'all'}-${iso(req.query.to) || 'all'}.csv"`);
+      return res.send(JR.csv(rows));
+    }
+    res.json({ entries: rows, count: rows.length });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[gl] journal-register failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// ----------------------------------------------------------------------------
 // Rolling N-month income statement (Ed's own-review tool). JSON by default;
 // ?format=html returns a printable report with each P&L account as monthly
 // columns and any ZERO month flagged (a data gap, or the pre-cutover boundary).
@@ -220,17 +248,23 @@ router.get('/:communityId/rolling-income-statement', async (req, res) => {
     const cf = data.carryforward || {};
     const showCarry = !!(cf.revenue_cents || cf.expense_cents);
     const carryHead = showCarry ? `<th class="cf" title="${esc((cf.included_in_total[0] || {}).label || '')}">Opening YTD (prior system)</th>` : '';
+    // Prior-period corrections (conversion re-posts, prior-period entries) are their own column, as in
+    // budget vs actual; month columns are each month's own activity (lib/accounting/gl_activity.js).
+    const pp = data.prior_period || {};
+    const showPrior = !!(pp.revenue_cents || pp.expense_cents);
+    const priorHead = showPrior ? '<th class="cf" title="Activity of an earlier period recorded later (conversion re-posts, prior-period entries)">Prior-period adj.</th>' : '';
+    const priorTot = { revenue_cents: pp.revenue_cents || 0, expense_cents: pp.expense_cents || 0, net_cents: pp.net_cents || 0 };
     const cls = (m) => (na.has(m) ? 'na' : zero.has(m) ? 'z' : '');
     const cell = (m, v) => (na.has(m) ? (v ? `${fmt(v)}*` : 'n/a') : (v ? fmt(v) : '·'));
-    const th = data.months.map((m) => `<th class="${cls(m)}">${mLabel(m)}</th>`).join('') + carryHead;
-    const rowHtml = (r) => `<tr><td class="acct">${esc(r.account_number)} ${esc(r.account_name)}</td>${data.months.map((m) => `<td class="${cls(m)}">${cell(m, r.by_month[m])}</td>`).join('')}${showCarry ? `<td class="cf">${r.carryforward_cents ? fmt(r.carryforward_cents) : '·'}</td>` : ''}<td class="tot">${fmt(r.total_cents)}</td></tr>`;
+    const th = data.months.map((m) => `<th class="${cls(m)}">${mLabel(m)}</th>`).join('') + priorHead + carryHead;
+    const rowHtml = (r) => `<tr><td class="acct">${esc(r.account_number)} ${esc(r.account_name)}</td>${data.months.map((m) => `<td class="${cls(m)}">${cell(m, r.by_month[m])}</td>`).join('')}${showPrior ? `<td class="cf">${r.prior_period_cents ? fmt(r.prior_period_cents) : '·'}</td>` : ''}${showCarry ? `<td class="cf">${r.carryforward_cents ? fmt(r.carryforward_cents) : '·'}</td>` : ''}<td class="tot">${fmt(r.total_cents)}</td></tr>`;
     const sumG = (groups) => groups.reduce((t, g) => t + g.subtotal_total, 0);
-    const totals = { revenue_cents: sumG(data.revenue_groups), expense_cents: sumG(data.expense_groups) }; totals.net_cents = totals.revenue_cents - totals.expense_cents;
+    const totals = data.totals || { revenue_cents: sumG(data.revenue_groups), expense_cents: sumG(data.expense_groups), net_cents: sumG(data.revenue_groups) - sumG(data.expense_groups) };
     const carryTot = { revenue_cents: cf.revenue_cents || 0, expense_cents: cf.expense_cents || 0, net_cents: cf.net_cents || 0 };
-    const totRow = (label, key, cls2) => `<tr class="${cls2}"><td class="acct">${label}</td>${data.monthly.map((m) => `<td class="${cls(m.month)}">${m[key] === null ? 'n/a' : fmt(m[key])}</td>`).join('')}${showCarry ? `<td class="cf">${fmt(carryTot[key])}</td>` : ''}<td class="tot">${fmt(totals[key])}</td></tr>`;
-    const groupHtml = (grp) => `<tr class="grp"><td class="acct">${esc(grp.group)}</td>${data.months.map(() => '<td></td>').join('')}${showCarry ? '<td></td>' : ''}<td></td></tr>`
+    const totRow = (label, key, cls2) => `<tr class="${cls2}"><td class="acct">${label}</td>${data.monthly.map((m) => `<td class="${cls(m.month)}">${m[key] === null ? 'n/a' : fmt(m[key])}</td>`).join('')}${showPrior ? `<td class="cf">${fmt(priorTot[key])}</td>` : ''}${showCarry ? `<td class="cf">${fmt(carryTot[key])}</td>` : ''}<td class="tot">${fmt(totals[key])}</td></tr>`;
+    const groupHtml = (grp) => `<tr class="grp"><td class="acct">${esc(grp.group)}</td>${data.months.map(() => '<td></td>').join('')}${showPrior ? '<td></td>' : ''}${showCarry ? '<td></td>' : ''}<td></td></tr>`
       + grp.accounts.map(rowHtml).join('')
-      + `<tr class="sub"><td class="acct">Total ${esc(grp.group)}</td>${data.months.map((m) => `<td class="${cls(m)}">${na.has(m) && !grp.subtotal_by_month[m] ? 'n/a' : fmt(grp.subtotal_by_month[m] || 0)}</td>`).join('')}${showCarry ? `<td class="cf">${fmt(grp.accounts.reduce((t, a) => t + (a.carryforward_cents || 0), 0))}</td>` : ''}<td class="tot">${fmt(grp.subtotal_total)}</td></tr>`;
+      + `<tr class="sub"><td class="acct">Total ${esc(grp.group)}</td>${data.months.map((m) => `<td class="${cls(m)}">${na.has(m) && !grp.subtotal_by_month[m] ? 'n/a' : fmt(grp.subtotal_by_month[m] || 0)}</td>`).join('')}${showPrior ? `<td class="cf">${fmt(grp.subtotal_prior_period || 0)}</td>` : ''}${showCarry ? `<td class="cf">${fmt(grp.accounts.reduce((t, a) => t + (a.carryforward_cents || 0), 0))}</td>` : ''}<td class="tot">${fmt(grp.subtotal_total)}</td></tr>`;
     const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(comm ? comm.name : '')} — Rolling ${months}-Month Income Statement</title>
 <style>body{font:13px -apple-system,Arial,sans-serif;color:#0B1D34;margin:24px;}h1{font-size:18px;margin:0 0 2px;}.sub{color:#6b7a8d;margin:0 0 16px;}
 .wrap{overflow-x:auto;border:1px solid #e3e8ef;border-radius:8px;}table{border-collapse:collapse;white-space:nowrap;}
@@ -245,10 +279,10 @@ tr.grp td.acct{font-weight:700;padding-top:12px;color:#0B1D34;} tr.sub td{font-w
 ${na.size ? `<div class="flag" style="background:#f3f4f6;color:#374151;">${esc(data.not_available_label || 'Not available in TrustEd')}: ${[...na].map(mLabel).join(', ')}. Monthly detail before the conversion cutover is in the prior system${showCarry ? `; ${esc((cf.included_in_total[0] || {}).label || 'the opening YTD activity')} is shown in its own column and included in the total` : ''}.${data.monthly.some((m) => m.status === 'not_available' && (m.native_revenue_cents || m.native_expense_cents)) ? ' * = trustEd activity dated in a not-available month, shown and counted, never hidden.' : ''}</div>` : ''}
 <div class="${data.zero_months.length ? 'flag' : 'flag ok'}">${data.zero_months.length ? `${data.zero_months.length} month(s) with zero activity: ${data.zero_months.map(mLabel).join(', ')} — pre-cutover boundary if before the community's migration, otherwise a data gap to investigate.` : 'Every month has activity — no gaps.'}</div>
 <div class="wrap"><table><thead><tr><th>Account</th>${th}<th class="tot">Total</th></tr></thead><tbody>
-<tr class="section"><td class="acct">REVENUE</td>${data.months.map(() => '<td></td>').join('')}<td></td></tr>
+<tr class="section"><td class="acct">REVENUE</td>${data.months.map(() => '<td></td>').join('')}${showPrior ? '<td></td>' : ''}${showCarry ? '<td></td>' : ''}<td></td></tr>
 ${data.revenue_groups.map(groupHtml).join('')}
 ${totRow('Total Revenue', 'revenue_cents', 'section')}
-<tr class="section"><td class="acct">EXPENSE</td>${data.months.map(() => '<td></td>').join('')}<td></td></tr>
+<tr class="section"><td class="acct">EXPENSE</td>${data.months.map(() => '<td></td>').join('')}${showPrior ? '<td></td>' : ''}${showCarry ? '<td></td>' : ''}<td></td></tr>
 ${data.expense_groups.map(groupHtml).join('')}
 ${totRow('Total Expense', 'expense_cents', 'section')}
 ${totRow('NET INCOME', 'net_cents', 'net')}
@@ -981,7 +1015,9 @@ router.get('/:communityId/ap-aging/vendor/:vendorId', async (req, res) => {
       : await _fetchAll('ap_invoices',
           'id, vendor_invoice_number, invoice_date, due_date, total_cents, amount_paid_cents, status',
           { community_id: req.params.communityId, vendor_id: req.params.vendorId });
-    const rows = invoices.filter((i) => (Number(i.total_cents) - Number(i.amount_paid_cents)) > 0 && (asOf < _today() || !['paid', 'voided'].includes(i.status))).map((i) => ({
+    // A past as_of also lists the vendor's unapplied prepayments (negative rows, lib/accounting/ap_as_of.js).
+    const rows = invoices.filter((i) => (i.kind === 'vendor_prepayment' || (Number(i.total_cents) - Number(i.amount_paid_cents)) > 0) && (asOf < _today() || !['paid', 'voided'].includes(i.status))).map((i) => ({
+      kind: i.kind || 'invoice',
       invoice_number: i.vendor_invoice_number, invoice_date: i.invoice_date, due_date: i.due_date,
       total_cents: Number(i.total_cents), balance_cents: Number(i.total_cents) - Number(i.amount_paid_cents),
       days_past_due: Math.max(0, Math.floor((Date.parse(asOf) - Date.parse(String(i.due_date || '').slice(0, 10))) / 86400000)),

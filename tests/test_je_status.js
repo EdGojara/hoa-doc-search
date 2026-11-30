@@ -77,7 +77,7 @@ t('any other status (e.g. a future superseded) does not count', () => {
 
 t('every balance surface uses the shared rule (no private status filter left)', () => {
   const root = path.resolve(__dirname, '..');
-  const files = ['lib/accounting/financial_statements.js', 'api/books.js', 'api/bank_rec.js', 'api/checks.js', 'lib/askEdTools.js'];
+  const files = ['lib/accounting/gl_activity.js', 'api/books.js', 'api/bank_rec.js', 'api/checks.js', 'lib/askEdTools.js'];
   for (const f of files) {
     const src = fs.readFileSync(path.join(root, f), 'utf8');
     assert.ok(src.includes('countsInGl'), `${f} does not use countsInGl`);

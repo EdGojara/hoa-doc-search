@@ -32,7 +32,8 @@ const aug = computeInterest({ rows, tenures: ten, properties: props, runDate: '2
 const it = (r, tid) => r.items.find((i) => i.tenure_id === tid);
 check('10% / 12 on assessment principal only (never on prior interest or late fees): $1,425 -> $11.88', it(aug, 't1').interest_cents === 1188 && it(aug, 't1').eligible_principal_cents === 142500);
 check('a former owner is never charged; the new owner of the lot has no principal of its own', !it(aug, 't3old') && !it(aug, 't3'));
-check('attorney fees and a payment plan are exceptions (proposed, not charged by default)', it(aug, 't2').exception && it(aug, 't4').exception && !it(aug, 't1').exception);
+check('attorney fees are an exception (proposed, not charged by default)', it(aug, 't2').exception && !it(aug, 't1').exception);
+check('a payment plan is charged under the policy (Ed 2026-11-29): flagged, not an exception', !it(aug, 't4').exception && it(aug, 't4').flags.some((f) => f.code === 'payment_plan') && it(aug, 't4').interest_cents > 0);
 check('a brought-forward balance with no owner is ignored, not an unmatched receipt', aug.unmatched.length === 0);
 const sep = computeInterest({ rows, tenures: ten, properties: props, runDate: '2026-09-01', cutoverDate: '2026-08-01', settings: S });
 check('receipts before the run date apply to delinquent assessments first: $1,425 - $500 = $925 -> $7.71', it(sep, 't1').eligible_principal_cents === 92500 && it(sep, 't1').interest_cents === 771);
@@ -60,5 +61,29 @@ check('the newest receipt on or before the run date is reported (the incomplete-
     && src.includes("code: 'bank_not_reconciled', severity: 'blocking'") && src.includes("code: 'payment_history_unverified', severity: 'blocking'"));
 }
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+// The posting guard: an earlier month's correction posted inside this month is not this month's interest.
+(async () => {
+  process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost'; process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'test';
+  const { postInterest } = require('../lib/ar/monthly_interest');
+  const fake = (rows) => ({ from(t) { const b = {};
+    for (const m of ['select', 'eq', 'neq', 'like', 'gte', 'lt', 'in', 'limit']) b[m] = () => b;
+    b.single = () => b;
+    b.then = (res, rej) => {
+      let out;
+      if (t === 'communities') out = { data: { management_company_id: 'm', account_code: 'WV' }, error: null };
+      else if (t === 'journal_entries') out = { data: [], error: null };
+      else if (t === 'homeowner_transactions') out = { data: rows, error: null };
+      else return Promise.reject(new Error('STOP_AFTER_GUARD')).then(res, rej);
+      return Promise.resolve(out).then(res, rej);
+    };
+    return b; } });
+  const args = { community_id: 'c1', run_date: '2026-11-01', items: [{ property_id: 'p1', interest_cents: 121 }], settings: { rate_bps: 1000, grace_days: 0 }, actor: 'test' };
+  let e1 = null; try { await postInterest(fake([{ id: 'x', property_id: 'p1', corrects_month: '2026-08' }]), args); } catch (e) { e1 = e; }
+  check('an August correction posted in November does not block November interest', e1 && /STOP_AFTER_GUARD/.test(e1.message), e1 && e1.message);
+  let e2 = null; try { await postInterest(fake([{ id: 'y', property_id: 'p1', corrects_month: null }]), args); } catch (e) { e2 = e; }
+  check('real November interest already posted still blocks a second posting', e2 && e2.code === 'duplicate', e2 && e2.message);
+  let e3 = null; try { await postInterest(fake([{ id: 'z', property_id: 'p1', corrects_month: '2026-11' }]), args); } catch (e) { e3 = e; }
+  check('a November correction counts as November interest', e3 && e3.code === 'duplicate', e3 && e3.message);
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

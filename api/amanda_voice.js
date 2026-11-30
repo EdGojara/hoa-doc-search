@@ -96,16 +96,17 @@ function sessionVoice(auditionKey, canonicalId, conv = amandaConversationModel()
   if (!a) return { error: 'unknown_audition' };
   return { voiceId: a.voice_id, ttsModel: a.tts_model, expressive: !!a.expressive, audition: { key, name: a.name, tts_model: a.tts_model, expressive: !!a.expressive } };
 }
+// Community names for the recognizer (lib/amanda/voice_elevenlabs asrKeywords), read once per 10 minutes.
+let _names = { at: 0, list: [] };
+async function communityNames(supabase) {
+  if (Date.now() - _names.at < 10 * 60 * 1000) return _names.list;
+  const { data, error } = await supabase.from('communities').select('name').order('name').limit(200);
+  if (error) { console.warn('[amanda.voice] community names unavailable:', error.message); return _names.list; }
+  _names = { at: Date.now(), list: (data || []).map((c) => c.name) };
+  return _names.list;
+}
 function ownerOf(u) { return { user_id: u.user.id, email: u.email, name: u.full_name || null }; }
 
-// The greeting is deterministic (no model call): what changed since last time, from the briefing.
-function greeting(st) {
-  const first = String((st.owner.name || 'Ed').split(' ')[0]);
-  const b = st.briefing.text || '';
-  const m = /FINISHED WORK YOU HAVE NOT REPORTED TO HIM YET: (\d+)/.exec(b);
-  if (m && Number(m[1]) > 0) return `Hi ${first}. ${Number(m[1]) === 1 ? 'One thing' : 'A few things'} finished since we last talked. Want the rundown, or something else first?`;
-  return `Hi ${first}, it's Amanda. What's on your mind?`;
-}
 
 // ---- owner routes -------------------------------------------------------------------
 router.get('/status', express.json(), async (req, res) => {
@@ -131,6 +132,10 @@ router.get('/status', express.json(), async (req, res) => {
       } catch (e) { out.audition = { ok: false, code: e.code || null, error: e.message }; }
     }
   }
+  // ?compare=1: the shared agent's and the (retired) audition agent's full voice settings, read only.
+  if (out.key && req.query && req.query.compare) {
+    try { out.compare = await Promise.all([V.AGENT_NAME, V.AUDITION_AGENT_NAME].map((n) => V.describeAgentByName(n))); } catch (e) { out.compare = { error: e.message }; }
+  }
   res.json(out);
 });
 
@@ -150,17 +155,19 @@ router.post('/session', express.json({ limit: '16kb' }), async (req, res) => {
     if (audition) console.log('[amanda.voice] voice audition session', JSON.stringify({ audition: audition.key, tts_model: ttsModel }));
     const brainUrl = `${baseUrl(req)}/api/amanda/voice/llm`;
     const [agent, started] = await Promise.all([
-      V.ensureAgent({ brainUrl, voiceId, ttsModel, audition: !!audition, expressive: !!expressive }).then((a) => { timings.agent_ms = a.ms; return a; }),
+      communityNames(supabase).then((keywords) => V.ensureAgent({ brainUrl, voiceId, ttsModel, audition: !!audition, expressive: !!expressive, keywords, tuning: audition ? {} : { similarity_boost: amandaConversationModel().similarity_boost, speculative_turn: amandaConversationModel().speculative_turn } })).then((a) => { timings.agent_ms = a.ms; return a; }),
       C.startConversation(supabase, { owner, channel: 'voice', provider: 'elevenlabs' }).then((s) => { timings.briefing_ms = s.briefing_ms; return s; }),
     ]);
-    const tok = await V.conversationToken(agent.agent_id);
-    timings.token_ms = tok.ms;
+    // The opening line is generated from the conversation's own context while the token is fetched.
+    const g0 = Date.now();
+    const [tok, first] = await Promise.all([V.conversationToken(agent.agent_id), C.openingLine(anthropic(), C.peekState(started.session.id))]);
+    timings.token_ms = tok.ms; timings.opening_ms = Date.now() - g0;
     if (tok.conversation_id) await supabase.from('claire_sessions').update({ provider_conversation_id: tok.conversation_id }).eq('id', started.session.id);
     const st = C.peekState(started.session.id);
     timings.total_ms = Date.now() - t0;
     st.startTimings = timings;
     console.log('[amanda.voice] session started', JSON.stringify({ session_id: started.session.id, ...timings, briefing_errors: Object.keys(started.briefing_errors || {}) }));
-    res.json({ ok: true, audition, voice: { tts_model: ttsModel, expressive: !!expressive }, session_id: started.session.id, conversation_token: tok.token, session_token: signToken({ sid: started.session.id, uid: owner.user_id, ex: !!expressive }), first_message: greeting(st), timings, briefing_incomplete: Object.keys(started.briefing_errors || {}) });
+    res.json({ ok: true, audition, voice: { tts_model: ttsModel, expressive: !!expressive }, session_id: started.session.id, conversation_token: tok.token, session_token: signToken({ sid: started.session.id, uid: owner.user_id, ex: !!expressive }), first_message: first, timings, briefing_incomplete: Object.keys(started.briefing_errors || {}) });
   } catch (e) {
     const code = e.code === 'migration_pending' ? 409 : e.code === 'permission' ? 502 : e.code === 'not_configured' ? 503 : 500;
     if (e.code === 'permission') e.message = `ElevenLabs refused the request. The server's ElevenLabs key needs the "ElevenLabs Agents" write permission. (${e.message})`;
@@ -310,4 +317,4 @@ function aggregateMetrics(rows) {
 }
 
 module.exports = router;
-module.exports._test = { signToken, verifyToken, aggregateMetrics, sanitizeClientMetrics, greeting, sessionVoice, AUDITION_VOICES, ADOPTED_AUDITIONS };
+module.exports._test = { signToken, verifyToken, aggregateMetrics, sanitizeClientMetrics, sessionVoice, AUDITION_VOICES, ADOPTED_AUDITIONS };

@@ -5,7 +5,7 @@ const B = require('../lib/banking/monthly_rec');
 let pass = 0, fail = 0;
 const check = (name, ok, info) => { if (ok) { pass++; console.log('  ✓ ' + name); } else { fail++; console.log('  ✗ ' + name + (info ? ' :: ' + info : '')); } };
 
-const opening = { as_of_date: '2026-07-31', bank_balance_cents: 5000000, book_balance_cents: 5000000, outstanding_checks: [], deposits_in_transit: [] };
+const opening = { source: 'Synthetic 7/31 bank reconciliation (test fixture)', as_of_date: '2026-07-31', bank_balance_cents: 5000000, book_balance_cents: 5000000, outstanding_checks: [], deposits_in_transit: [] };
 const openGl = { id: 'g0', je_id: 'j0', reference: 'OPEN', posting_date: '2026-07-31', amount_cents: 5000000, memo: 'Opening', description: 'Opening', source_module: 'opening_entry' };
 const gl = (id, ref, date, cents, desc) => ({ id, je_id: 'je-' + id, reference: ref, posting_date: date, amount_cents: cents, memo: desc, description: desc, source_module: 'payment_intake' });
 const run = ({ glLines, bankTxns, end }) => B.reconcileAccountMonth({ account: { id: 'opr', label: 'Operating 2449', gl_account_number: '1000' }, period_start: '2026-09-01', period_end: '2026-09-30', opening,

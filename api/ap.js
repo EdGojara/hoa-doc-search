@@ -1180,12 +1180,91 @@ router.post('/invoices/:id/add-convenience-fee', express.json(), async (req, res
     try { const { resolveUserRole } = require('./users'); const ctx = await resolveUserRole(req); by = (ctx && ctx.user && (ctx.user.full_name || ctx.user.email)) || 'staff'; } catch (_) {}
     const amountCents = (req.body && Number(req.body.amount_cents)) || 0;   // 0 = use vendor setting / $1
     const { addConvenienceFeeToInvoice } = require('../lib/ap/add_convenience_fee');
-    const out = await addConvenienceFeeToInvoice(supabase, { invoiceId: id, amountCents, by });
+    const out = await addConvenienceFeeToInvoice(supabase, { invoiceId: id, amountCents, by, confirmNotIncluded: !!(req.body && req.body.confirm_not_included), evidence: (req.body && req.body.evidence) || null });
     if (!out.ok) return res.status(out.error === 'not_found' ? 404 : 400).json({ error: out.error });
     res.json(out);
   } catch (err) {
     console.error('[ap] add convenience fee failed:', err.message);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /vendor-credits { community_id, vendor_id, credit_reference, credit_date, amount_cents, credit_account_id, reason, evidence }
+// A credit the vendor gave the association (credit memo, or a prior credit netted on a statement). Posts nothing.
+router.post('/vendor-credits', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor_name || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_vendor_credits').recordVendorCredit(supabase, { ...b, actor_name: actor, actor_user_id: (req.user && req.user.id) || null });
+    res.json({ ok: true, credit: out });
+  } catch (err) {
+    if (err.code === 'invalid_input') return res.status(400).json({ error: err.message });
+    console.error('[ap] record vendor credit failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /vendor-credits/:id/apply { invoice_id, amount_cents, posting_date, reason, evidence }
+// Applies the credit to one posted, open bill of the same vendor through the engine (Dr AP / Cr the credit's account).
+router.post('/vendor-credits/:id/apply', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_vendor_credits').applyVendorCredit(supabase, { vendor_credit_id: req.params.id, invoice_id: b.invoice_id, amount_cents: Number(b.amount_cents), posting_date: b.posting_date, actor, reason: b.reason, evidence: b.evidence });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_input', 'invalid_state', 'period_closed', 'control_account'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[ap] apply vendor credit failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message, code: err.code || null });
+  }
+});
+
+// POST /payments/:id/void — void a recorded ACH / automatic-draft / card payment through the engine (reversal,
+// payment voided, its bills reopened from the subsidiary ledger). Checks are voided from the check register.
+// POST /invoices/:id/restore { reason, evidence, posting_date? } — a bill voided in error re-posted through the engine
+// (the void kept and linked; a pre-cutover bill posts at the cutover flagged prior-period). Migration 610.
+router.post('/invoices/:id/restore', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_restore').restoreVoidedInvoice(supabase, { invoice_id: req.params.id, actor, reason: b.reason, evidence: b.evidence, posting_date: b.posting_date || null });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_input', 'invalid_state', 'period_closed', 'control_account'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[ap] restore bill failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message });
+  }
+});
+
+// POST /payments/attach-existing { community_id, journal_entry_line_id, payment: { payment_method, check_number, bank_account_id, payment_date }, applications: [{ invoice_id, applied_cents }], reason, evidence }
+// A payment already in the GL (posted to AP before the engine) attached to its bills; posts nothing. Migration 610.
+router.post('/payments/attach-existing', express.json({ limit: '32kb' }), async (req, res) => {
+  try {
+    const b = req.body || {};
+    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
+    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const out = await require('../lib/accounting/ap_restore').attachExistingPayment(supabase, { community_id: b.community_id, journal_entry_line_id: b.journal_entry_line_id, payment: b.payment || {}, applications: b.applications, actor, reason: b.reason, evidence: b.evidence });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'invalid_input' ? 409 : 500;
+    if (code === 500) console.error('[ap] attach existing payment failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message });
+  }
+});
+
+router.post('/payments/:id/void', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const reason = String((req.body || {}).reason || '').trim();
+    if (reason.length < 5) return res.status(400).json({ error: 'reason_required' });
+    const actor = (req.session && req.session.user && req.session.user.email) || (req.body && req.body.actor) || 'staff';
+    const out = await require('../lib/accounting/ap_payment_void').voidPayment(supabase, { payment_id: req.params.id, reason, actor });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    const code = err.code === 'not_found' ? 404 : ['invalid_state', 'period_closed', 'invalid_input'].includes(err.code) ? 409 : 500;
+    if (code === 500) console.error('[ap] payment void failed:', err.message);
+    res.status(code).json({ error: code === 500 ? safeErrorMessage(err) : err.message, code: err.code || null });
   }
 });
 
@@ -1204,7 +1283,10 @@ router.post('/invoices/:id/void', express.json(), async (req, res) => {
       try { const { voidJournalEntry } = require('../lib/accounting/posting'); await voidJournalEntry({ journal_entry_id: inv.posting_journal_entry_id, void_reason: `AP invoice voided: ${reason}` }); }
       catch (e) { console.warn('[ap] void accrual reversal failed:', e.message); }
     }
-    await supabase.from('ap_invoices').update({ status: 'voided', voided_at: new Date().toISOString(), voided_reason: reason }).eq('id', id);
+    // Control accounts (2026-11-29): the void is recorded by the engine from the subsidiary ledger (nothing paid, accrual voided).
+    const { error: rcErr } = await supabase.rpc('gl_ap_reconcile_invoice', { p_invoice: id, p_void: true, p_reason: reason });
+    if (rcErr && /gl_ap_reconcile_invoice|PGRST202|42883/.test(`${rcErr.code} ${rcErr.message}`)) await supabase.from('ap_invoices').update({ status: 'voided', voided_at: new Date().toISOString(), voided_reason: reason }).eq('id', id);
+    else if (rcErr) return res.status(409).json({ error: 'void_refused', detail: rcErr.message });
     res.json({ ok: true });
   } catch (err) { console.error('[ap] void failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
@@ -1868,6 +1950,55 @@ router.post('/payments', express.json(), async (req, res) => {
       return res.status(400).json({ error: err.message, code: err.code });
     }
     console.error('[ap] record payment failed:', err);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// Vendor activity (Ed 2026-11-29): the vendor subsidiary ledger and transaction history, a read model over
+// bills, payments, credits, the GL, the accrued / prepaid ledgers and the bank reconciliation
+// (lib/accounting/vendor_activity). Read-only; every field links its source or says "not available".
+//   GET /vendor-activity?community_id=&from=YYYY-MM-DD&to=YYYY-MM-DD[&vendor_id=][&format=csv|pdf]
+//   GET /vendor-activity/portfolio?from=&to=     every association: the rollforward tie and exception counts
+const vaDay = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d || '')) ? String(d) : null);
+const vaToday = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date());
+router.get('/vendor-activity', async (req, res) => {
+  try {
+    const VA = require('../lib/accounting/vendor_activity');
+    const { community_id, vendor_id } = req.query;
+    if (!community_id) return res.status(400).json({ error: 'community_id_required' });
+    const { data: com, error: ce } = await supabase.from('communities').select('id, gl_cutover_date').eq('id', community_id).maybeSingle();
+    if (ce) throw ce;
+    if (!com) return res.status(404).json({ error: 'community_not_found' });
+    const to = vaDay(req.query.to) || vaToday();
+    const from = vaDay(req.query.from) || (com.gl_cutover_date ? String(com.gl_cutover_date).slice(0, 10) : `${to.slice(0, 4)}-01-01`);
+    if (from > to) return res.status(400).json({ error: 'from_after_to' });
+    const r = await VA.vendorActivity(supabase, { communityId: community_id, from, to, vendorId: vendor_id || null });
+    const fmt = String(req.query.format || 'json');
+    const name = `vendor-activity-${String(r.community.name || 'association').replace(/[^A-Za-z0-9]+/g, '-')}-${from}-to-${to}`;
+    if (fmt === 'csv') { res.setHeader('Content-Type', 'text/csv; charset=utf-8'); res.setHeader('Content-Disposition', `attachment; filename="${name}.csv"`); return res.send(VA.toCsv(r)); }
+    if (fmt === 'pdf') { const buf = await VA.toPdf(r); res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `attachment; filename="${name}.pdf"`); return res.send(buf); }
+    res.json({ ...r, summary_text: VA.summarize(r) });
+  } catch (err) {
+    console.error('[ap] vendor activity failed:', err.message);
+    res.status(err.code === 'invalid_input' ? 400 : 500).json({ error: safeErrorMessage(err) });
+  }
+});
+router.get('/vendor-activity/portfolio', async (req, res) => {
+  try {
+    const VA = require('../lib/accounting/vendor_activity');
+    const to = vaDay(req.query.to) || vaToday();
+    const out = [];
+    for (const c of await VA.liveCommunities(supabase)) {
+      const from = vaDay(req.query.from) || String(c.gl_cutover_date).slice(0, 10);
+      try {
+        const r = await VA.vendorActivity(supabase, { communityId: c.id, from, to });
+        out.push({ community_id: c.id, name: c.name, from, to, ties: r.summary.ties, ending_cents: r.summary.ending_cents, gl_cents: r.control && r.control.ending ? r.control.ending.gl_cents : null,
+          difference_cents: r.control && r.control.ending ? r.control.ending.difference_cents : null, exceptions: r.summary.exceptions, blocking: r.summary.blocking });
+      } catch (e) { out.push({ community_id: c.id, name: c.name, from, to, error: e.message }); }
+    }
+    res.json({ to, associations: out });
+  } catch (err) {
+    console.error('[ap] vendor activity portfolio failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });

@@ -1,0 +1,80 @@
+{
+  "migration": "590_owner_authorized_check_record_and_autodraft.sql",
+  "summary": "Owner-authorization paths for two staff-only final steps. Scope check_receipt_records: recording an ordinary (single-account) scanned check through the same recordReceipt the staff Record button uses, with check_receipt_record_sha256 and owner_authorization_request_check_records(). Scope ap_autodraft_records: recording a cleared automatic (ACH) draft against its Payables bill through the same ap_engine.recordPayment, with ap_autodraft_sha256 and owner_authorization_request_ap_autodrafts(). Both scopes are appended to the live owner_authorizations scope CHECK in place. Also adds the community_account_roles role prepaid_assessments and maps each association's prepaid-assessments liability account to it (physical checks: the unapplied portion credits Prepaid Assessments when received). No journal entries, ledger rows or authorizations are added or changed.",
+  "requires": [
+    "577_owner_authorization_service.sql",
+    "584_check_receipt_allocations.sql",
+    "586_owner_authorized_portal_silent_create.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the check record request function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_request_check_records'",
+      "expect": 0
+    },
+    {
+      "name": "the autodraft request function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_request_ap_autodrafts'",
+      "expect": 0
+    },
+    {
+      "name": "no prepaid_assessments role rows exist yet",
+      "sql": "SELECT count(*)::int FROM community_account_roles WHERE role = 'prepaid_assessments'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "owner_authorizations_scope_check also allows check_receipt_records and ap_autodraft_records (every existing scope kept).",
+    "community_account_roles_role_check also allows prepaid_assessments (every existing role kept).",
+    "Adds check_receipt_record_sha256(uuid), owner_authorization_request_check_records(text, text, jsonb, text, text, integer, jsonb), ap_autodraft_sha256(uuid, uuid) and owner_authorization_request_ap_autodrafts(text, text, jsonb, text, text, integer), executable by service_role only.",
+    "Adds one prepaid_assessments role row per association with an active prepaid-assessments liability account (7 today)."
+  ],
+  "objects": {
+    "added": [
+      "function:check_receipt_record_sha256",
+      "function:owner_authorization_request_check_records",
+      "function:ap_autodraft_sha256",
+      "function:owner_authorization_request_ap_autodrafts"
+    ],
+    "changed": [
+      "constraint:owner_authorizations.owner_authorizations_scope_check",
+      "constraint:community_account_roles.community_account_roles_role_check"
+    ],
+    "removed": []
+  },
+  "verify": [
+    {
+      "name": "the scope check allows both new scopes and keeps portal silent creates",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_scope_check' AND pg_get_constraintdef(oid) LIKE '%check_receipt_records%' AND pg_get_constraintdef(oid) LIKE '%ap_autodraft_records%' AND pg_get_constraintdef(oid) LIKE '%portal_silent_creates%'",
+      "expect": 1
+    },
+    {
+      "name": "the role check allows prepaid_assessments and keeps undeposited_funds",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'community_account_roles_role_check' AND pg_get_constraintdef(oid) LIKE '%prepaid_assessments%' AND pg_get_constraintdef(oid) LIKE '%undeposited_funds%'",
+      "expect": 1
+    },
+    {
+      "name": "the request functions are not executable by authenticated users",
+      "sql": "SELECT (has_function_privilege('authenticated', 'owner_authorization_request_check_records(text, text, jsonb, text, text, integer, jsonb)', 'EXECUTE')::int + has_function_privilege('authenticated', 'owner_authorization_request_ap_autodrafts(text, text, jsonb, text, text, integer)', 'EXECUTE')::int)",
+      "expect": 0
+    }
+  ],
+  "row_changes": {
+    "owner_authorizations": 0,
+    "community_account_roles": 7,
+    "journal_entries": 0,
+    "journal_entry_lines": 0,
+    "homeowner_check_receipts": 0,
+    "ap_invoices": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_check_receipts",
+      "order_by": "id"
+    }
+  ]
+}

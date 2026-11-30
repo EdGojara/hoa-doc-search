@@ -17,6 +17,7 @@ require('dotenv').config();
 const XLSX = require('xlsx');
 const path = require('path');
 const { createClient } = require('@supabase/supabase-js');
+const { parseVantacaOwner } = require('../lib/contacts/owner_name_parse');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 const DRY_RUN = !process.argv.includes('--live');
@@ -164,8 +165,11 @@ async function run() {
     const businessName = idRow ? idRow.business_name : null;
     let displayName = a.homeowner_name; // canonical name from File 1
     if (idRow && (idRow.first_name || idRow.last_name)) {
-      // Prefer "FirstName LastName" if both populated (cleaner for individuals)
-      const reconstructed = [idRow.first_name, idRow.last_name].filter(Boolean).join(' ');
+      // Prefer the owner's own name from the name columns (cleaner for individuals), read through the
+      // one Vantaca owner-name parser: a flipped suffix ("J., III") or an entity split at its "&"
+      // ("LLC., AB" + "CD") comes back whole. Co-owners are not stored here (unchanged).
+      const parsedOwner = parseVantacaOwner({ first: idRow.first_name, last: idRow.last_name, spouse_first: idRow.spouse_first, spouse_last: idRow.spouse_last, deed_name: idRow.deed_name });
+      const reconstructed = parsedOwner ? parsedOwner.owner.name : [idRow.first_name, idRow.last_name].filter(Boolean).join(' ');
       if (reconstructed && reconstructed.length < displayName.length * 0.5) {
         // Use the clean reconstructed name only when significantly shorter (avoids
         // collapsing intentional joint-ownership concatenations)

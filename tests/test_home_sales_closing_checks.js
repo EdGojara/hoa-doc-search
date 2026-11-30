@@ -57,15 +57,27 @@ t('no checks = the older single-fee form (no payoff)', () => {
   const r = validateClosingChecks({});
   assert.deepStrictEqual([r.checks, r.payoff], [null, null]);
 });
-t('record-closing: transfer first, payoff to the transfer\'s SELLER tenure, never the buyer', () => {
+t('record-closing: transfer first, payoff PREPARED for the transfer\'s SELLER tenure, never the buyer', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'api/home_sales.js'), 'utf8').replace(/\r\n/g, '\n');
   const rc = src.slice(src.indexOf("router.post('/record-closing'"), src.indexOf('function validateClosingChecks'));
   const iTransfer = rc.indexOf("rpc('approve_ownership_proposal'");
-  const iPost = rc.indexOf('postTenurePayment(');
-  assert.ok(iTransfer > 0 && iPost > iTransfer, 'payoff must post after the transfer');
-  assert.ok(/postTenurePayment\(supabase, payoffArgs\(b, checkPlan\.payoff, t\.seller_tenure_id/.test(rc), 'payoff must use the transfer result seller tenure');
-  assert.ok(!/buyer_tenure_id/.test(rc.slice(iPost - 400, iPost + 200)), 'no buyer tenure near the payoff');
+  const iPrep = rc.indexOf('preparePayoff(');
+  assert.ok(iTransfer > 0 && iPrep > iTransfer, 'payoff must be prepared after the transfer');
+  assert.ok(/preparePayoff\(b, checkPlan\.payoff, t\.seller_tenure_id/.test(rc), 'payoff must use the transfer result seller tenure');
+  assert.ok(!/buyer_tenure_id/.test(rc.slice(iPrep - 400, iPrep + 200)), 'no buyer tenure near the payoff');
   assert.ok(/payoff_not_confirmed/.test(rc), 'payoff requires explicit confirmation');
+});
+
+// CONTROL (2026-11-28): recording a closing posted the seller payoff to the GL and the owner
+// ledger with nobody approving it (JE-2026-00707). Home Sales must never post money itself.
+t('CONTROL: Home Sales never posts a payment or a GL entry itself', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'api/home_sales.js'), 'utf8');
+  assert.ok(!/postTenurePayment|postJournalEntry|recordReceipt\(/.test(src), 'api/home_sales.js must not post money (payoffs go to Check Receipts)');
+  assert.ok(!/post_homeowner_tenure_payment/.test(src), 'no direct call of the tenure payment RPC');
+  const lib = require('../lib/accounting/homeowner_payment');
+  assert.deepStrictEqual(Object.keys(lib), ['planTenurePayment'], 'homeowner_payment exports the dry run only');
+  const libSrc = fs.readFileSync(path.join(__dirname, '..', 'lib/accounting/homeowner_payment.js'), 'utf8');
+  assert.ok(!/postJournalEntry|_args\(o, false\)|p_dry_run: false/.test(libSrc), 'homeowner_payment must not post');
 });
 
 console.log(failed ? `\n${failed} failure(s)` : '\nall passed');

@@ -18,6 +18,7 @@ function fakeDb(tables, rpcs = {}) {
       is(c, v) { rows = rows.filter((r) => (r[c] == null) === (v == null)); return api; },
       ilike(c, v) { const re = new RegExp('^' + String(v).replace(/%/g, '.*') + '$', 'i'); rows = rows.filter((r) => re.test(String(r[c] || ''))); return api; },
       gte(c, v) { rows = rows.filter((r) => String(r[c]) >= String(v)); return api; },
+      like(c, v) { const parts = String(v).split('%').filter(Boolean); rows = rows.filter((r) => { const s = String(r[c] || ''); let i = 0; return parts.every((p) => { const j = s.indexOf(p, i); if (j < 0) return false; i = j + p.length; return true; }); }); return api; },
       order() { return api; }, limit(n) { rows = rows.slice(0, n); return api; },
       single() { one = 'single'; return api; }, maybeSingle() { one = 'maybe'; return api; },
       then(res, rej) {
@@ -74,7 +75,7 @@ function deps(extra = {}) {
   await check('the package lists builder closings with totals; the rest are excluded with reasons', async () => {
     const pkg = await P.buildPackage(fakeDb(world()), { communityId: CID, deps: deps() });
     assert.deepStrictEqual(pkg.rows.map((r) => r.proposal_id), ['prop-a', 'prop-b']);
-    assert.deepStrictEqual(pkg.totals, { transfers: 2, builder_adjustment_cents: 6100, homeowner_due_cents: 24000, capitalization_cents: 60000 });
+    assert.deepStrictEqual(pkg.totals, { transfers: 2, builder_adjustment_cents: 6100, homeowner_due_cents: 24000, capitalization_cents: 60000, resales: 0, closing_fee_cents: 0, settlement_interest_cents: 0 });
     const why = Object.fromEntries(pkg.excluded.map((x) => [x.proposal_id, x.reason]));
     assert.match(why['prop-old'], /before the GL cutover/);
     assert.match(why['prop-none'], /no current owner/);

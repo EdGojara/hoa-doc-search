@@ -55,6 +55,7 @@
       <a href="/" style="color:#fff; text-decoration:none; opacity:.85;">&larr; trustEd Home</a>
       <a href="/admin/accounting" style="color:var(--gold); text-decoration:none; font-weight:600;">Accounting</a>
       <a href="/admin/financial-statements" id="fsPkgLink" style="color:#fff; text-decoration:none; opacity:.85;">Financial statements</a>
+      <a href="/admin/journal-register" style="color:#fff; text-decoration:none; opacity:.85;">Journal entry register</a>
     </div>
     <h1>Bedrock <em>Accounting</em></h1>
   </div>
@@ -200,7 +201,12 @@
       const asOf = $('bs-asof').value; if (!asOf) { $('bs-out').innerHTML='Pick a date.'; return; }
       $('bs-out').innerHTML = 'Loading…';
       try { const j = await (await fetch(`/api/books/balance-sheet?community_id=${CID}&as_of_date=${asOf}`)).json();
-        if (j.error) throw new Error(j.error); $('bs-out').innerHTML = bsHTML(j);
+        if (j.error) throw new Error(j.error);
+        // Accrued / prepaid expense accounts drill down to their subsidiary ledger (Ed 2026-11-29). A failed read
+        // only hides the links; the balance sheet itself never depends on it.
+        _bsExpAccts = new Set(); _bsAsOf = asOf;
+        try { const x = await (await fetch(`/api/books/expense-subledgers?community_id=${CID}&as_of=${asOf}`)).json(); if (!x.error) for (const a of x.accounts || []) _bsExpAccts.add(a.id); } catch (_) {}
+        $('bs-out').innerHTML = bsHTML(j);
       } catch (e) { $('bs-out').innerHTML = `<div style="color:var(--err)">Couldn't load: ${esc(e.message)}</div>`; }
     };
     $('bs-go').addEventListener('click', run); run();
@@ -401,6 +407,10 @@
     const first = new Date(y, m - 1, 1);                  // first day of prior month (Date rolls Jan→Dec)
     const last  = new Date(y, m, 0);                      // day 0 of this month = last day of prior month
     const iso = (d)=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+    if ($('is-mode'))  $('is-mode').value = 'month';
+    if ($('is-month')) $('is-month').value = iso(first).slice(0,7);
+    if ($('is-range-wrap')) $('is-range-wrap').style.display = 'none';
+    if ($('is-month-wrap')) $('is-month-wrap').style.display = '';
     if ($('is-start')) $('is-start').value = iso(first);
     if ($('is-end'))   $('is-end').value   = iso(last);
     if ($('is-go'))    $('is-go').click();
@@ -412,70 +422,135 @@
     window.open(`/api/gl/${CID}/rolling-income-statement?end=${encodeURIComponent(end)}&months=12&format=html`, '_blank');
   }
 
+  let _bsExpAccts = new Set(); let _bsAsOf = null;
+  // Balance-sheet drill-down into the accrued / prepaid expense subsidiary ledger: items or schedules, their
+  // postings and documents, and any line without subsidiary detail (an exception, never a plug).
+  async function openExpenseDrill(accountId){
+    let box = document.getElementById('exp-drill');
+    if (!box) { box = document.createElement('div'); box.id = 'exp-drill'; box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+      box.style.cssText = 'position:fixed; inset:0; background:rgba(11,29,52,.45); z-index:9999; display:flex; align-items:flex-start; justify-content:center; padding:40px 12px; overflow:auto;';
+      document.body.appendChild(box); box.addEventListener('click', (e) => { if (e.target === box) box.remove(); }); }
+    box.innerHTML = `<div style="background:#fff; border-radius:12px; max-width:980px; width:100%; padding:18px 20px;"><div class="muted">Loading…</div></div>`;
+    try {
+      const d = await (await fetch(`/api/books/expense-subledgers/account?community_id=${CID}&account_id=${encodeURIComponent(accountId)}&as_of=${_bsAsOf}`)).json();
+      if (d.error) throw new Error(d.error);
+      const k = (x) => esc(String(x || '').replace(/_/g, ' '));
+      const apps = (list) => (list || []).map((a) => `<div style="font-size:12px;">${esc(a.posting_date)} ${esc(a.reference)} · ${k(a.kind)} · ${fmt(a.amount_cents)}${a.ap_invoice_id ? ` · <a href="/ap-invoices.html?community_id=${encodeURIComponent(CID)}&invoice_id=${encodeURIComponent(a.ap_invoice_id)}" target="_blank">invoice</a>` : ''}</div>`).join('');
+      const fund = (d.by_fund || []).map((f) => `${esc(f.fund_code)}: GL ${fmt(f.gl_cents)} · subsidiary ledger ${fmt(f.subledger_cents)}${f.ties ? ' ✓' : ` · difference ${fmt(f.difference_cents)}`}`).join(' | ');
+      const items = d.account.position === 'accrued_expense' ? `<h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Accrual items</h3>${(d.items || []).length ? `<table><thead><tr><th>Vendor</th><th>Expense account</th><th>Service period</th><th class="num">Original</th><th>Basis</th><th>Applied</th><th class="num">Open</th><th class="num">Age</th></tr></thead><tbody>${d.items.map((i) => `<tr${i.stale ? ' style="background:#fef3c7;"' : ''}><td>${esc(i.vendor || '')}</td><td>${esc(i.expense_account || '')}</td><td>${esc(i.service_period_start)} – ${esc(i.service_period_end)}</td><td class="num">${fmt(i.original_cents)}</td><td style="font-size:12px;">${k((i.basis || {}).method)}${(i.basis || {}).invoice_number ? ` #${esc(i.basis.invoice_number)}` : ''}${(i.basis || {}).text ? `: ${esc(String(i.basis.text).slice(0, 80))}` : ''}</td><td>${apps(i.applications)}</td><td class="num">${fmt(i.open_cents)}</td><td class="num">${esc(String(i.age_days))}d${i.stale ? `<div style="font-size:11px; color:#92400e;">${esc(i.stale_reason)}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No accrual items recorded.</div>'}`
+        : `<h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Recognition schedules</h3>${(d.schedules || []).length ? `<table><thead><tr><th>Schedule</th><th>Coverage</th><th class="num">Original</th><th class="num">Recognized</th><th class="num">Unamortized</th><th>Postings</th><th>Status</th></tr></thead><tbody>${d.schedules.map((x) => `<tr${x.flags.length ? ' style="background:#fee2e2;"' : ''}><td>${esc(x.description || '')}${x.source && x.source.document_id ? ` · <a href="/api/documents/${encodeURIComponent(x.source.document_id)}/download" target="_blank">document</a>` : ''}</td><td>${esc((x.coverage || {}).start || '')} – ${esc((x.coverage || {}).end || '')}</td><td class="num">${fmt(x.total_cents)}</td><td class="num">${fmt(x.recognized_cents)}</td><td class="num">${fmt(x.unamortized_cents)}</td><td>${apps(x.postings)}</td><td>${esc(x.status)}${x.flags.length ? `<div style="font-size:11px; color:#991b1b;">${esc(x.flags.join(', '))}</div>` : ''}</td></tr>`).join('')}</tbody></table>` : '<div class="muted">No recognition schedules recorded.</div>'}`;
+      const exc = (d.unsupported_lines || []).length ? `<h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Lines without subsidiary detail</h3><div class="muted" style="font-size:12px; margin-bottom:6px;">${d.proposed_links ? `${d.proposed_links} can be linked from exact evidence. ` : ''}The rest need Kat's evidence (never a plug).</div><table><thead><tr><th>Date</th><th>Entry</th><th class="num">Unsupported</th><th>Why</th></tr></thead><tbody>${d.unsupported_lines.map((u) => { const e = (d.exceptions || []).find((x) => x.reference === u.reference); return `<tr><td>${esc(u.posting_date)}</td><td>${esc(u.reference)}</td><td class="num">${fmt(u.unsupported_cents)}</td><td style="font-size:12px;">${esc(e ? e.why : 'can be linked from exact evidence')}</td></tr>`; }).join('')}</tbody></table>` : '';
+      box.innerHTML = `<div style="background:#fff; border-radius:12px; max-width:980px; width:100%; padding:18px 20px;">
+        <div style="display:flex; justify-content:space-between; gap:12px; align-items:center;"><h2 class="sec" style="margin:0;">${esc(d.account.account_number)} ${esc(d.account.account_name || '')} · subsidiary ledger</h2><button onclick="document.getElementById('exp-drill').remove()" style="border:1px solid var(--rule); background:#fff; border-radius:8px; padding:6px 12px; cursor:pointer;">Close</button></div>
+        <div class="muted" style="margin:6px 0;">As of ${esc(d.as_of)} · ${d.account.registered ? 'control account' : 'not yet a control account (transition)'} · ${fund}</div>${items}${exc}
+        <h3 class="sec" style="font-size:14px; margin:14px 0 6px;">Postings</h3><table><thead><tr><th>Date</th><th>Entry</th><th>Source</th><th>Description</th><th class="num">Amount</th></tr></thead><tbody>${(d.postings || []).map((p) => `<tr><td>${esc(p.posting_date)}</td><td>${esc(p.reference)}</td><td>${k(p.source_module)}</td><td style="font-size:12px;">${esc(p.description)}</td><td class="num">${fmt(p.amount_cents)}</td></tr>`).join('')}</tbody></table></div>`;
+    } catch (e) { box.innerHTML = `<div style="background:#fff; border-radius:12px; padding:18px;"><div style="color:var(--err)">Couldn't load: ${esc(e.message)}</div><button onclick="document.getElementById('exp-drill').remove()">Close</button></div>`; }
+  }
   function bsHTML(j) {
     const funds = j.funds || [];
     const ncol = funds.length + 3; // acct, name, [funds], total
     // amount cells for a row — value lands under its fund's column; the
     // computed net-income row spreads via by_fund.
+    // One row per GL account (Ed 2026-11-29): by_fund holds each fund's balance; the computed
+    // net-income row's by_fund is the amount itself.
     const rowCells = (r) => funds.map((f)=>{
       let v = '';
-      if (r.is_computed && r.by_fund) { if (r.by_fund[f.fund_code] != null) v = fmt(r.by_fund[f.fund_code]); }
-      else if (r.fund_code === f.fund_code) v = fmt(r.balance_cents);
+      const bf = r.by_fund && r.by_fund[f.fund_code];
+      if (bf != null) v = fmt(r.is_computed ? bf : bf.balance_cents);
+      else if (!r.by_fund && r.fund_code === f.fund_code) v = fmt(r.balance_cents);
       return `<td class="num">${v}</td>`;
     }).join('');
     const NUMW = 104;
     const colgroup = `<colgroup><col style="width:56px"><col>${funds.map(()=>`<col style="width:${NUMW}px">`).join('')}<col style="width:${NUMW+8}px"></colgroup>`;
     const head = `<thead><tr><th>Acct</th><th>Account</th>${funds.map((f)=>`<th class="num" title="${esc(f.fund_name||f.fund_code)}">${esc(f.fund_code)}</th>`).join('')}<th class="num">Total</th></tr></thead>`;
     const sec = (title,rows,totalKey,grand) => `<h3 class="sec" style="font-size:14px; margin:16px 0 6px;">${esc(title)}</h3>
-      <table style="table-layout:fixed;">${colgroup}${head}<tbody>${(rows||[]).length ? rows.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number||'')}</td><td>${esc(r.account_name||'')}${r.is_computed?' <em class="muted" style="font-size:11px;">(computed)</em>':''}</td>${rowCells(r)}<td class="num">${fmt(r.balance_cents)}</td></tr>`).join('') : `<tr><td colspan="${ncol}" class="muted">— none —</td></tr>`}
+      <table style="table-layout:fixed;">${colgroup}${head}<tbody>${(rows||[]).length ? rows.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number||'')}</td><td>${esc(r.account_name||'')}${r.is_computed?' <em class="muted" style="font-size:11px;">(computed)</em>':''}${r.account_id && _bsExpAccts.has(r.account_id) ? ` <button onclick="openExpenseDrill('${esc(r.account_id)}')" style="border:1px solid var(--rule); background:#fff; border-radius:6px; font-size:11px; padding:1px 6px; cursor:pointer;" title="Accrual items or recognition schedules that make up this balance">Subsidiary ledger</button>` : ''}</td>${rowCells(r)}<td class="num">${fmt(r.balance_cents)}</td></tr>`).join('') : `<tr><td colspan="${ncol}" class="muted">— none —</td></tr>`}
         <tr class="total"><td colspan="2">Total ${esc(title)}</td>${funds.map((f)=>`<td class="num">${fmt((j.fund_totals[f.fund_code]||{})[totalKey]||0)}</td>`).join('')}<td class="num">${fmt(grand)}</td></tr></tbody></table>`;
     const t = j.totals;
     return `<div class="muted" style="margin-bottom:8px;">As of ${fmtDate(j.as_of_date)} · fund columns</div>
-      ${sec('Assets',j.sections.assets,'assets_cents',t.assets_cents)}
-      ${sec('Liabilities',j.sections.liabilities,'liabilities_cents',t.liabilities_cents)}
-      ${sec('Equity / Fund Balance',j.sections.equity,'equity_cents',t.equity_cents)}
+      ${sec('Assets',(j.by_account||j.sections).assets,'assets_cents',t.assets_cents)}
+      ${sec('Liabilities',(j.by_account||j.sections).liabilities,'liabilities_cents',t.liabilities_cents)}
+      ${sec('Equity / Fund Balance',(j.by_account||j.sections).equity,'equity_cents',t.equity_cents)}
       <div style="margin-top:16px; padding:10px 12px; border-radius:8px; font-weight:600; background:${t.balanced?'#dcfce7':'#fee2e2'}; color:${t.balanced?'#166534':'#991b1b'};">
         ${t.balanced?'✓ Balance Sheet balances':'⚠ Out of balance by '+fmt(t.difference_cents)} · Assets ${fmt(t.assets_cents)} = Liabilities ${fmt(t.liabilities_cents)} + Equity ${fmt(t.equity_cents)}</div>`;
   }
 
   async function renderIncomeStatement() {
+    // Period picker (Ed 2026-11-29): a month, or a custom range. Current period = that period's own
+    // activity; YTD = the fiscal year to the period end. Both come from the one reporting source.
+    const ym = dToday().slice(0,7);
     $('body').innerHTML = `<div class="card">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:14px;">
         <h2 class="sec">Income Statement</h2>
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;"><span class="muted" style="font-size:12px;">From</span>${dateInput('is-start',dMonthStart())}<span class="muted" style="font-size:12px;">to</span>${dateInput('is-end',dToday())}${goBtn('is-go')}${acctBarBtn('acctSetPriorMonth()','◀ Prior Month','Set the range to the previous full calendar month')}${acctBarBtn('acctOpenRolling12()','📅 Rolling 12-Month','Open the 12-month monthly-columns income statement')}${printBtnHTML('acctPrintStatement(\'is\')','Income Statement')}${printBtnHTML('acctPrintBudgetIS()','Income Statement vs Budget')}${acctBarBtn('acctDownloadStatementPdf(\'bva\')','⬇ Download PDF','Download the income statement vs budget as a PDF')}</div>
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <select id="is-mode" style="padding:6px 8px; border:1px solid var(--rule); border-radius:6px; font-size:13px;" aria-label="Period type"><option value="month">Month</option><option value="range">Custom range</option></select>
+          <span id="is-month-wrap"><input type="month" id="is-month" value="${ym}" style="padding:6px 8px; border:1px solid var(--rule); border-radius:6px; font-size:13px;" aria-label="Reporting month"></span>
+          <span id="is-range-wrap" style="display:none;"><span class="muted" style="font-size:12px;">From</span> ${dateInput('is-start',dMonthStart())} <span class="muted" style="font-size:12px;">to</span> ${dateInput('is-end',dToday())}</span>
+          <select id="is-view" style="padding:6px 8px; border:1px solid var(--rule); border-radius:6px; font-size:13px;" aria-label="Columns"><option value="components">Period and year to date</option><option value="fund_period">By fund: current period</option><option value="fund_ytd">By fund: year to date</option></select>
+          ${goBtn('is-go')}${acctBarBtn('acctSetPriorMonth()','◀ Prior Month','Show the previous full calendar month')}${acctBarBtn('acctOpenRolling12()','📅 Rolling 12-Month','Open the 12-month monthly-columns income statement')}${printBtnHTML('acctPrintStatement(\'is\')','Income Statement')}${printBtnHTML('acctPrintBudgetIS()','Income Statement vs Budget')}${acctBarBtn('acctDownloadStatementPdf(\'bva\')','⬇ Download PDF','Download the income statement vs budget as a PDF')}
+        </div>
       </div><div id="is-out" class="muted">Loading…</div></div>`;
+    const lastDay = (v) => { const [y, m] = v.split('-').map(Number); return new Date(Date.UTC(y, m, 0)).toISOString().slice(0,10); };
+    // keep the hidden from/to (used by print, PDF and rolling 12) in step with the month
+    const syncMonth = () => { const v = $('is-month').value; if (!v) return; $('is-start').value = v + '-01'; $('is-end').value = lastDay(v); };
+    const showMode = () => { const r = $('is-mode').value === 'range'; $('is-range-wrap').style.display = r ? '' : 'none'; $('is-month-wrap').style.display = r ? 'none' : ''; if (!r) syncMonth(); };
     const run = async () => {
-      const s=$('is-start').value, e=$('is-end').value; if (!s||!e) { $('is-out').innerHTML='Pick a period.'; return; }
+      if ($('is-mode').value === 'month') syncMonth();
+      const s=$('is-start').value, e=$('is-end').value;
+      if (!s||!e) { $('is-out').innerHTML='Pick a period.'; return; }
+      if (s > e) { $('is-out').innerHTML='<div style="color:var(--err)">The start date is after the end date.</div>'; return; }
       $('is-out').innerHTML='Loading…';
       try { const j = await (await fetch(`/api/books/income-statement?community_id=${CID}&period_start=${s}&period_end=${e}`)).json();
-        if (j.error) throw new Error(j.error); $('is-out').innerHTML = isHTML(j);
+        if (j.error) throw new Error(j.error); $('is-out').innerHTML = isHTML(j, $('is-view').value);
       } catch (err) { $('is-out').innerHTML = `<div style="color:var(--err)">Couldn't load: ${esc(err.message)}</div>`; }
     };
-    $('is-go').addEventListener('click', run); run();
+    $('is-mode').addEventListener('change', () => { showMode(); run(); });
+    $('is-month').addEventListener('change', run);
+    $('is-view').addEventListener('change', run);
+    $('is-go').addEventListener('click', run);
+    showMode(); run();
   }
-  function isHTML(j) {
+  // One row per GL account. 'components': Current period | Prior-period adj. | YTD activity |
+  // Conversion rollover | YTD total. 'fund_period' / 'fund_ytd': a column per fund and the total.
+  function isHTML(j, view = 'components') {
     const funds = j.funds || [];
-    const ncol = funds.length + 3;
-    // Fixed layout + a colgroup so every numeric column is an exact, uniform
-    // width — headers line up over their data (auto-layout was spreading the
-    // fund columns and drifting the amounts off the OPR/RES/SAV headers).
-    const NUMW = 104;
-    const colgroup = `<colgroup><col style="width:56px"><col>${funds.map(()=>`<col style="width:${NUMW}px">`).join('')}<col style="width:${NUMW+8}px"></colgroup>`;
-    const rowCells = (r) => funds.map((f)=>`<td class="num">${r.fund_code===f.fund_code?fmtNA(r.ytd_amount_cents):''}</td>`).join('');
-    const head = `<thead><tr><th>Acct</th><th>Account</th>${funds.map((f)=>`<th class="num" title="${esc(f.fund_name||f.fund_code)}">${esc(f.fund_code)}</th>`).join('')}<th class="num">Total YTD</th></tr></thead>`;
-    const sec = (title,rows,subKey,grand) => `<h3 class="sec" style="font-size:14px; margin:16px 0 6px;">${esc(title)}</h3>
-      <table style="table-layout:fixed;">${colgroup}${head}<tbody>${(rows||[]).length ? rows.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number||'')}</td><td>${esc(r.account_name||'')}</td>${rowCells(r)}<td class="num">${fmtNA(r.ytd_amount_cents)}</td></tr>`).join('') : `<tr><td colspan="${ncol}" class="muted">— none —</td></tr>`}
-        <tr class="total"><td colspan="2">Total ${esc(title)}</td>${funds.map((f)=>`<td class="num">${fmtNA((j.fund_totals[f.fund_code]||{}).ytd?.[subKey] ?? 0)}</td>`).join('')}<td class="num">${fmtNA(grand)}</td></tr></tbody></table>`;
-    const ni = j.totals.period.net_income_cents, col = ni>=0?'#166534':'#991b1b';
-    const niCells = funds.map((f)=>`<td class="num" style="font-weight:700; color:${col};">${fmtNA((j.fund_totals[f.fund_code]||{}).ytd?.net_income_cents ?? 0)}</td>`).join('');
+    const by = j.by_account || { revenue: j.sections.revenue, expenses: j.sections.expenses };
+    const tp = j.totals.period, ty = j.totals.ytd;
+    const showPrior = !!(tp.prior_period && (tp.prior_period.revenue_cents || tp.prior_period.expenses_cents)) || !!(ty.prior_period && (ty.prior_period.revenue_cents || ty.prior_period.expenses_cents));
+    const showRoll = !!(ty.rollover && (ty.rollover.revenue_cents || ty.rollover.expenses_cents));
+    const NUMW = 108;
     const av = j.availability || {}; const cfw = (j.carryforward && j.carryforward.windows && j.carryforward.windows[0]) || null;
-    const notes = stmtNotes([av.period && av.period.note ? 'Period: ' + av.period.note : null, av.ytd && av.ytd.note ? 'Year to date: ' + av.ytd.note : null, cfw ? carryNote(cfw.label, j.carryforward.ytd) : null]);
-    return `<div class="muted" style="margin-bottom:8px;">${fmtDate(j.period_start)} — ${fmtDate(j.period_end)} · YTD by fund</div>${notes}
-      ${sec('Revenue',j.sections.revenue,'revenue_cents',j.totals.ytd.revenue_cents)}
-      ${sec('Expenses',j.sections.expenses,'expenses_cents',j.totals.ytd.expenses_cents)}
-      <table style="margin-top:6px;"><tbody><tr class="total"><td colspan="2" style="font-weight:700;">NET INCOME (YTD)</td>${niCells}<td class="num" style="font-weight:700; color:${col};">${fmtNA(j.totals.ytd.net_income_cents)}</td></tr></tbody></table>
-      <div style="margin-top:12px; padding:12px; border-radius:8px; background:#f5f8fc; border:2px solid ${col};">
-        <div style="display:flex; justify-content:space-between; font-weight:700;"><span>NET INCOME</span><span style="color:${col};">Period ${fmtNA(ni)} · YTD ${fmtNA(j.totals.ytd.net_income_cents)}</span></div></div>`;
+    const notes = stmtNotes([av.period && av.period.note ? 'Current period: ' + av.period.note : null, av.ytd && av.ytd.note ? 'Year to date: ' + av.ytd.note : null,
+      showRoll && cfw ? `Conversion rollover: ${cfw.label}. It is shown in its own column and included once in the year-to-date total, never in a month.` : null,
+      showPrior ? 'Prior-period adj.: activity of an earlier period recorded in this period (conversion re-posts, prior-period entries). Included in the totals, shown separately.' : null]);
+    let cols, cell, totCells;
+    if (view === 'components') {
+      cols = [['Current period', 'period_activity_cents', (t)=>t.activity]];
+      if (showPrior) cols.push(['Prior-period adj.', 'period_prior_period_cents', (t)=>t.prior_period]);
+      cols.push(['YTD activity', 'ytd_activity_cents', (t)=>t.activity, 'ytd']);
+      if (showPrior) cols.push(['YTD prior-period adj.', 'ytd_prior_period_cents', (t)=>t.prior_period, 'ytd']);
+      if (showRoll) cols.push(['Conversion rollover', 'ytd_carryforward_cents', (t)=>t.rollover, 'ytd']);
+      cols.push(['YTD total', 'ytd_amount_cents', (t)=>t, 'ytd']);
+      cell = (r) => cols.map(([, k])=>`<td class="num">${fmtNA(r[k] ?? 0)}</td>`).join('');
+      totCells = (sub) => cols.map(([, , pick, which])=>{ const t = pick(which === 'ytd' ? ty : tp); return `<td class="num">${fmtNA(t ? t[sub] : null)}</td>`; }).join('');
+    } else {
+      const key = view === 'fund_period' ? 'period_amount_cents' : 'ytd_amount_cents', which = view === 'fund_period' ? 'period' : 'ytd';
+      cols = [...funds.map((f)=>[f.fund_code, f.fund_code]), ['Total', null]];
+      cell = (r) => funds.map((f)=>`<td class="num">${r.by_fund && r.by_fund[f.fund_code] ? fmtNA(r.by_fund[f.fund_code][key]) : ''}</td>`).join('') + `<td class="num">${fmtNA(r[key])}</td>`;
+      totCells = (sub) => funds.map((f)=>`<td class="num">${fmtNA(((j.fund_totals[f.fund_code]||{})[which]||{})[sub] ?? 0)}</td>`).join('') + `<td class="num">${fmtNA((which === 'period' ? tp : ty)[sub])}</td>`;
+    }
+    const colgroup = `<colgroup><col style="width:56px"><col>${cols.map(()=>`<col style="width:${NUMW}px">`).join('')}</colgroup>`;
+    const head = `<thead><tr><th>Acct</th><th>Account</th>${cols.map(([h])=>`<th class="num">${esc(h)}</th>`).join('')}</tr></thead>`;
+    const sec = (title, rows, sub) => `<h3 class="sec" style="font-size:14px; margin:16px 0 6px;">${esc(title)}</h3>
+      <table style="table-layout:fixed;">${colgroup}${head}<tbody>${(rows||[]).length ? rows.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number||'')}</td><td>${esc(r.account_name||'')}</td>${cell(r)}</tr>`).join('') : `<tr><td colspan="${cols.length + 2}" class="muted">— none —</td></tr>`}
+        <tr class="total"><td colspan="2">Total ${esc(title)}</td>${totCells(sub)}</tr></tbody></table>`;
+    const ni = tp.net_income_cents, col = (v)=> (v===null||v>=0) ? '#166534' : '#991b1b';
+    return `<div class="muted" style="margin-bottom:8px;">Current period ${fmtDate(j.period_start)} — ${fmtDate(j.period_end)} · Year to date from ${fmtDate(j.fiscal_year_start || j.period_start)}</div>${notes}
+      ${sec('Revenue', by.revenue, 'revenue_cents')}
+      ${sec('Expenses', by.expenses, 'expenses_cents')}
+      <table style="margin-top:6px; table-layout:fixed;">${colgroup}<tbody><tr class="total"><td colspan="2" style="font-weight:700;">NET INCOME</td>${totCells('net_income_cents')}</tr></tbody></table>
+      <div style="margin-top:12px; padding:12px; border-radius:8px; background:#f5f8fc; border:2px solid ${col(ty.net_income_cents)};">
+        <div style="display:flex; justify-content:space-between; font-weight:700; flex-wrap:wrap; gap:8px;"><span>NET INCOME</span><span>Current period <span style="color:${col(ni)};">${fmtNA(ni)}</span> · Year to date <span style="color:${col(ty.net_income_cents)};">${fmtNA(ty.net_income_cents)}</span>${showRoll ? ` (incl. conversion rollover ${fmt(ty.rollover.net_income_cents)})` : ''}</span></div></div>`;
   }
 
   async function renderEquity() {
@@ -589,11 +664,15 @@
     const vc = (v) => { if (v === null || Math.abs(v)<=1) return 'var(--ink-soft)'; return v>=0?'#166534':'#991b1b'; };
     const av = j.availability || {}; const cfw = (j.carryforward && j.carryforward.windows && j.carryforward.windows[0]) || null;
     const notes = stmtNotes([av.mtd && av.mtd.note ? 'Month: ' + av.mtd.note : null, av.ytd && av.ytd.note ? 'Year to date: ' + av.ytd.note : null, cfw && av.ytd && av.ytd.carryforward_included && av.ytd.carryforward_included.length ? `Year-to-date actuals include ${cfw.label}.` : null]);
-    const rows = (j.rows||[]).map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number)}</td><td>${esc(r.account_name)}</td>
-      <td class="num">${fmt(r.mtd_budget_cents)}</td><td class="num">${fmtNA(r.mtd_actual_cents)}</td><td class="num" style="color:${vc(r.mtd_variance_cents)};">${fmtNA(r.mtd_variance_cents)}</td>
+    // One row per GL account (Ed 2026-11-29): an account budgeted or posted in several funds is one row,
+    // its funds summed (the Statement view shows each fund on its own page).
+    const list = j.by_account || j.rows || [];
+    const showPrior = list.some((r)=>r.mtd_prior_period_cents);
+    const rows = list.map((r)=>`<tr><td style="font-family:ui-monospace,monospace; color:var(--ink-soft);">${esc(r.account_number)}</td><td>${esc(r.account_name)}${r.by_fund && Object.keys(r.by_fund).length > 1 ? ` <span class="muted" style="font-size:11px;">(${esc(Object.keys(r.by_fund).join(', '))})</span>` : ''}</td>
+      <td class="num">${fmt(r.mtd_budget_cents)}</td><td class="num">${fmtNA(r.mtd_actual_cents)}</td>${showPrior ? `<td class="num">${r.mtd_prior_period_cents ? fmt(r.mtd_prior_period_cents) : ''}</td>` : ''}<td class="num" style="color:${vc(r.mtd_variance_cents)};">${fmtNA(r.mtd_variance_cents)}</td>
       <td class="num">${fmt(r.ytd_budget_cents)}</td><td class="num">${fmtNA(r.ytd_actual_cents)}</td><td class="num" style="color:${vc(r.ytd_variance_cents)};">${fmtNA(r.ytd_variance_cents)}</td>
       <td class="num">${fmt(r.annual_budget_cents)}</td></tr>`).join('');
-    return `${notes}<table><thead><tr><th>#</th><th>Account</th><th class="num">MTD Bud</th><th class="num">MTD Act</th><th class="num">MTD Var</th><th class="num">YTD Bud</th><th class="num">YTD Act</th><th class="num">YTD Var</th><th class="num">Annual</th></tr></thead><tbody>${rows}</tbody></table>`;
+    return `${notes}<table><thead><tr><th>#</th><th>Account</th><th class="num">MTD Bud</th><th class="num">MTD Act</th>${showPrior ? '<th class="num" title="Activity of an earlier period recorded this month (conversion re-posts, prior-period entries); in YTD">Prior-period adj.</th>' : ''}<th class="num">MTD Var</th><th class="num">YTD Bud</th><th class="num">YTD Act</th><th class="num">YTD Var</th><th class="num">Annual</th></tr></thead><tbody>${rows}</tbody></table>`;
   }
 
   // Grouped Budget vs Actual (Reporting categories Phase 1). Same columns and the

@@ -251,8 +251,19 @@ router.get('/communities/:communityId/contract', async (req, res) => {
 // lines (qty reset) if there is a prior invoice, else the default_on_invoice
 // rate rows (mig 271), qty 0. Extracted so the generate-preview endpoint and
 // the create endpoint share ONE definition of "what lines go on this invoice".
+// Management-fee commencement (Ed 2026-11-29, lib/billing/fee_commencement): a community whose fees begin at a
+// triggering event (August Meadows: the first closing to an individual homeowner) bills no management fee before
+// the date, and none while the date is unset; the month containing it bills the days from the date.
+async function fixedFeeGate(communityId, period) {
+  const FC = require('../lib/billing/fee_commencement');
+  const { start, end } = periodBoundaries(period);
+  return FC.feesForPeriod(await FC.forCommunity(supabase, communityId), start, end);
+}
+
 async function buildDraftLineItems({ contractId, type, period, communityId }) {
   if (type === 'fixed') {
+    const gate = await fixedFeeGate(communityId, period);
+    if (!gate.allowed) return [];
     const { data: fixed, error } = await supabase
       .from('contract_fixed_items').select('*').eq('contract_id', contractId).order('sort_order');
     if (error) throw error;
@@ -274,7 +285,7 @@ async function buildDraftLineItems({ contractId, type, period, communityId }) {
         amount: money(rate * lots), sort_order: 15,
       });
     }
-    return lines.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    return require('../lib/billing/fee_commencement').applyToLines(lines, gate, money).lines.sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
   }
   // activity — categories are sorted ALPHABETICALLY by description (Ed 2026-07-10,
   // easier to find), with sort_order reassigned so the order persists onto the
@@ -407,7 +418,8 @@ router.get('/communities/:communityId/draft-invoice/preview', async (req, res) =
         added_pending: m.added_pending, dropped_pending: m.dropped_pending,
       });
     }
-    res.json({ line_items: [...lineItems, ...pending], pending_count: pending.length, restored: false, saved_draft: null });
+    const fee_commencement = type === 'fixed' ? await fixedFeeGate(communityId, period) : undefined;
+    res.json({ line_items: [...lineItems, ...pending], pending_count: pending.length, restored: false, saved_draft: null, ...(fee_commencement && fee_commencement.factor !== 1 ? { fee_commencement } : {}) });
   } catch (err) {
     console.error('[billing] draft-invoice preview failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -546,6 +558,16 @@ router.post('/communities/:communityId/draft-invoice', async (req, res) => {
     }
     const contract = contracts[0];
 
+    // Management fees before their commencement are never invoiced (Ed 2026-11-29): refused, not zero-billed.
+    if (type === 'fixed') {
+      const gate = await fixedFeeGate(communityId, period);
+      if (!gate.allowed) return res.status(409).json({ error: gate.reason, code: 'management_fees_not_commenced' });
+      if (gate.partial && Array.isArray(clientLines) && clientLines.length) {
+        const cap = (await buildDraftLineItems({ contractId: contract.id, type, period, communityId })).reduce((t, l) => t + Number(l.amount || 0), 0);
+        const asked = sanitizeDraftLines(clientLines).reduce((t, l) => t + Number(l.amount || 0), 0);
+        if (asked > cap + 0.005) return res.status(409).json({ error: `${gate.text}; the lines total ${money(asked)}, more than the ${money(cap)} the fees from that date allow`, code: 'management_fees_partial_period' });
+      }
+    }
     // Build line items: use the operator's reviewed/edited lines from the
     // generate preview when supplied, else the default builder (same source the
     // preview endpoint uses, so they match).
@@ -823,6 +845,76 @@ router.get('/communities/:communityId/builders', async (req, res) => {
 });
 
 // ----------------------------------------------------------------------------
+// Bedrock credit memos (migration 614, lib/billing/credit_memos). A credit memo is
+// the append-only correction to an issued invoice; the invoice itself never changes.
+// Every invoice view carries its credits and net. Before 614 is applied the credit
+// lookup fails and the views fall back to the invoice alone, saying so in the log.
+// ----------------------------------------------------------------------------
+const CreditMemos = require('../lib/billing/credit_memos');
+async function withCredits(invoices) {
+  try {
+    const memos = await CreditMemos.memosForInvoices(supabase, invoices.map((i) => i.id));
+    return invoices.map((i) => CreditMemos.netInvoice(i, memos.get(i.id) || []));
+  } catch (e) {
+    console.warn('[billing] credit memos unavailable; invoices shown without credits:', e.message);
+    return invoices.map((i) => ({ ...i, credits_unavailable: true }));
+  }
+}
+async function hasCreditMemo(invoiceId) {
+  const { data, error } = await supabase.from('bedrock_credit_memos').select('id').eq('invoice_id', invoiceId).limit(1);
+  if (error) { if (!/does not exist|schema cache/i.test(error.message)) console.warn('[billing] credit memo check failed:', error.message); return false; }
+  return (data || []).length > 0;
+}
+
+// POST /api/billing/invoices/:invoiceId/credit-memos   (owner only)
+// body: { amount_cents, memo_date, reason, evidence: {...}, link_vendor_credit_id?, credit_account_id?, idempotency_key?, dry_run? }
+// link_vendor_credit_id: the association already recorded this credit (ap_vendor_credits); the memo posts nothing there.
+router.post('/invoices/:invoiceId/credit-memos', express.json(), async (req, res) => {
+  const { requireOwner } = require('./_require_admin');
+  const owner = await requireOwner(req, res); if (!owner) return;
+  const b = req.body || {};
+  try {
+    const out = await CreditMemos.recordCreditMemo(supabase, {
+      invoiceId: req.params.invoiceId, amountCents: Number(b.amount_cents), memoDate: b.memo_date, reason: b.reason, evidence: b.evidence,
+      actorName: owner.email || (owner.profile && owner.profile.email) || 'owner', actorUserId: owner.id || null,
+      linkVendorCreditId: b.link_vendor_credit_id || null, creditAccountId: b.credit_account_id || null, idempotencyKey: b.idempotency_key || null, dryRun: !!b.dry_run,
+    });
+    res.json(out);
+  } catch (e) {
+    const status = e.code === 'not_found' ? 404 : e.code === 'invalid_input' ? 400 : 500;
+    if (status === 500) console.error('[billing] credit memo failed:', e.message);
+    res.status(status).json({ error: e.message, problems: e.problems || undefined, plan: e.plan || undefined });
+  }
+});
+
+// GET /api/billing/revenue-receivable?period_start=YYYY-MM-DD&period_end=YYYY-MM-DD[&community_id=]
+// Bedrock's revenue for the period (invoices less credit memos issued in it) and its receivable at
+// period end (open issued invoices net of their credits), by association.
+router.get('/revenue-receivable', async (req, res) => {
+  try {
+    const start = String(req.query.period_start || '').slice(0, 10);
+    const end = String(req.query.period_end || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) return res.status(400).json({ error: 'period_start_and_period_end_required' });
+    const invoices = [];
+    for (let from = 0; ; from += 1000) {
+      let q = supabase.from('invoices').select('id, community_id, invoice_number, invoice_type, status, total, invoice_date, service_period_start, community:communities(name)')
+        .eq('management_company_id', BEDROCK_MGMT_CO_ID).in('invoice_type', ['fixed', 'activity']).lte('invoice_date', end).order('id').range(from, from + 999);
+      if (req.query.community_id) q = q.eq('community_id', req.query.community_id);
+      const { data, error } = await q;
+      if (error) throw error;
+      invoices.push(...(data || []));
+      if (!data || data.length < 1000) break;
+    }
+    const byInv = await CreditMemos.memosForInvoices(supabase, invoices.map((i) => i.id));
+    const memos = [...byInv.values()].flat();
+    res.json(CreditMemos.revenueAndReceivable({ invoices, memos, start, end }));
+  } catch (err) {
+    console.error('[billing] /revenue-receivable failed:', err.message);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ----------------------------------------------------------------------------
 // GET /api/billing/invoices?status=draft&limit=50&community_id=...
 // ----------------------------------------------------------------------------
 router.get('/invoices', async (req, res) => {
@@ -849,7 +941,7 @@ router.get('/invoices', async (req, res) => {
 
     const { data, error } = await q;
     if (error) throw error;
-    res.json({ invoices: data || [] });
+    res.json({ invoices: await withCredits(data || []) });
   } catch (err) {
     console.error('[billing] /invoices failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -878,7 +970,10 @@ router.post('/invoices/:invoiceId/void', async (req, res) => {
       return res.status(400).json({ error: 'Invoice is already void' });
     }
     if (existing.status === 'paid') {
-      return res.status(400).json({ error: 'Cannot void a paid invoice. Issue a credit instead.' });
+      return res.status(400).json({ error: 'Cannot void a paid invoice. Issue a credit memo instead.' });
+    }
+    if (await hasCreditMemo(invoiceId)) {
+      return res.status(400).json({ error: 'This invoice has a credit memo; it is the issued record and is never voided. Issue another credit memo instead.' });
     }
 
     const { data: updated, error: updErr } = await supabase
@@ -1279,6 +1374,7 @@ router.delete('/invoices/:invoiceId', async (req, res) => {
         error: `Only draft invoices can be deleted. This one is '${existing.status}' — void it instead to keep the record.`
       });
     }
+    if (await hasCreditMemo(invoiceId)) return res.status(400).json({ error: 'This invoice has a credit memo and is never deleted.' });
     // Remove line items explicitly (in case the FK isn't ON DELETE CASCADE),
     // then the invoice (invoice_events cascade on the invoice FK).
     await supabase.from('invoice_line_items').delete().eq('invoice_id', invoiceId);
@@ -1322,6 +1418,10 @@ router.put('/invoices/:invoiceId/line-items', async (req, res) => {
       return res.status(400).json({
         error: `Cannot edit line items on invoice with status '${invoice.status}'. Only draft, review, or sent invoices are editable.`
       });
+    }
+
+    if (await hasCreditMemo(invoiceId)) {
+      return res.status(400).json({ error: 'This invoice has a credit memo: the issued invoice is never changed. Issue another credit memo instead.' });
     }
 
     // Replace existing items. Simpler than diffing — invoice is in draft state.
@@ -1747,10 +1847,12 @@ router.get('/invoices/:invoiceId', async (req, res) => {
       .order('occurred_at', { ascending: true });
     if (evErr) throw evErr;
 
+    const [credited] = await withCredits([invoice]);
     res.json({
-      invoice,
+      invoice: credited,
       line_items: lineItems || [],
-      events: events || []
+      events: events || [],
+      credit_memos: credited.credit_memos || [],
     });
   } catch (err) {
     console.error('[billing] /invoices/:id failed:', err.message);
@@ -1860,7 +1962,9 @@ async function renderActivityDetailPdfBuffer(communityId, start, end) {
   // Resident ACC decisions billed by DECISION date (decided_at, mig 330) — the
   // date staff issued the decision, not the date the application arrived. Only
   // status='decided' is billable. (Ed 2026-07-24.)
-  const accDecisions = await fetchAll(() => supabase.from('acc_decisions').select('homeowner_address, homeowner_name, project_summary, decision_type, decided_at').eq('community_id', communityId).eq('status', 'decided').gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z'));
+  // One per APPLICATION (Ed 2026-11-29, lib/acc/fee): improvements split from one application, a
+  // re-review or a revised decision are one billable application, counted when first decided.
+  const accDecisions = await require('../lib/acc/fee').billableOncePerApplication(supabase, await fetchAll(() => supabase.from('acc_decisions').select('id, intake_source_ref, homeowner_address, homeowner_name, project_summary, decision_type, decided_at').eq('community_id', communityId).eq('status', 'decided').gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z')), start + 'T00:00:00Z');
   // Resident ACC decided through the public portal (community_applications) —
   // same billable work, counted by its decision date. 0 rows until the portal
   // goes live; additive, never double-counts acc_decisions. (Ed 2026-07-24.)
@@ -1928,6 +2032,8 @@ async function ensureFixedInvoice(communityId, period) {
   const { data: contracts } = await supabase.from('contracts').select('id, version, payment_terms').eq('community_id', communityId).eq('status', 'active').order('version', { ascending: false }).limit(1);
   if (!contracts || !contracts.length) return { missingContract: true };
   const contract = contracts[0];
+  const gate = await fixedFeeGate(communityId, period);
+  if (!gate.allowed) return { notCommenced: true, reason: gate.reason };
   const lineItems = sanitizeDraftLines(await buildDraftLineItems({ contractId: contract.id, type: 'fixed', period, communityId }));
   const subtotal = money(lineItems.reduce((s, li) => s + Number(li.amount || 0), 0));
   const invoiceNumber = buildInvoiceNumber({ billingCode: comm.billing_code, vantacaCode: comm.vantaca_code, period, type: 'fixed' });
@@ -1967,6 +2073,7 @@ router.post('/communities/:communityId/monthly-package', async (req, res) => {
 
     const fixed = await ensureFixedInvoice(communityId, month);
     if (fixed.missingContract) return res.status(400).json({ error: 'No active contract for this community.' });
+    if (fixed.notCommenced) return res.status(409).json({ error: fixed.reason, code: 'management_fees_not_commenced' });
 
     const { data: activityInv } = await supabase.from('invoices')
       .select('id, invoice_number').eq('community_id', communityId).eq('invoice_type', 'activity')
@@ -2047,6 +2154,7 @@ router.post('/communities/:communityId/send-package-to-board', express.json(), a
 
     const fixed = await ensureFixedInvoice(communityId, month);
     if (fixed.missingContract) return res.status(400).json({ error: 'No active contract for this community.' });
+    if (fixed.notCommenced) return res.status(409).json({ error: fixed.reason, code: 'management_fees_not_commenced' });
     const { data: activityInv } = await supabase.from('invoices')
       .select('id, invoice_number').eq('community_id', communityId).eq('invoice_type', 'activity')
       .eq('service_period_start', aStart).neq('status', 'void').limit(1).maybeSingle();
@@ -2694,7 +2802,7 @@ router.get('/activity-report', async (req, res) => {
       // Billed by DECISION date (decided_at, mig 330), not arrival, so a slow
       // approval isn't missed or billed to the wrong month (Ed 2026-07-24).
       let q = supabase.from('acc_decisions')
-        .select('community_id, decision_type, decided_at, homeowner_address, project_summary')
+        .select('id, intake_source_ref, community_id, decision_type, decided_at, homeowner_address, project_summary')
         .eq('status', 'decided')
         .gte('decided_at', start + 'T00:00:00Z')
         .lt('decided_at', endEx + 'T00:00:00Z');
@@ -2725,6 +2833,8 @@ router.get('/activity-report', async (req, res) => {
       }
       return out;
     };
+    // One per APPLICATION (Ed 2026-11-29, lib/acc/fee).
+    accDecisions = await require('../lib/acc/fee').billableOncePerApplication(supabase, accDecisions, start + 'T00:00:00Z');
     accDecisions = _distinctByComm(accDecisions, (d) => d.homeowner_address, (d) => d.project_summary, 'ACC');
     portalDecisions = _distinctByComm(portalDecisions, (d) => d.property_address, (d) => d.service_type, 'ACC');
 
@@ -2923,9 +3033,11 @@ router.get('/activity-detail', async (req, res) => {
       // staff issued + generated a letter for. Billed by DECISION date
       // (decided_at, mig 330), not arrival. (Ed 2026-07-24.)
       fetchAll(() => supabase.from('acc_decisions')
-        .select('id, homeowner_address, homeowner_name, project_summary, decision_type, decided_at, letter_pdf_storage_path')
+        .select('id, intake_source_ref, homeowner_address, homeowner_name, project_summary, decision_type, decided_at, letter_pdf_storage_path')
         .eq('community_id', communityId).eq('status', 'decided')
-        .gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z')),
+        .gte('decided_at', start + 'T00:00:00Z').lt('decided_at', endEx + 'T00:00:00Z'))
+        // One per APPLICATION (Ed 2026-11-29, lib/acc/fee).
+        .then((rows) => require('../lib/acc/fee').billableOncePerApplication(supabase, rows, start + 'T00:00:00Z')),
       // Payment plans set up in the period (Ed 2026-07-17). Keyed on start_date,
       // falling back to created_at when start_date is null — the SAME window the
       // activity-report counts by, so the detail reconciles with the count.

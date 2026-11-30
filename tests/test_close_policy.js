@@ -39,7 +39,7 @@ const input = (cut = {}, inter = undefined) => ({
   console.log('Accrual close policy');
 
   await t('the engine carries the cutoff review: every cutoff control is evaluated', () => {
-    assert.strictEqual(ENGINE_VERSION, 'close-b.1');
+    assert.strictEqual(ENGINE_VERSION, 'close-c.2');
     const r = evaluateClose(input());
     for (const c of P.CUTOFF_CONTROLS) assert.ok(r.results.some((x) => x.code === c), c);
     for (const c of P.CUTOFF_CONTROLS) assert.strictEqual(by(r, c).status, 'PASS', `${c} ${by(r, c).explanation}`);

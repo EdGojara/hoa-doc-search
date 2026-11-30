@@ -1,0 +1,63 @@
+{
+  "migration": "592_closing_package_pre_cutover_entries.sql",
+  "summary": "Lets the owner closing package carry a builder closing settled before the GL cutover. Replaces accounting_run_approve_closing_package() so that, besides capitalization-fee entries (checked exactly as before), it approves a pre-cutover buyer-share entry ('clospro-<proposal>') only when the authorized item marks it as a package entry, the amount equals the authorized buyer share, the lot matches and the transfer is completed; any other entry is still refused. Adds closing_package_entries_supported() so the application offers the path only after this migration. No rows are added, removed or changed.",
+  "requires": [
+    "583_owner_authorized_closing_package.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the closing package approval function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'accounting_run_approve_closing_package'",
+      "expect": 1
+    },
+    {
+      "name": "the marker function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'closing_package_entries_supported'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "accounting_run_approve_closing_package(uuid, uuid, text, text) also approves a pre-cutover buyer-share entry under exact checks; executable by service_role only.",
+    "Adds closing_package_entries_supported(), executable by service_role only.",
+    "No rows are added, removed or changed."
+  ],
+  "objects": {
+    "added": [
+      "function:closing_package_entries_supported"
+    ],
+    "changed": [
+      "function:accounting_run_approve_closing_package"
+    ],
+    "removed": []
+  },
+  "verify": [
+    {
+      "name": "the marker function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'closing_package_entries_supported'",
+      "expect": 1
+    },
+    {
+      "name": "the approval accepts the pre-cutover buyer share entry",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'accounting_run_approve_closing_package' AND prosrc LIKE '%clospro%' AND prosrc LIKE '%package_entry%'",
+      "expect": 1
+    }
+  ],
+  "row_changes": {
+    "owner_authorizations": 0,
+    "accounting_runs": 0
+  },
+  "protected": [
+    {
+      "table": "ownership_change_proposals",
+      "order_by": "id"
+    },
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    }
+  ]
+}

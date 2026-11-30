@@ -27,10 +27,16 @@ const { resolveCurrentAR } = require('../lib/ar/resolve_current_ar');
 const { currentOwnerBalance } = require('../lib/ar/current_owner_ledger');
 const { matchAddress, normalizeAddress } = require('../lib/entity_resolution');
 const { fetchAllQuery } = require('../lib/db/fetch_all');
-const { planTenurePayment, postTenurePayment } = require('../lib/accounting/homeowner_payment');
+const { planTenurePayment } = require('../lib/accounting/homeowner_payment');
+// Recording a closing never posts money: the seller payoff becomes a Check Receipt and posts
+// only when it is recorded there (lib/payments/check_receipts recordReceipt).
+const CR = require('../lib/payments/check_receipts');
 const TP = require('../lib/accounting/transfer_proration');
 const CS = require('../lib/accounting/closing_statement');
 const CP = require('../lib/home_sales/closing_packets');
+// The one place a closing's sale row is opened (record-closing and the owner closing package).
+const SALE = require('../lib/home_sales/closing_sale');
+const TPKG = require('../lib/home_sales/transfer_package');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
@@ -578,24 +584,10 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
       notes: b.notes || null,
       ...(/^[0-9a-f-]{36}$/i.test(String(b.source_document_id || '')) ? { source_document_id: b.source_document_id } : {}),
     };
-    let saleId;
-    if (b.sale_id) {
-      const { data: existing, error } = await supabase.from('home_sales')
-        .select('id, property_id, status').eq('id', b.sale_id).maybeSingle();
-      if (error) throw error;
-      if (!existing || existing.property_id !== b.property_id) return res.status(404).json({ error: 'home_sale_not_found_for_this_property' });
-      if (!['requested', 'disclosed'].includes(existing.status)) return res.status(409).json({ error: 'home_sale_already_' + existing.status });
-      const { error: uErr } = await supabase.from('home_sales').update(saleFields).eq('id', b.sale_id);
-      if (uErr) throw uErr;
-      saleId = b.sale_id;
-    } else {
-      const { data: created, error } = await supabase.from('home_sales')
-        .insert({ community_id: b.community_id, property_id: b.property_id, status: 'requested', request_source: 'other', ...saleFields })
-        .select('id').single();
-      if (error) throw error;
-      saleId = created.id;
-      createdSaleId = created.id;
-    }
+    const opened = await SALE.openClosingSale(supabase, { communityId: b.community_id, propertyId: b.property_id, saleId: b.sale_id || null, fields: saleFields });
+    if (opened.error) return res.status(opened.status).json({ error: opened.error });
+    const saleId = opened.saleId;
+    if (opened.created) createdSaleId = saleId;
 
     // 2) The proposal (source: title_company), carrying the sale + settlement date.
     const { data: prop, error: propErr } = await supabase.from('ownership_change_proposals').insert({
@@ -644,18 +636,21 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
       }
     }
 
-    // Seller payoff: posted to the SELLER tenure the transfer just closed, never the
-    // buyer. A failure here does not undo the transfer; it is reported as pending
+    // Seller payoff: PREPARED as a Check Receipt matched to the SELLER tenure the transfer
+    // just closed (never the buyer). Recording the closing does not post it: the GL entry and
+    // the owner-ledger payment are written only when the check is recorded in Check Receipts
+    // (an identified person, duplicate checks, Undeposited Funds, then deposit and bank
+    // reconciliation). A failure here does not undo the transfer; it is reported as pending
     // and retried idempotently from the sale (POST /payoff-retry).
     let payoff = null;
     if (checkPlan.payoff) {
       if (t.seller_tenure_id !== sellerTenureBefore) {
-        payoff = { status: 'pending', error: 'seller tenure changed during the transfer; payoff not posted' };
+        payoff = { status: 'pending', error: 'seller tenure changed during the transfer; payoff not prepared' };
       } else {
         try {
-          payoff = await postTenurePayment(supabase, payoffArgs(b, checkPlan.payoff, t.seller_tenure_id, saleId, prop.id));
+          payoff = await preparePayoff(b, checkPlan.payoff, t.seller_tenure_id, saleId, prop.id, saleFields.source_document_id || null);
         } catch (e) {
-          console.error('[home-sales] payoff post failed (transfer stands):', e.message);
+          console.error('[home-sales] payoff prepare failed (transfer stands):', e.message);
           payoff = { status: 'pending', error: safeErrorMessage(e) };
         }
       }
@@ -665,8 +660,23 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
     // charge on the buyer tenure, GL entry, all keyed to this transfer. A failure
     // does not undo the transfer; it is pending and retried (POST /proration-retry).
     const proration = await TP.afterTransfer(supabase, prorationGate, { proposalId: prop.id, postedBy: b.reviewed_by || 'home_sales' });
-    // The packet this closing came from is now recorded: Amanda's open item for it resolves.
-    if (saleFields.source_document_id) await CP.trackPacket(supabase, saleFields.source_document_id, 'closing_recorded');
+    // The buyer's capitalization fee (every recorded closing, resales included): Kat's journal-entry
+    // item, PREPARED for the owner's authorization (never posted here). A failure does not undo the transfer.
+    let capitalization = null;
+    try {
+      capitalization = await TPKG.prepareClosingCapitalization(supabase, { communityId: b.community_id, proposalId: prop.id, propertyId: b.property_id,
+        address: snap.property && snap.property.street_address, settlementDate: b.closing_date, buyer: saleFields.buyer_name,
+        kind: prorationGate.plan && prorationGate.plan.applies ? 'builder' : 'resale' });
+    } catch (e) {
+      console.error('[home-sales] capitalization fee not prepared (transfer stands):', e.message);
+      capitalization = { status: 'pending', error: safeErrorMessage(e) };
+    }
+    // The packet this closing came from is now recorded: Reese's item advances (Amanda oversees).
+    if (saleFields.source_document_id) {
+      await require('../lib/home_sales/closing_completion').advance(supabase, saleFields.source_document_id, { wakeReason: 'closing_recorded' }).catch((e) => console.warn('[home-sales] packet follow-through not refreshed:', e.message));
+      // The shared send gate (lib/team/work_requests): open requests carrying this packet verify and notify there.
+      await require('../lib/team/work_requests').onRecordsCompleted(supabase, { closingDocumentIds: [saleFields.source_document_id] });
+    }
 
     // The transfer records the sum of the seller's ledger rows, which is 0 when there
     // are none. No balance on file is UNKNOWN: clear it so history never reads "cleared".
@@ -691,6 +701,7 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
       seller_tenure_id: t.seller_tenure_id,
       payoff,
       proration,
+      capitalization,
       warning: sellerCleared ? null : (snap.balance_status === 'UNKNOWN' ? 'seller_balance_unknown' : 'seller_balance_not_zero'),
     });
   } catch (err) {
@@ -729,6 +740,15 @@ function validateClosingChecks(b) {
     return { error: 'payoff_check_number_and_date_required' };
   }
   return { checks, payoff, bedrockFeeCents, associationFeeCents };
+}
+
+// The seller payoff as a Check Receipt on the seller tenure (prepared, never posted here).
+function preparePayoff(b, payoff, sellerTenureId, saleId, proposalId, documentId) {
+  return CR.prepareClosingPayoff(supabase, {
+    communityId: b.community_id, propertyId: b.property_id, sellerTenureId, payoff, documentId, saleId, proposalId,
+    titleCompany: b.title_company_name || null, settlementDate: b.closing_date || null, documentName: b.source_document_name || null,
+    actor: b.reviewed_by || 'home_sales (staff confirmed the payoff)',
+  });
 }
 
 function payoffArgs(b, payoff, tenureId, saleId, proposalId) {
@@ -836,8 +856,9 @@ router.post('/proration-retry', express.json({ limit: '8kb' }), async (req, res)
 });
 
 // ----------------------------------------------------------------------------
-// POST /api/home-sales/payoff-retry — finish a seller payoff that did not post
-// after the transfer succeeded. Idempotent; always the sale's SELLER tenure.
+// POST /api/home-sales/payoff-retry — prepare a seller payoff Check Receipt that was
+// not prepared when the closing was recorded. Never posts. Idempotent; always the
+// sale's SELLER tenure.
 //   body: { home_sale_id, reviewed_by? }
 // ----------------------------------------------------------------------------
 router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) => {
@@ -845,7 +866,7 @@ router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) =>
     const b = req.body || {};
     if (!b.home_sale_id) return res.status(400).json({ error: 'home_sale_id_required' });
     const { data: sale, error } = await supabase.from('home_sales')
-      .select('id, community_id, property_id, status, closing_date, ownership_proposal_id, raw_extraction, properties(street_address)')
+      .select('id, community_id, property_id, status, closing_date, ownership_proposal_id, source_document_id, raw_extraction')
       .eq('id', b.home_sale_id).maybeSingle();
     if (error) throw error;
     if (!sale) return res.status(404).json({ error: 'home_sale_not_found' });
@@ -856,11 +877,10 @@ router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) =>
       .select('seller_tenure_id, status').eq('id', sale.ownership_proposal_id).maybeSingle();
     if (pe) throw pe;
     if (!pr || pr.status !== 'approved' || !pr.seller_tenure_id) return res.status(409).json({ error: 'seller_tenure_unknown' });
-    const r = await postTenurePayment(supabase, payoffArgs({
+    const r = await preparePayoff({
       community_id: sale.community_id, property_id: sale.property_id, closing_date: sale.closing_date, reviewed_by: b.reviewed_by,
-      property_label: sale.properties && sale.properties.street_address,
-      source_document_name: sale.raw_extraction.source_document_name,
-    }, payoff, pr.seller_tenure_id, sale.id, sale.ownership_proposal_id));
+      source_document_name: sale.raw_extraction.source_document_name, title_company_name: sale.raw_extraction.title_company_name,
+    }, payoff, pr.seller_tenure_id, sale.id, sale.ownership_proposal_id, sale.source_document_id || null);
     res.json({ payoff: r });
   } catch (err) {
     console.error('[home-sales] payoff-retry failed:', err.message);
@@ -871,15 +891,8 @@ router.post('/payoff-retry', express.json({ limit: '8kb' }), async (req, res) =>
 // Loose name match between the closing document's seller and the owner of
 // record: any significant word in common ("Jeanne Baker" ~ "Jim & Jeanne Baker").
 // Entity boilerplate is ignored so "Harkor Homes LLC" never matches "Fiat Homes LLC".
-const NAME_NOISE = new Set(['llc', 'inc', 'co', 'corp', 'company', 'ltd', 'lp', 'llp', 'homes', 'home', 'trust', 'trustee', 'trustees',
-  'revocable', 'living', 'family', 'estate', 'the', 'and', 'of', 'et', 'al', 'ux', 'mr', 'mrs', 'ms', 'jr', 'sr']);
-function nameWords(s) {
-  return String(s || '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').split(/\s+/).filter((w) => w.length >= 2 && !NAME_NOISE.has(w));
-}
-function sellerMatchesOwner(docSeller, ownerName) {
-  const owner = new Set(nameWords(ownerName));
-  return nameWords(docSeller).some((w) => owner.has(w));
-}
+// The seller-of-record rule is shared with the closing package (lib/home_sales/closing_sale).
+const sellerMatchesOwner = SALE.sellerMatchesOwner;
 
 // A refused or failed transfer leaves no half-state: the pending proposal is
 // withdrawn with the reason (kept for audit) and a sale row created by this
@@ -895,10 +908,7 @@ async function undoRecordClosing(proposalId, createdSaleId, reason) {
         .eq('id', proposalId);
       if (error) console.warn('[home-sales] could not withdraw proposal', proposalId, error.message);
     }
-    if (createdSaleId) {
-      const { error } = await supabase.from('home_sales').delete().eq('id', createdSaleId).neq('status', 'closed');
-      if (error) console.warn('[home-sales] could not remove unclosed sale row', createdSaleId, error.message);
-    }
+    if (createdSaleId) await SALE.removeUnclosedSale(supabase, createdSaleId);
   } catch (e) {
     console.warn('[home-sales] undoRecordClosing failed:', e.message);
   }

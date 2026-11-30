@@ -5,7 +5,7 @@ let pass = 0, fail = 0;
 const check = (name, ok, info) => { if (ok) { pass++; console.log('  ✓ ' + name); } else { fail++; console.log('  ✗ ' + name + (info ? ' :: ' + info : '')); } };
 
 const account = { id: 'ba1', label: 'Operating 5313', gl_account_number: '1000' };
-const opening = { as_of_date: '2026-07-31', bank_balance_cents: 100000, book_balance_cents: 115000,
+const opening = { source: 'Synthetic 7/31 bank reconciliation (test fixture)', as_of_date: '2026-07-31', bank_balance_cents: 100000, book_balance_cents: 115000,
   outstanding_checks: [{ check_number: '27', amount_cents: 20000, issue_date: '2026-07-14', payee: 'Welder' }],
   deposits_in_transit: [{ amount_cents: 35000, date: '2026-07-31', description: 'Payout ST-A' }], opening_book_refs: ['JE-SPLIT'] };
 const settings = { bank_fee_account: '5010', stale_check_days: 90, stale_deposit_days: 10, match_window_days: 45 };

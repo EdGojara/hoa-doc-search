@@ -19,6 +19,8 @@
     "postinstall": "puppeteer browsers install chrome || true",
     "test:pagination": "node scripts/check_pagination.js",
     "test:inline-scripts": "node scripts/check_inline_scripts.js",
+    "smoke:engine": "node scripts/smoke_engine_paths.js",
+    "schema:check": "node scripts/check_schema_snapshot.js",
     "test:credentials": "node scripts/check_credential_claims.js",
     "test:email-body": "node scripts/check_stored_email_body.js",
     "test:source-bytes": "node scripts/check_source_bytes.js",

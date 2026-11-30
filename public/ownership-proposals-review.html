@@ -623,7 +623,7 @@ $('filterCommunity').addEventListener('change', (e) => { filters.community_id = 
 $('packageBtn').addEventListener('click', () => openPackage(filters.community_id));
 
 // ----------------------------------------------------------------------------
-// Owner closing package (Ed 2026-11-26): every completed builder closing pending in the
+// Owner closing package (Ed 2026-11-26; resales with a packet on file 2026-11-28): every completed closing pending in the
 // community, shown once with what each posts, approved with ONE owner click. The server
 // re-checks the package (fingerprint) and runs each transfer through the same path as the
 // Approve button, then posts the buyers' capitalization fees through Kat's entry run.
@@ -637,10 +637,10 @@ async function openPackage(cid) {
   try { pkg = await api('GET', '/api/ownership-proposals/package?community_id=' + encodeURIComponent(cid)); }
   catch (e) { panel.innerHTML = '<div class="empty-state">' + escapeHtml(e.status === 403 ? 'Only the owner approves a closing package.' : e.message) + '</div>'; return; }
   const t = pkg.totals;
-  const rows = pkg.rows.map((r) => '<tr><td>' + escapeHtml(r.address) + '</td><td>' + fmtDay(r.settlement_date) + '</td><td>' + escapeHtml(r.buyer || '') + '</td><td style="text-align:right">' + pkgMoney(r.builder_adjustment_cents) + '</td><td style="text-align:right">' + pkgMoney(r.homeowner_due_cents) + '</td><td style="text-align:right">' + (r.capitalization_cents ? pkgMoney(r.capitalization_cents) : escapeHtml(r.capitalization_note || '')) + '</td></tr>').join('');
+  const rows = pkg.rows.map((r) => '<tr><td>' + escapeHtml(r.address) + (r.path_note ? '<div style="font-size:11px;color:#666">' + escapeHtml(r.path_note) + '</div>' : '') + '</td><td>' + fmtDay(r.settlement_date) + '</td><td>' + escapeHtml(r.buyer || '') + '</td><td style="text-align:right">' + pkgMoney(r.builder_adjustment_cents) + '</td><td style="text-align:right">' + pkgMoney(r.homeowner_due_cents) + '</td><td style="text-align:right">' + (r.capitalization_cents ? pkgMoney(r.capitalization_cents) : escapeHtml(r.capitalization_note || '')) + '</td></tr>').join('');
   const ex = pkg.excluded.map((x) => '<li>' + escapeHtml(x.address) + (x.settlement_date ? ' (' + fmtDay(x.settlement_date) + ')' : '') + ': ' + escapeHtml(x.reason) + '</li>').join('');
   panel.innerHTML = '<h2 style="margin-top:0">Closing package</h2>'
-    + '<p>' + t.transfers + ' completed builder closing' + (t.transfers === 1 ? '' : 's') + ', each at its recorded settlement date. Previously billed amounts stay as billed; each transfer posts only the builder unbilled days and the buyer share, then the buyer capitalization fee.</p>'
+    + '<p>' + t.transfers + ' completed closing' + (t.transfers === 1 ? '' : 's') + (t.resales ? ' (' + t.resales + ' resale' + (t.resales === 1 ? '' : 's') + ' with the packet on file)' : '') + ', each at its recorded settlement date. Previously billed amounts stay as billed; a builder sale posts only the builder unbilled days and the buyer share, then the buyer capitalization fee; a resale has no proration and posts the buyer fees and any interest it needs to settle (shown under the property).</p>'
     + (pkg.rows.length ? '<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th style="text-align:left">Property</th><th style="text-align:left">Settled</th><th style="text-align:left">Buyer</th><th style="text-align:right">Builder (unbilled days)</th><th style="text-align:right">Buyer share</th><th style="text-align:right">Capitalization fee</th></tr></thead><tbody>' + rows
       + '<tr style="font-weight:600;border-top:1px solid currentColor"><td colspan="3">Total</td><td style="text-align:right">' + pkgMoney(t.builder_adjustment_cents) + '</td><td style="text-align:right">' + pkgMoney(t.homeowner_due_cents) + '</td><td style="text-align:right">' + pkgMoney(t.capitalization_cents) + '</td></tr></tbody></table>' : '<p>No completed builder closings are pending.</p>')
     + (ex ? '<h3>Not in this package</h3><ul style="font-size:13px">' + ex + '</ul>' : '')

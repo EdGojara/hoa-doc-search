@@ -46,6 +46,20 @@ const unk = B.reconcileAccountMonth({ ...base, receiptOwners: { '2012884': owner
 check('an account without one current owner: no proposal', !unk.proposals.some((x) => x.kind === 'homeowner_receipts') && unk.exceptions.some((e) => /2012906 does not resolve/.test(e.text)));
 const dup = B.reconcileAccountMonth({ ...base, homeownerPayments: [{ id: 'h1', property_id: 'p906', vantaca_account_id: '2012906', transaction_date: '2026-08-11', amount_cents: -78093, description: 'Vantaca import' }] });
 check('a payment of the same amount already on the owner ledger nearby: no proposal (possible duplicate)', !dup.proposals.some((x) => x.kind === 'homeowner_receipts') && dup.exceptions.some((e) => /possible duplicate/.test(e.text)));
+const own = B.reconcileAccountMonth({ ...base, homeownerPayments: [{ id: 'h1', property_id: 'p884', vantaca_account_id: '2012884', transaction_date: '2026-08-06', amount_cents: -3540, description: 'posted by this payout', bank_transaction_id: 'b-payout' }] });
+check('a row THIS bank line already posted (interrupted approval) is done, not a duplicate: the rest is proposed', own.proposals.some((x) => x.kind === 'homeowner_receipts') && !own.exceptions.some((e) => /possible duplicate/.test(e.text)));
+// a netted payout: payments, a return of an earlier payment and a processor fee, every line from the payout contents
+const netBank = { ...payout, amount_cents: 81633 - 5000 - 150 };
+const netCoding = { ...coding, returns: [{ vantaca_account_id: '2012906', amount_cents: 5000, payout_id: 'po-ret' }], fees: [{ amount_cents: 150, description: 'Processor fee', payout_id: 'po-fee' }] };
+const netBase = { ...base, bankTxns: [netBank], statements: [{ ...s8, ending_balance_cents: 100000 + netBank.amount_cents }], codings: [netCoding], settings: { ...settings, processor_fee_account: '6150' },
+  payouts: [{ id: 'po-ret', amount_cents: -5000 }, { id: 'po-fee', amount_cents: -150 }], returnCandidates: [{ id: 'orig1', property_id: 'p906', tenure_id: 't906', vantaca_account_id: '2012906', transaction_date: '2026-07-20', amount_cents: -5000 }] };
+const net = B.reconcileAccountMonth(netBase);
+const np = net.proposals.find((x) => x.kind === 'homeowner_receipts');
+check('netted payout: payments, the return (reversing its original payment) and the fee in one deposit', np && np.receipts.length === 2 && np.returns.length === 1 && np.returns[0].reverses_txn_id === 'orig1' && np.fees.length === 1 && np.fees[0].lines[0].account_number === '6150' && np.lines[0].debit_cents === netBank.amount_cents, JSON.stringify(net.exceptions));
+const netNoOrig = B.reconcileAccountMonth({ ...netBase, returnCandidates: [] });
+check('netted payout: a return with no original payment to reverse is not proposed', !netNoOrig.proposals.some((x) => x.kind === 'homeowner_receipts') && netNoOrig.exceptions.some((e) => /original payment to reverse/.test(e.text)));
+const netFeeNotInContents = B.reconcileAccountMonth({ ...netBase, payouts: [{ id: 'po-ret', amount_cents: -5000 }] });
+check('netted payout: a fee that is not a line of the payout contents is not proposed (nothing inferred)', !netFeeNotInContents.proposals.some((x) => x.kind === 'homeowner_receipts') && netFeeNotInContents.exceptions.some((e) => /not a line of the payout contents/.test(e.text)));
 const late = B.reconcileAccountMonth({ ...base, codings: [{ ...coding, receipts: [coding.receipts[0], { ...coding.receipts[1], payment_date: '2026-08-14' }] }] });
 check('a payment dated after the deposit: no proposal', !late.proposals.some((x) => x.kind === 'homeowner_receipts'));
 const noUnd = B.reconcileAccountMonth({ ...base, undepositedAccount: null });

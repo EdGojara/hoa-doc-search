@@ -60,7 +60,9 @@ const CHECKS = [
   'tests/test_no_polling.js',
   'tests/test_onboarding_resume.js',
   'tests/test_journal_entry_runs.js',
+  'tests/test_void_lineless_journal_entry.js',
   'tests/test_owner_run_authorization.js',
+  'tests/test_delegated_authority.js',
   'tests/test_error_correction_not_waiver.js',
   'tests/test_billing_excludes_held_letters.js',
   'tests/test_account_2300_rec.js',
@@ -71,6 +73,8 @@ const CHECKS = [
   'tests/test_builder_arc_review.js',
   'tests/test_staff_gate_post_only.js',
   'tests/test_portal_gate_allowlist.js',
+  'tests/test_portal_request_link_hold.js',
+  'tests/test_arc_completeness_portal.js',
   // Violation letters: the stage on the mail record, certified-mail guards,
   // mail states and audited reductions (Ed 2026-10-23).
   'tests/test_stale_letter_guard.js',
@@ -90,8 +94,13 @@ const CHECKS = [
   'tests/test_forecast_engine.js',
   'tests/test_budget_four_columns.js',
   'tests/test_check_receipts.js',
+  'tests/test_receipt_bankruptcy_hold.js',
+  'tests/test_recognition_balance_per_account.js',
   'tests/test_collection_notices.js',
   'tests/test_lockbox_scanline.js',
+  'tests/test_newfirst_payor_file.js',
+  'tests/test_owner_display_name.js',
+  'tests/test_owner_name_parse.js',        // the one Vantaca owner-name parser + every importer that uses it
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',
@@ -124,6 +133,7 @@ const CHECKS = [
   'tests/test_home_sales_property_match.js',
   'tests/test_ownership_transfer_single_path.js',
   'tests/test_home_sales_closing_checks.js',
+  'tests/test_closing_payoff_receipt.js',
   'tests/test_graph_send_errors.js',
   'tests/test_budget_phase0.js',
   'tests/test_report_categories.js',
@@ -138,15 +148,27 @@ const CHECKS = [
   'tests/test_interest_cutoff_period_guard.js',
   'tests/test_interest_effective_dates.js',
   'tests/test_interest_corrections.js',
+  'tests/test_duplicate_owner_aware.js',
+  'tests/test_owner_chat_chain_skew.js',   // owner_chat chain allows mid-turn delivery skew (2026-11-28)
+  'tests/sql/597_channel_independent_authorization_e2e.mjs',   // possible-duplicate check is owner-aware (2026-11-28)
+  'tests/sql/599_subledger_control_accounts_e2e.mjs',           // control accounts: registry, engine, observe -> enforce (2026-11-28)
+  'tests/sql/606_607_rec_links_e2e.mjs',                       // opening-item links (606) and attached recognition postings (607), through the tool (2026-11-29)
+  'tests/sql/616_cutoff_release_e2e.mjs',                       // a one-month cutoff deferral's release attaches as its recognition (616), through the tool (2026-11-29)
+  'tests/test_interest_catchup.js',
   'tests/test_autopay_open_payable.js',
+  'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
   'tests/test_ap_accrual_at_intake.js',
   'tests/test_kat_event_driven.js',
   'tests/test_bank_monthly_rec.js',
+  'tests/test_bank_rec_correction_pairs.js',
   'tests/test_bank_error_carry.js',
   'tests/test_bank_rec_receipts.js',
   'tests/test_bank_rec_propay_channel.js',
+  'tests/test_bank_rec_propay_grouping.js',  // one ProPay transfer = several owner receipts (2026-11-29)
   'tests/test_bank_rec_standing.js',
+  'tests/test_bank_rec_completion_standard.js',
+  'tests/test_bank_rec_payout_named_date.js',
   'tests/test_bank_rec_prior_copy.js',
   'tests/test_bank_statement_versions.js',
   'tests/test_bank_statement_tie.js',
@@ -201,6 +223,8 @@ const CHECKS = [
   // Phone homeowner security boundary (Ed 2026-11-27): private records are
   // closed on the phone until a real verification step exists. Offline.
   'tests/test_phone_private_records_gate.js',
+  // Claire + Amanda on the telephone (Ed 2026-11-27): code to the number on file, principals, agents. Offline.
+  'tests/test_phone_agents.js',
   'tests/test_amanda_guardrails.js',
   'tests/test_amanda_audience.js',
   'tests/test_amanda_disposition.js',
@@ -278,7 +302,10 @@ const CHECKS = [
   'tests/test_tessa_bounced_address.js',
   'tests/test_transfer_proration.js',
   'tests/test_transfer_package.js',
+  'tests/test_resale_closing_package.js',
+  'tests/test_closing_completion.js',
   'tests/test_check_allocations.js',
+  'tests/test_legal_reversals.js',
   'tests/test_amanda_internal_replies.js',
   'tests/test_closing_statement.js',
   'tests/test_closing_packets.js',
@@ -324,7 +351,9 @@ const CHECKS = [
   'tests/test_portal_financials_fail_closed.js',
   'tests/test_portal_launch.js',
   'tests/test_portal_invite_roster.js',
+  'tests/test_portal_silent_create_authorization.js',   // OAS silent account creation: hash/status refusals, no email or link, idempotent
   'tests/sql/469_payment_rehearsal.mjs',
+  'tests/test_migrations_superseded.js',   // Superseded migrations are never pending or applied (2026-11-28)
   'tests/sql/469_apply_one_e2e.mjs',
   'tests/sql/473_apply_one_e2e.mjs',
   'tests/sql/474_apply_one_e2e.mjs',
@@ -388,6 +417,7 @@ const CHECKS = [
   'tests/sql/526_apply_one_e2e.mjs',
   'tests/sql/527_apply_one_e2e.mjs',
   'tests/sql/584_apply_one_e2e.mjs',
+  'tests/sql/596_delegated_authority_e2e.mjs',
   'tests/sql/529_apply_one_e2e.mjs',
   'tests/sql/529_guards_combined_e2e.mjs',
   'tests/test_ai_router.js',
@@ -412,6 +442,9 @@ const CHECKS = [
   'tests/test_amanda_request.js',
   'tests/test_amanda_conversation.js',     // Talk to Amanda (2026-11-26): brain, token, policy invariant, measurements
   'tests/test_shared_lookups.js',          // Shared records lookups (2026-11-27): access by principal in code, dispatch, completion
+  'tests/test_team_answer_engine.js',     // The AI team's shared questions + work requests (2026-11-28): search_ledger, engine, ask_teammate, request ledger, send gate. Offline
+  'tests/test_evidence_reconciliation.js', // Evidence reconciliation (2026-11-28): a reader misread the account number and the request correct is matched without asking; money-order dates; no-date = received date; a true conflict asks one question; resume uses the existing receipt. Offline, synthetic
+  'tests/test_requests_waiting_on_sender.js', // Missing information, every teammate (2026-11-28): ask once in the thread, waiting_on_sender, resume on reply or record, business-day follow-ups, Amanda flag; check intake batch id, earlier attachments, address lookup, unposted interest, focused replies. Offline
   'tests/test_amanda_email_door.js',
   'tests/test_amanda_auto_reply.js',
   'tests/test_amanda_status_intent.js',
@@ -449,6 +482,11 @@ const CHECKS = [
   'tests/test_acc_receipt.js',
   'tests/test_acc_work_views.js',
   'tests/test_acc_first_contact.js',
+  // Paint colors as ACC evidence + Annie answering the conversation (Ed 2026-11-29).
+  'tests/test_acc_paint_colors.js',
+  'tests/test_acc_correspondence.js',
+  // One ACC workflow: in-thread reply, one fee per application, resume (Ed 2026-11-29).
+  'tests/test_acc_one_workflow.js',
   'tests/test_delivery_window.js',
   'tests/test_acc_annie_issue.js',
   'tests/test_acc_property_history.js',
@@ -471,7 +509,28 @@ const CHECKS = [
   'tests/test_ar_aging_reconciliation.js',
   'tests/test_board_financials_gate.js',
   'tests/test_close_controls.js',
+  'tests/test_subledger_control.js',
+  'tests/test_ap_autodraft_standing.js',                          // Emma: cleared drafts of bills awaiting approval (2026-11-28)
+  'scripts/check_definer_writers.js',                             // engine-table writers are SECURITY DEFINER (migration 612)
+  'scripts/check_engine_writers.js',                              // no accounting writer outside the engine (2026-11-29)
+  'scripts/check_schema_snapshot.js',                             // e2e accounting world carries production's NOT NULLs and CHECKs (2026-11-29)
+  'tests/test_schema_snapshot.js',                              // control accounts: owner-level rules (2026-11-28)
   'tests/test_close_policy.js',
+  'tests/test_close_recurring_expense.js',   // EXP-01/02 recurring expense completeness (Ed 2026-11-28)
+  'tests/test_close_check_defects.js',       // pre-cutover scope, EXP-01 corrections + vendor accounts, DATA-03 as-of backing, AP prepayments (Ed 2026-11-29)
+  'tests/test_fee_commencement_and_account_addition.js', // any-type account addition (owner only); management-fee commencement (2026-11-29)
+  'tests/test_vendor_activity.js',          // vendor subsidiary ledger read model, AP-03/04 (Ed 2026-11-29)
+  'tests/test_subledger_rollout_fixes.js',  // conversion owners without tenure, lineless neutralization corrections (2026-11-29)
+  'tests/test_expense_subledgers.js',        // accrued / prepaid expense subsidiary ledgers (Ed 2026-11-29, migration 609)
+  'tests/test_recognition_schedule_standing.js', // Kat approves supported draft recognition schedules under standing authority (Ed 2026-11-29)
+  'tests/test_ap_restore.js',               // restore a bill voided in error; attach a payment already in the GL (migration 610)
+  'tests/test_gl_activity.js',               // one reporting source + cross-report consistency to the cent (Ed 2026-11-29)
+  'tests/test_offset_recorded.js',           // an offset entry no longer records a bank line; autodraft cash account from the bank line (2026-11-29)
+  'tests/test_ap_payment_void.js',           // ACH/autodraft payment void through the engine (2026-11-29)
+  'tests/test_bank_rec_opening_links.js',    // opening-item links: pairing, carry-forward through the stored prior (2026-11-29)
+  'tests/test_ap_fee_and_vendor_credits.js', // fee guard on structured state; vendor credits through the engine (2026-11-29)
+  'tests/test_bedrock_invoice_authorization_and_credit_memos.js', // one Bedrock invoice by owner authorization; append-only Bedrock credit memos (migration 614)
+  'tests/test_bedrock_invoice_ap_posting.js', // Bedrock invoice -> association AP: own date + service period, closed-period rule, activity line roles, fail closed (2026-11-29)
   'tests/test_run_approval_channel.js',
   'tests/test_cutoff_adjustments.js',
   'tests/test_source_controls_owner_model.js',

@@ -406,6 +406,7 @@ app.use((req, res, next) => {
   if (req.path === '/api/payments/webhook') return next();
   // Talk to Amanda's brain parses its own (larger) body: a long conversation's history.
   if (req.path === '/api/amanda/voice/llm/chat/completions' || req.path === '/api/amanda/voice/llm') return next();
+  if (/^\/api\/phone\/llm\/(?:claire|amanda)(?:\/chat\/completions)?$/.test(req.path)) return next();
   express.json()(req, res, next);
 });
 
@@ -467,6 +468,12 @@ const _STAFF_GATE_PUBLIC = [
   // Talk to Amanda's brain, called by the voice shell (ElevenLabs Agents). The handler requires
   // the agent's header secret AND a short-lived token minted for the owner's conversation.
   /^\/api\/amanda\/voice\/llm(?:\/chat\/completions)?$/,
+  // Claire + Amanda on the telephone (api/phone.js, Ed 2026-11-27). init: the ElevenLabs
+  // initiation webhook, keyed secret in the URL + our agent ids. llm: header secret AND a signed
+  // per-call token. status/setup: owner sign-in or the ops key, checked in the handler.
+  /^\/api\/phone\/init$/,
+  /^\/api\/phone\/llm\/(?:claire|amanda)(?:\/chat\/completions)?$/,
+  /^\/api\/phone\/(?:status|setup)$/,
   /^\/api\/voice\/incoming$/,
   /^\/api\/voice\/status$/,
   /^\/api\/voice\/stream$/,
@@ -615,7 +622,9 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/claire\/public\/explainers$/,       // portfolio-wide ready videos only, filter is in the query
   /^\/api\/claire\/(me|explainers)$/,
   /^\/api\/claire\/session\/start$/,
-  /^\/api\/claire\/session\/[0-9a-f-]+\/(avatar-token|turn|heartbeat|handoff|end)$/,
+  // speak = Claire's voice (TTS) for an owned, active session; missing here, a
+  // homeowner heard nothing while staff did (Ed 2026-11-27 launch test).
+  /^\/api\/claire\/session\/[0-9a-f-]+\/(avatar-token|turn|heartbeat|handoff|end|speak)$/,
   /^\/api\/payments\/webhook$/,                // Stripe webhook (signature-verified inside)
   /^\/api\/graph\/mail\/(notify|lifecycle)\/[0-9a-f]{16}$/, // Graph mail push (per-mailbox clientState checked inside; Issue #29)
   // Twilio voice webhooks — same pattern as Stripe: outside-service webhooks,
@@ -1359,6 +1368,10 @@ app.get('/admin/newfirst-integration', (req, res) => {
 app.get('/admin/lockbox', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'lockbox.html'));
 });
+// The journal entry register (Ed 2026-11-28): read-only, data from /api/gl/:cid/journal-register (staff-scoped).
+app.get('/admin/journal-register', (req, res) => {
+  res.sendFile(require('path').join(__dirname, 'public', 'journal-register.html'));
+});
 app.get('/admin/statements', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'statements.html'));
 });
@@ -1407,6 +1420,7 @@ app.use('/api/amanda/email', require('./api/amanda_email'));  // Amanda's email 
 app.use('/api/agents', require('./api/agent_desk'));  // AI employee email desk for every roster agent with email_desk (Ed 2026-10-22)
 app.use('/api/agent-browser', require('./api/agent_browser'));  // owner-only: guarded server-side browser skills for AI employees (Ed 2026-10-23)
 app.use('/api/amanda/voice', require('./api/amanda_voice'));  // Talk to Amanda (owner only; Ed 2026-11-26)
+app.use('/api/phone', require('./api/phone'));               // Claire + Amanda on the telephone (ElevenLabs phone agents; Ed 2026-11-27)
 app.use('/api/amanda', require('./api/amanda'));
 // Staff Time & Attendance (Ed 2026-10-26, migration 547): employee routes act as the
 // signed-in employee (their own token, row-level security); /admin routes are owner-only.
@@ -2115,7 +2129,7 @@ CRITICAL RULES:
 // /acc-review route — only the req/res wrapper moved out (to the thin route at
 // the bottom) so non-HTTP callers (the email + portal intake) invoke the exact
 // same engine. Throws { status } on bad input; returns the responseBody object.
-async function assessAndDraftAcc({ community, typedDetails, notes, additionalContext, decision, conditions, files = [], isAdmin = false }) {
+async function assessAndDraftAcc({ community, typedDetails, notes, additionalContext, conversationContext, decision, conditions, files = [], isAdmin = false }) {
     // The first 'pdf' is the application form. Any further 'pdf' files are read
     // as supporting documents too: reading only the first one is how a survey
     // emailed with the application was reported "not submitted" (Issue #14).
@@ -2314,6 +2328,26 @@ async function assessAndDraftAcc({ community, typedDetails, notes, additionalCon
       }
     }
 
+    // PAINT COLOR EVIDENCE (Ed 2026-11-29, lib/acc/paint_colors): any paint color
+    // named in the application, the typed details or the conversation is resolved
+    // to manufacturer data (hex, LRV, family, undertone, source URL) and checked
+    // against THIS community's configured paint standards, if any. Best-effort:
+    // a failed lookup only leaves the block out.
+    let paintEvidence = '';
+    try {
+      const PC = require('./lib/acc/paint_colors');
+      let communityId = null;
+      if (community) {
+        const { data: cRow, error: cErr } = await supabase.from('communities').select('id').eq('management_company_id', BEDROCK_MGMT_CO_ID).ilike('name', community).maybeSingle();
+        if (cErr) console.warn('[acc-review] community lookup for paint standards failed:', cErr.message);
+        communityId = cRow ? cRow.id : null;
+      }
+      const ev = await PC.evidenceFor(supabase, { texts: [appDetails, typedDetails, conversationContext, additionalContext, notes], standards: await PC.standardsFor(supabase, communityId) });
+      paintEvidence = ev.text || '';
+      if (paintEvidence) console.log(`[acc-review] paint evidence: ${ev.colors.map((c) => `${c.brand} ${c.name || ''} ${c.code || ''} ${c.resolved ? c.characteristics.hex + ' via ' + c.source_kind : 'unresolved'}`).join('; ')}`);
+    } catch (e) { console.warn('[acc-review] paint color evidence skipped:', e.message); }
+    const annieVoice = require('./lib/acc/annie_voice').VOICE_STANDARD;
+
     const { data: playbookEntries } = await supabase
   .from('playbook')
   .select('*')
@@ -2415,10 +2449,11 @@ STORAGE SHEDS AND OUTBUILDINGS:
 - Lot must be completely enclosed by fencing before outbuilding is permitted
 
 EXTERIOR PAINTING:
-- Require color samples — brand name and color name
+- The color must be identified: a manufacturer brand plus a color name or code (for example "Behr Timid White PR-W12") IS the color specification, from the form, a photo, the homeowner's email or a staff note. When the brand and name/code are known, do NOT ask for a physical chip or swatch; the PAINT COLOR EVIDENCE block gives the manufacturer's data.
 - Photo of existing home required if custom color
 - Colors must be consistent and cohesive with existing home and community
 - Most communities do not allow stark or non-conforming colors
+- Use the PAINT COLOR EVIDENCE (hex, LRV, family, undertone, closeness to the existing color, and the association's own configured paint standards when present) and the governing-document color/harmony provisions to decide. Cite the provision. If the homeowner says the color is similar to the current color, weigh it against the photos (allowing for color casts in scanned or printed photos) and say whether the evidence supports it.
 
 ROOFS:
 - Require manufacturer brand type of shingles and color name
@@ -2486,6 +2521,9 @@ Thank the homeowner, state the specific governing document provision that cannot
 
 ALWAYS sign off as ${BRAND.service.name} — never use a personal name.
 
+${annieVoice}
+- When a CONVERSATION ON THIS APPLICATION block is given, everything the homeowner or staff provided there is part of the application. Never request it again. If it answers what was asked, the application is complete on that point: decide it.
+
 CRITICAL — APPEND A CLEAN LETTER BODY:
 After your full response (whatever sections it has), append a homeowner-facing letter body wrapped in <<<LETTER_BODY>>>...<<<END_LETTER>>> markers. This block is what gets printed and mailed to the homeowner, so it must be PLAIN PROSE:
 - Start with the salutation: "Dear Mr. and Mrs. ___," (use the actual courtesy title where appropriate; if first names are unisex or unknown, use "Dear [First Last],")
@@ -2532,7 +2570,7 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
           }
           parts.push({
             type: 'text',
-            text: `Today's date: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}\n\nCommunity: ${community}\n${missingCCRsFlag}\nExtracted application details:\n${appDetails}\n\n${additionalContext ? `IMPORTANT ADDITIONAL CONTEXT: ${additionalContext}\n\n` : ''}${conditions ? `Staff notes: ${conditions}\n\n` : ''}${notes ? `Additional notes: ${notes}\n\n` : ''}Relevant governing documents:\n${context}\n${playbookContext}\n${decision === 'approved with conditions' ? `STAFF DECISION: APPROVED WITH CONDITIONS\n\nThe staff has decided to approve this application. Do NOT second guess this decision.\n\nGenerate a complete professional approval letter. For conditions: search the governing documents and pull the appropriate standard conditions for this specific project type in this community. Use the actual document sections to determine what conditions apply. Do not make up generic conditions — base them on what the governing documents actually require for this type of improvement. CONDITIONS (Issue #14): use the MINIMUM necessary conditions. Every condition must have a traceable basis in at least one of: an applicable governing-document provision or adopted community policy; an explicit staff/board instruction; a material limitation in the scope the homeowner submitted that must be preserved for the approval to stay within what was reviewed; or a specific factual issue the review identified. Do not restate application facts as conditions unless they materially define or constrain the approval. Do NOT add generic permit, licensing, insurance or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. DATES: compare every application date (proposed start, completion, timeframe) with the current date; never write a date that has already passed as a future condition or deadline, and never invent a replacement deadline unless the governing documents, adopted policy or staff instructions provide one. Format as a complete ready to send approval letter.` : decision === 'approved no conditions' ? `STAFF DECISION: APPROVED — NO CONDITIONS\n\nThe staff has decided to approve this application with no conditions. Do NOT second guess this decision.\n\nGenerate a clean simple approval letter confirming the approval. Do not add permit, licensing or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. Keep it warm and brief.` : decision === 'incomplete' ? `STAFF DECISION: REQUEST MISSING INFORMATION\n\nGenerate a warm helpful letter requesting the missing information. Identify what is missing based on the application and governing document requirements. Keep it encouraging and specific about what is needed and why. Do not make the homeowner feel rejected.` : decision === 'denied' ? `STAFF DECISION: DENIED\n\nGenerate a professional warm denial letter. Cite the specific governing document provision that cannot be met. Leave the door open for a revised application. Never be harsh or cold.` : `Please provide a complete ACC review with the following sections:\n1. APPLICANT SUMMARY — name, address, project type\n2. COMPLETENESS CHECK — is the application complete or missing items\n3. DOCUMENT REVIEW — what the governing documents say about this project type\n4. RECOMMENDATION — approve, approve with conditions, request more information, or deny\n5. CONDITIONS — specific conditions if approving\n6. COMPLETE LETTER — full formatted approval, incomplete notice, or denial letter ready to send`}`,
+            text: `Today's date: ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}\n\nCommunity: ${community}\n${missingCCRsFlag}\nExtracted application details:\n${appDetails}\n\n${conversationContext ? `${conversationContext}\n\n` : ''}${paintEvidence ? `${paintEvidence}\n\n` : ''}${additionalContext ? `IMPORTANT ADDITIONAL CONTEXT: ${additionalContext}\n\n` : ''}${conditions ? `Staff notes: ${conditions}\n\n` : ''}${notes ? `Additional notes: ${notes}\n\n` : ''}Relevant governing documents:\n${context}\n${playbookContext}\n${decision === 'approved with conditions' ? `STAFF DECISION: APPROVED WITH CONDITIONS\n\nThe staff has decided to approve this application. Do NOT second guess this decision.\n\nGenerate a complete professional approval letter. For conditions: search the governing documents and pull the appropriate standard conditions for this specific project type in this community. Use the actual document sections to determine what conditions apply. Do not make up generic conditions — base them on what the governing documents actually require for this type of improvement. CONDITIONS (Issue #14): use the MINIMUM necessary conditions. Every condition must have a traceable basis in at least one of: an applicable governing-document provision or adopted community policy; an explicit staff/board instruction; a material limitation in the scope the homeowner submitted that must be preserved for the approval to stay within what was reviewed; or a specific factual issue the review identified. Do not restate application facts as conditions unless they materially define or constrain the approval. Do NOT add generic permit, licensing, insurance or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. DATES: compare every application date (proposed start, completion, timeframe) with the current date; never write a date that has already passed as a future condition or deadline, and never invent a replacement deadline unless the governing documents, adopted policy or staff instructions provide one. Format as a complete ready to send approval letter.` : decision === 'approved no conditions' ? `STAFF DECISION: APPROVED — NO CONDITIONS\n\nThe staff has decided to approve this application with no conditions. Do NOT second guess this decision.\n\nGenerate a clean simple approval letter confirming the approval. Do not add permit, licensing or liability boilerplate unless a cited governing provision, adopted policy or staff instruction requires it. Keep it warm and brief.` : decision === 'incomplete' ? `STAFF DECISION: REQUEST MISSING INFORMATION\n\nGenerate a warm helpful letter requesting the missing information. Identify what is missing based on the application and governing document requirements. Keep it encouraging and specific about what is needed and why. Do not make the homeowner feel rejected.` : decision === 'denied' ? `STAFF DECISION: DENIED\n\nGenerate a professional warm denial letter. Cite the specific governing document provision that cannot be met. Leave the door open for a revised application. Never be harsh or cold.` : `Please provide a complete ACC review with the following sections:\n1. APPLICANT SUMMARY — name, address, project type\n2. COMPLETENESS CHECK — is the application complete or missing items\n3. DOCUMENT REVIEW — what the governing documents say about this project type\n4. RECOMMENDATION — approve, approve with conditions, request more information, or deny\n5. CONDITIONS — specific conditions if approving\n6. COMPLETE LETTER — full formatted approval, incomplete notice, or denial letter ready to send`}`,
           });
           return parts;
         })(),
@@ -2569,6 +2607,8 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
           '- Warm professional voice, paragraphs separated by blank lines.\n' +
           '- Name a governing document exactly as the analysis does (the Declaration, the CC&Rs, the Design Guidelines, the Bylaws) with the section it gives. Never call a Declaration or CC&R provision "the bylaws"; they are different documents.\n' +
           `- Sign off as ${BRAND.service.name} — but the template adds that, so DO NOT include it in your output.\n\n` +
+          `${annieVoice}\n` +
+          '- When the conversation shows the homeowner replied, the letter\'s first paragraph thanks them for the reply and names what they provided; if they had already provided it, say so and apologize once for asking again. Never request anything the conversation shows is on file.\n\n' +
           'Output ONLY the letter body. Do not preface with "Here is the letter:" or explain anything.',
         messages: [{
           role: 'user',
@@ -2578,6 +2618,7 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
             `Property: ${extracted.homeowner_address || '(address not in extract)'}\n` +
             `Project: ${extracted.project_summary || '(project not in extract)'}\n` +
             `Decision: ${decision || '(see review)'}\n\n` +
+            (conversationContext ? `${conversationContext}\n\n` : '') +
             `Internal review analysis (use as your source for the decision content but DO NOT include internal section labels or analysis in the letter):\n\n${reviewText}\n\n` +
             `Write the clean homeowner letter body now. Start with "Dear" and end with the contact-our-office sentence.`,
         }],
@@ -2589,6 +2630,9 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
         .replace(/\*\*([^*]+)\*\*/g, '$1')
         .replace(/(?<![A-Za-z])_([^_\n]+)_(?![A-Za-z])/g, '$1')
         .replace(/^-{3,}\s*$/gm, '')
+        // No em-dashes in homeowner copy (Bedrock voice; lib/acc/annie_voice): the
+        // model writes them anyway, so they become commas here, deterministically.
+        .replace(/\s*—\s*/g, ', ')
         .trim();
 
       // Truncation guard: the letter MUST end with the contact-our-office
@@ -2654,9 +2698,11 @@ Write LETTER_BODY in the warm, professional voice the homeowner will receive. Th
         rewrites: letterScreen.rewrites.length,
         blocks: letterScreen.blocks.length,
       },
+      // The paint color evidence the review was given (lib/acc/paint_colors), kept with the review basis.
+      paint_evidence: paintEvidence || null,
     };
     if (isAdmin) {
-      responseBody.review = `*** INTERNAL — BEDROCK WORKPAPER — DO NOT DISTRIBUTE — REMOVE BEFORE SENDING TO HOMEOWNER OR BOARD ***\n\n${reviewText}\n\n*** END INTERNAL — DO NOT DISTRIBUTE ***`;
+      responseBody.review =`*** INTERNAL — BEDROCK WORKPAPER — DO NOT DISTRIBUTE — REMOVE BEFORE SENDING TO HOMEOWNER OR BOARD ***\n\n${reviewText}\n\n*** END INTERNAL — DO NOT DISTRIBUTE ***`;
     }
     return responseBody;
 }
@@ -3157,6 +3203,23 @@ app.post('/acc-review/decisions/:id/reply', express.json({ limit: '256kb' }), as
     // One shared Annie signature everywhere (Ed 2026-07-25) — same builder the
     // decision email uses, so every Annie email carries the identical sign-off +
     // inline logo instead of a hand-rolled variant.
+    // IN THREAD (Ed 2026-11-29, lib/email/reply): when the recipient has written to Annie about this
+    // application, this is a reply to their latest message, sent once (the same text to the same
+    // person is one logical send) and recorded on the homeowner's email record.
+    let threaded = null;
+    try {
+      const conv = await require('./lib/acc/correspondence').caseConversation(supabase, d);
+      if (conv.latest_reply && String(conv.latest_reply.email || '').toLowerCase() === to.toLowerCase()) {
+        const target = await require('./lib/email/reply').replyTarget(supabase, graph.ANNIE_MAILBOX, conv);
+        if (target) {
+          const R = require('./lib/email/reply');
+          const key = `acc_reply:${d.id}:${require('crypto').createHash('sha256').update(`${to.toLowerCase()}\n${body}`).digest('hex').slice(0, 16)}`;
+          threaded = await R.reply({ persona: 'annie', inbound: target, body, key, related: { type: 'acc_decision', id: d.id, authority: 'acc_reply' }, communityName: d.community_name, communityId: d.community_id || null });
+          if (!R.sent(threaded)) return res.status(502).json({ error: `Not sent: ${threaded.last_error || threaded.error || threaded.status}`, receipt_id: threaded.receipt_id });
+        }
+      }
+    } catch (e) { console.warn('[acc-review reply] in-thread reply unavailable (sent as a new message):', e.message); threaded = null; }
+    if (threaded) return res.json({ ok: true, to, subject: null, in_thread: true, receipt_id: threaded.receipt_id, already_sent: !!threaded.existing });
     const { buildAnnieEmail } = require('./lib/email/annie_signature');
     const built = buildAnnieEmail(body, d.community_name);
     await graph.sendAs({ from: graph.ANNIE_MAILBOX, to, subject, html: built.html, attachments: built.attachments || [], accDecisionId: d.id });
@@ -3484,6 +3547,13 @@ async function _accFinalizeHandler(req, res) {
       bodyText = _accWithAppealNotice(bodyText);
     }
 
+    // The fee is part of the decision (Ed 2026-11-29): when the association bills one and it cannot
+    // post (the engine refuses it, the property does not resolve), nothing is recorded, claimed or sent.
+    if (isFinal) {
+      const dry = await require('./lib/acc/fee').chargeFee(supabase, dec, { decisionType, actorId: actor?.id || null, dryRun: true });
+      if (dry.attempted && !dry.would_post) return res.status(409).json({ code: 'acc_fee_cannot_post', error: `The application's processing fee cannot be posted (${dry.error}). Nothing was sent or marked done.`, fee: dry });
+    }
+
     // DECISION AUTHORITY (Ed 2026-10-20, lib/acc/decision_authority). An
     // approval or denial (by decision type OR by what the letter says) is issued
     // only for an authorized decision recorded on the case: Ed's, the
@@ -3581,9 +3651,15 @@ async function _accFinalizeHandler(req, res) {
       // lib/acc/multi_item): ONE email listing each improvement's status, with
       // every letter attached. Set only in-process by Annie's issuer.
       const companion = req._accAgentIssuer && body.companion && Array.isArray(body.companion.items) && body.companion.items.length ? body.companion : null;
+      // The conversation so far (Ed 2026-11-29, lib/acc/correspondence): a reply
+      // from the homeowner is acknowledged, and nothing already on file is asked
+      // for again. Read-only; a failed read only loses the acknowledgment.
+      let conversation = null;
+      try { conversation = await require('./lib/acc/correspondence').caseConversation(supabase, dec); }
+      catch (e) { console.warn('[acc finalize] conversation read failed (email sent without the reply acknowledgment):', e.message); }
       const m = companion
         ? require('./lib/email/acc_cover_note').composeMultiItemEmail({ homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, communityName: dec.community_name, reference: String(dec.reference_number || '').replace(/-\d+$/, '') || null, items: companion.items, firstContact })
-        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, firstContact });
+        : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, firstContact, conversation });
       const built = require('./lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
       const files = [{ name: letterFileName, buf: pdfBuffer }];
       if (companion && companion.letter_text) {
@@ -3597,13 +3673,38 @@ async function _accFinalizeHandler(req, res) {
         if (!ob) throw new Error(`the letter for ${o.reference_number || 'a related improvement'} could not be loaded`);
         files.push({ name: `${String(o.reference_number || 'decision').replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`, buf: ob });
       }
-      return { from: graph.ANNIE_MAILBOX, to: toEmail, subject: m.subject, text: m.text, html: built.html,
+      // IN THREAD (Ed 2026-11-29): when the homeowner has written to Annie about this application,
+      // the letter goes as a reply to their latest message (lib/email/reply: native reply in Annie's
+      // mailbox, quoted history, one send per case and decision, letter attached fail-closed).
+      // A reply to the recipient on file only; the several-improvement email keeps its own form.
+      let replyTo = null;
+      if (!companion && conversation && conversation.latest_reply && String(conversation.latest_reply.email || '').toLowerCase() === String(toEmail || '').toLowerCase()) {
+        try { replyTo = await require('./lib/email/reply').replyTarget(supabase, graph.ANNIE_MAILBOX, conversation); }
+        catch (e) { console.warn('[acc finalize] reply target lookup failed (sent as a new message):', e.message); }
+      }
+      const replyKey = isFinal ? `acc_decision:${id}` : `acc_info_request:${id}:${require('./lib/acc/decision_authority').reviewAt(dec) || 'initial'}`;
+      return { from: graph.ANNIE_MAILBOX, to: toEmail, subject: replyTo ? `RE: ${String(replyTo.subject || '').replace(/^\s*re:\s*/i, '')}` : m.subject, text: m.text, html: built.html,
         attachments: [...(built.attachments || []), ...files.map((f) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: f.name, contentType: 'application/pdf', contentBytes: f.buf.toString('base64') }))],
-        archive_attachments: files.map((f) => ({ name: f.name, content_type: 'application/pdf', sha256: _sha256(f.buf), bytes: f.buf.length })) };
+        archive_attachments: files.map((f) => ({ name: f.name, content_type: 'application/pdf', sha256: _sha256(f.buf), bytes: f.buf.length })),
+        reply: replyTo ? { inbound: replyTo, key: replyKey, in_reply_to: replyTo.internet_message_id } : null };
     };
     // accDecisionId: graph_send re-verifies this case's authorized decision
     // before any approval/denial email leaves (lib/acc/decision_authority).
-    const sendEmail = async (c) => { await graph.sendAs({ from: c.from, to: c.to, subject: c.subject, html: c.html, attachments: c.attachments, accDecisionId: id }); };
+    const sendEmail = async (c) => {
+      if (c.reply) {
+        const R = require('./lib/email/reply');
+        const r = await R.reply({ persona: 'annie', inbound: c.reply.inbound, body: c.text, key: c.reply.key,
+          attachments: [{ name: letterFileName, storage_path: letterStoragePath, mime: 'application/pdf' }],
+          related: { type: 'acc_decision', id, authority: 'acc_decision_authority', property_id: propertyId || null, contact_id: await _accCurrentOwnerContact(propertyId) }, communityName: dec.community_name, communityId: dec.community_id || null,
+          reason: `ACC ${decisionType.replace(/_/g, ' ')} ${dec.reference_number || ''}`.trim() });
+        // Not sent (refused before /send, or an earlier attempt failed): nothing went out, so the
+        // case goes back exactly as it was. Sent or possibly sent: never sent again.
+        if (!R.sent(r)) throw Object.assign(new Error(`the reply was not sent (${r.status}${r.last_error || r.error ? ': ' + (r.last_error || r.error) : ''})`), { receipt: r });
+        return { internetMessageId: r.internet_message_id || null, receipt_id: r.receipt_id, in_reply_to: c.reply.in_reply_to, status: r.status };
+      }
+      const s = await graph.sendAs({ from: c.from, to: c.to, subject: c.subject, html: c.html, attachments: c.attachments, accDecisionId: id });
+      return { internetMessageId: (s && s.internetMessageId) || null };
+    };
     // The exact final letter + the complete ACC record (letter, application,
     // every supporting document, every photo), sealed write-once with sha256s.
     // Attempt-scoped archive paths: a failed attempt can never collide with the
@@ -3790,39 +3891,11 @@ async function _accFinalizeHandler(req, res) {
     // decision is already recorded above, so a fee failure never undoes it —
     // FAIL LOUD: if the address can't resolve to a property we DON'T post and we
     // flag it, never silently drop the fee.
+    // One fee per APPLICATION, never silent (Ed 2026-11-29, lib/acc/fee): checked by a rolled-back dry
+    // run before anything was claimed or sent (above); posted once here; a failure is recorded on the
+    // case and opens an Amanda exception. A re-review, reconsideration or revised decision adds nothing.
     let feeCharge = { attempted: false };
-    if (isFinal) {
-      try {
-        const { data: comm } = await supabase.from('communities')
-          .select('acc_fee_payer, acc_fee_cents').eq('id', dec.community_id).maybeSingle();
-        const feeCents = comm ? Number(comm.acc_fee_cents) || 0 : 0;
-        if (comm && comm.acc_fee_payer === 'homeowner' && feeCents > 0) {
-          feeCharge.attempted = true;
-          const { resolveProperty } = require('./lib/entity_resolution');
-          const prop = await resolveProperty(supabase, dec.community_id, dec.homeowner_address);
-          if (!prop || !prop.id) {
-            feeCharge.posted = false; feeCharge.reason = 'property_unresolved';
-            console.error(`[acc-finalize] ACC fee NOT posted — could not resolve "${dec.homeowner_address}" to a property (decision ${id}). Flag for manual charge.`);
-          } else {
-            const { createCharge } = require('./lib/accounting/ar_engine');
-            const today = new Date().toISOString().slice(0, 10);
-            const r = await createCharge({
-              community_id: dec.community_id, property_id: prop.id,
-              charge_type_code: 'acc_fee', amount_cents: feeCents,
-              due_date: today, charge_date: today,
-              description: `ACC decision ${dec.reference_number || ''} — ${String(decisionType).replace(/_/g, ' ')}`.replace(/\s+/g, ' ').trim(),
-              source_module: 'acc_decision', source_reference: id,
-              posted_by_user_id: actor?.id || null,
-            });
-            feeCharge.posted = true; feeCharge.charge_id = r.charge.id;
-            feeCharge.amount_cents = feeCents; feeCharge.property_id = prop.id;
-          }
-        }
-      } catch (e) {
-        feeCharge.posted = false; feeCharge.reason = e.message;
-        console.error('[acc-finalize] ACC fee charge failed (decision recorded; flag for manual):', e.message);
-      }
-    }
+    if (isFinal) feeCharge = await require('./lib/acc/fee').chargeFee(supabase, dec, { decisionType, actorId: actor?.id || null });
 
     res.json({
       status: 'ok',
@@ -3848,6 +3921,16 @@ app.use('/acc-review/decisions', require('./api/acc_reconsideration')({
   supabase, BEDROCK_MGMT_CO_ID, renderLetterPdfBuffer, screenForLeaks,
   withAppealNotice: (t) => _accWithAppealNotice(t), delegationFor: (id) => _accDelegation(id), resolveAuthorityDocument: (dec, rec) => _accResolveAuthorityDocument(dec, rec),
 }));
+
+// The current owner's contact for a property (the correspondence is recorded on it). Null when unknown.
+async function _accCurrentOwnerContact(propertyId) {
+  if (!propertyId) return null;
+  try {
+    const { data, error } = await supabase.from('property_ownerships').select('contact_id').eq('property_id', propertyId).is('end_date', null).limit(2);
+    if (error) { console.warn('[acc finalize] owner contact lookup failed:', error.message); return null; }
+    return data && data.length === 1 ? data[0].contact_id : null;
+  } catch (e) { console.warn('[acc finalize] owner contact lookup failed:', e.message); return null; }
+}
 
 // The required appeal notice for an ACC denial letter: the §209.00505 hearing
 // notice (GLOBAL_RULES) only, placed before the closing. Letters stay in the
@@ -11856,6 +11939,33 @@ app.post('/api/admin/migrations/plan', express.json({ limit: '4kb' }), async (re
     const plan = await planMigration({ client, filename: String((req.body && req.body.filename) || ''), user: { id: u.user.id, email: u.email }, deployedCommit: _RUNNING_COMMIT });
     res.json({ ok: true, plan });
   } catch (err) { _migrationError(res, err, 'plan'); }
+  finally { if (client) client.end().catch(() => {}); }
+});
+// Production schema snapshot of the accounting tables (control accounts, 2026-11-29): columns, NOT NULLs,
+// CHECKs, foreign keys, unique indexes, triggers and the accounting functions' signatures, read in a READ ONLY
+// transaction over the migration tool's connection. Owner only; writes nothing. Committed as
+// tests/sql/production_schema_snapshot.json; scripts/check_schema_snapshot.js keeps the e2e world in step.
+// Kat's engine check, on demand (owner): every engine path against production's constraints, rolled back.
+app.post('/api/admin/accounting/engine-smoke', async (req, res) => {
+  const { requireOwner } = require('./api/_require_admin');
+  const u = await requireOwner(req, res); if (!u) return;
+  try { res.json({ ok: true, ...(await require('./lib/accounting/engine_smoke').runAll(supabase, { commit: _RUNNING_COMMIT })) }); }
+  catch (err) { console.error('[engine_smoke] failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+if (String(process.env.KAT_ENGINE_SMOKE_ON_DEPLOY || '').toLowerCase() === 'on') {
+  setTimeout(() => { require('./lib/accounting/engine_smoke').runAll(supabase, { commit: _RUNNING_COMMIT }).then((r) => console.log(`[engine_smoke] after deploy: ${r.checked || 0} paths checked, ${r.failed || 0} refused${r.skipped ? ` (${r.skipped})` : ''}`)).catch((e) => console.error('[engine_smoke] after deploy failed:', e.message)); }, 60000).unref();
+}
+app.get('/api/admin/migrations/schema-snapshot', async (req, res) => {
+  const { requireOwner } = require('./api/_require_admin');
+  const u = await requireOwner(req, res); if (!u) return;
+  let client;
+  try {
+    client = await _migrationClient();
+    const snap = await require('./lib/migrations/schema_snapshot').snapshot(client);
+    snap.generated_by = u.email; snap.deployed_commit = _RUNNING_COMMIT;
+    res.setHeader('Content-Disposition', 'attachment; filename="production_schema_snapshot.json"');
+    res.json(snap);
+  } catch (err) { _migrationError(res, err, 'schema snapshot'); }
   finally { if (client) client.end().catch(() => {}); }
 });
 app.post('/api/admin/migrations/apply', express.json({ limit: '8kb' }), async (req, res) => {

@@ -514,7 +514,7 @@
         + '<div class="kv"><span class="k">Applied</span><span class="v">' + fmt(p.applied_cents) + ' of ' + fmt(p.amount_cents) + (j.ties ? ' <span class="badge ok">ties</span>' : ' <span class="badge err">does not tie</span>') + '</span></div>'
         + '<div class="kv"><span class="k">Seller balance after</span><span class="v">' + fmt(p.open_after_cents) + '</span></div>'
         + '<div class="muted" style="font-size:12px;">Books: Dr 1000 Operating Cash ' + fmt(p.amount_cents) + ' / Cr 1300 Accounts Receivable ' + fmt(p.amount_cents) + ', dated ' + fmtDate(c.check_date) + '.</div>'
-        + (j.ties ? '<label style="display:block; margin-top:8px;"><input type="checkbox" id="sc-payoff-ok"> Post this payment to the seller\'s account after the ownership transfer</label>' : '');
+        + (j.ties ? '<label style="display:block; margin-top:8px;"><input type="checkbox" id="sc-payoff-ok"> Send this check to Check Receipts for the seller\'s account after the ownership transfer (it posts only when recorded there)</label>' : '');
       window._payoffPreviewKey = j.ties ? payoffKey(c) : null;
       const cb = $('sc-payoff-ok'); if (cb) cb.addEventListener('change', updateRecordGate);
     } catch (e) {
@@ -571,8 +571,11 @@
   window.retryProration = retryProration;
   function payoffResultHtml(p, saleId) {
     if (!p) return '';
-    if (p.status === 'pending') return '<span class="badge err">Seller payoff NOT posted yet</span> ' + esc(p.error || '') + ' <a class="link" onclick="retryPayoff(\'' + saleId + '\')">Retry</a>';
-    return '<span class="badge ok">Seller payoff posted</span> ' + fmt(p.amount_cents) + ' applied to the seller\'s account in ' + (p.applications ? p.applications.length : '?') + ' part(s); seller balance now ' + fmt(p.open_after_cents) + (p.journal_reference ? ' · GL ' + esc(p.journal_reference) : '') + '.';
+    if (p.status === 'pending') return '<span class="badge err">Seller payoff check NOT in Check Receipts yet</span> ' + esc(p.error || '') + ' <a class="link" onclick="retryPayoff(\'' + saleId + '\')">Retry</a>';
+    if (p.status === 'already_recorded') return '<span class="badge ok">Seller payoff check already recorded</span> Check #' + esc(p.check_number || '') + ' ' + fmt(p.amount_cents) + ' is ' + esc(p.receipt_status || 'recorded') + ' in Check Receipts.';
+    return '<span class="badge ' + (p.receipt_status === 'exception' ? 'err' : 'ok') + '">Seller payoff check in Check Receipts</span> Check #' + esc(p.check_number || '') + ' ' + fmt(p.amount_cents)
+      + ' is matched to the seller\'s account and is <b>not posted</b>. It posts when it is recorded in Accounting &rarr; Homeowners &rarr; Check Receipts.'
+      + (p.exception_reason ? ' Needs attention: ' + esc(p.exception_reason) : '');
   }
 
   async function recordClosing() {
