@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>My Account &amp; Payments · Bedrock Homeowner Portal</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+  * { box-sizing: border-box; }
+  :root {
+    --navy: #0B1D34;
+    --navy-soft: #2A4870;
+    --gold: #D4AF37;
+    --gold-bright: #e8c96e;
+    --gold-faint: rgba(212, 175, 55, 0.08);
+    --green: #4A9A6A;
+    --green-faint: rgba(80, 200, 120, 0.10);
+    --warn: #C77E2C;
+    --warn-faint: rgba(199, 126, 44, 0.10);
+    --red: #B8483A;
+    --red-faint: rgba(184, 72, 58, 0.08);
+    --cream: #FAFAF6;
+    --cream-soft: #F5F4ED;
+    --ink: #1a1a1a;
+    --ink-soft: #4a4a4a;
+    --ink-faint: #7a7a7a;
+    --rule: #E5E3DA;
+    --shadow-soft: 0 1px 3px rgba(26, 48, 80, 0.06), 0 4px 12px rgba(26, 48, 80, 0.04);
+    --font-serif: 'Cormorant Garamond', 'Playfair Display', Georgia, serif;
+    --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --radius: 10px;
+  }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--cream-soft);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 15px; line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+  header.top {
+    background: white; border-bottom: 1px solid var(--rule);
+    padding: 14px 22px;
+    display: flex; align-items: center; justify-content: space-between;
+    position: sticky; top: 0; z-index: 50;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
+  .brand svg { width: 26px; height: 33px; }
+  .brand .wm {
+    font-family: var(--font-serif); font-size: 16px; font-weight: 500;
+    color: var(--navy); letter-spacing: -0.01em; line-height: 1.05;
+  }
+  .brand .wm em { color: var(--gold); font-style: italic; font-weight: 500; }
+  .back-link {
+    font-size: 13px; color: var(--navy); text-decoration: none;
+    padding: 8px 14px; border: 1px solid var(--rule); border-radius: 6px;
+    transition: all 0.15s ease;
+  }
+  .back-link:hover { border-color: var(--gold); color: var(--gold); }
+  .demo-ribbon {
+    background: var(--gold); color: var(--navy);
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 10.5px; font-weight: 600;
+    letter-spacing: 0.06em; text-transform: uppercase;
+    margin-left: 10px;
+  }
+
+  main { max-width: 760px; margin: 0 auto; padding: 28px 22px 80px; }
+
+  /* ---- Hero ---- */
+  .hero {
+    background: white;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 32px 36px;
+    margin-bottom: 18px;
+    box-shadow: var(--shadow-soft);
+    text-align: center;
+  }
+  .hero.current      { border-top: 5px solid var(--green); }
+  .hero.open_balance { border-top: 5px solid var(--gold); }
+  .hero.past_due     { border-top: 5px solid var(--warn); }
+  .hero.no_snapshot, .hero.unknown { border-top: 5px solid var(--rule); }
+
+  .hero .eyebrow {
+    font-size: 11.5px; color: var(--ink-faint);
+    letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 12px;
+  }
+  .hero .amount {
+    font-family: var(--font-serif); font-size: 44px; font-weight: 500;
+    color: var(--navy); margin: 6px 0 4px;
+    letter-spacing: -0.015em;
+    line-height: 1;
+  }
+  .hero.current .amount { color: var(--green); }
+  .hero.past_due .amount { color: var(--warn); }
+  .hero.open_balance .amount { color: var(--navy); }
+  .hero h1 {
+    font-family: var(--font-serif);
+    font-size: 22px; font-weight: 500;
+    color: var(--navy); margin: 8px 0 4px;
+    letter-spacing: -0.005em;
+  }
+  .hero .lede {
+    color: var(--ink-soft); font-size: 14px;
+    margin: 8px auto 0; max-width: 460px; line-height: 1.55;
+  }
+  .hero .as-of {
+    margin-top: 14px; padding-top: 12px;
+    border-top: 1px solid var(--rule);
+    font-size: 12px; color: var(--ink-faint);
+  }
+  .hero .as-of strong { color: var(--ink); }
+
+  /* ---- Pay button ---- */
+  .pay-card {
+    background: white;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 24px 28px;
+    margin-bottom: 18px;
+    box-shadow: var(--shadow-soft);
+  }
+  .pay-card h2 {
+    font-family: var(--font-serif); font-size: 18px; font-weight: 500;
+    margin: 0 0 14px;
+    color: var(--navy);
+    display: flex; align-items: center; gap: 10px;
+  }
+  .pay-card h2 .ic {
+    width: 30px; height: 30px;
+    border-radius: 8px;
+    background: var(--gold-faint); color: var(--gold);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 15px;
+  }
+  .pay-card p { font-size: 14px; color: var(--ink-soft); margin: 0 0 14px; line-height: 1.6; }
+  .pay-btn {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: var(--navy); color: white;
+    padding: 12px 22px; border-radius: 7px;
+    font-family: var(--font-sans); font-size: 14px; font-weight: 500;
+    text-decoration: none; letter-spacing: 0.02em;
+    transition: all 0.15s ease;
+  }
+  .pay-btn:hover { background: #2A4870; }
+
+  /* ---- Aging buckets ---- */
+  .aging {
+    background: white;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 22px 26px;
+    margin-bottom: 18px;
+    box-shadow: var(--shadow-soft);
+  }
+  .aging h3 {
+    font-family: var(--font-serif); font-size: 16px; font-weight: 500;
+    margin: 0 0 14px;
+    color: var(--navy);
+  }
+  .bucket-grid {
+    display: grid; grid-template-columns: repeat(5, 1fr);
+    gap: 10px;
+  }
+  @media (max-width: 600px) { .bucket-grid { grid-template-columns: repeat(2, 1fr); } }
+  .bucket {
+    background: var(--cream-soft);
+    border: 1px solid var(--rule);
+    border-radius: 7px;
+    padding: 12px 14px;
+    text-align: left;
+  }
+  .bucket.has-value { border-color: var(--gold); }
+  .bucket.aged { border-color: var(--warn); background: var(--warn-faint); }
+  .bucket .label {
+    font-size: 10.5px; color: var(--ink-faint);
+    letter-spacing: 0.06em; text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .bucket .val {
+    font-family: var(--font-serif); font-size: 17px; font-weight: 500;
+    color: var(--ink);
+  }
+  .bucket.aged .val { color: var(--warn); }
+
+  /* ---- Payment plan ---- */
+  .plan-card {
+    background: var(--green-faint);
+    border: 1px solid rgba(80, 200, 120, 0.25);
+    border-left: 4px solid var(--green);
+    border-radius: var(--radius);
+    padding: 18px 22px;
+    margin-bottom: 18px;
+  }
+  .plan-card h3 {
+    font-size: 11.5px; color: var(--green);
+    letter-spacing: 0.07em; text-transform: uppercase;
+    margin: 0 0 6px; font-weight: 600;
+  }
+  .plan-card .terms {
+    font-size: 14px; color: var(--ink); line-height: 1.55;
+  }
+
+  /* ---- History ---- */
+  .history-card {
+    background: white;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 22px 26px;
+    margin-bottom: 18px;
+    box-shadow: var(--shadow-soft);
+  }
+  .history-card h3 {
+    font-family: var(--font-serif); font-size: 16px; font-weight: 500;
+    margin: 0 0 14px;
+    color: var(--navy);
+  }
+  .history-list {
+    list-style: none; padding: 0; margin: 0; font-size: 13.5px;
+  }
+  .history-list li {
+    display: flex; justify-content: space-between;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--rule);
+  }
+  .history-list li:last-child { border-bottom: none; }
+  .history-list .date { color: var(--ink-faint); }
+  .history-list .bal { color: var(--ink); font-family: var(--font-mono); font-size: 13px; }
+  .history-list .bal.zero { color: var(--green); }
+  .history-list .bal.due { color: var(--warn); }
+
+  /* ---- Transactions ---- */
+  .txn-card {
+    background: white;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 22px 26px;
+    margin-bottom: 18px;
+    box-shadow: var(--shadow-soft);
+  }
+  .txn-head {
+    display: flex; align-items: baseline; justify-content: space-between;
+    gap: 14px; flex-wrap: wrap;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid var(--rule);
+  }
+  .txn-card h3 {
+    font-family: var(--font-serif); font-size: 18px; font-weight: 500;
+    margin: 0; color: var(--navy);
+  }
+  .txn-freshness {
+    font-size: 12px; color: var(--ink-faint);
+    background: rgba(212,175,55,0.08);
+    border: 1px solid rgba(212,175,55,0.3);
+    padding: 5px 12px; border-radius: 999px;
+  }
+  .txn-freshness strong { color: var(--navy); }
+  .txn-table-wrap { overflow-x: auto; }
+  .txn-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13.5px;
+  }
+  .txn-table thead th {
+    text-align: left;
+    font-size: 11px;
+    color: var(--ink-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--rule);
+    font-weight: 600;
+  }
+  .txn-table thead th.num { text-align: right; }
+  .txn-table tbody td {
+    padding: 12px 8px;
+    border-bottom: 1px solid #f4f1ea;
+    color: var(--ink);
+  }
+  .txn-table tbody tr:last-child td { border-bottom: none; }
+  .txn-table tbody tr:hover td { background: rgba(212,175,55,0.04); }
+  .txn-date { color: var(--ink-faint); white-space: nowrap; font-family: var(--font-mono); font-size: 12.5px; }
+  .txn-desc { color: var(--ink); }
+  .txn-amount, .txn-balance {
+    text-align: right;
+    font-family: var(--font-mono); font-size: 13px;
+    white-space: nowrap;
+  }
+  .txn-amount.txn-payment { color: var(--green); }
+  .txn-amount.txn-charge { color: var(--ink); }
+  .txn-note {
+    margin-top: 14px; padding-top: 12px;
+    border-top: 1px solid var(--rule);
+    font-size: 12px; color: var(--ink-faint); line-height: 1.55;
+  }
+  .txn-note strong { color: var(--navy); }
+  @media (max-width: 600px) {
+    .txn-card { padding: 18px 16px; }
+    .txn-table { font-size: 12.5px; }
+    .txn-desc { font-size: 12.5px; }
+  }
+
+  /* ---- Info footer ---- */
+  .info-card {
+    background: white;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius);
+    padding: 20px 24px;
+    font-size: 13.5px;
+    color: var(--ink-soft);
+    line-height: 1.6;
+  }
+  .info-card h3 {
+    font-size: 11.5px; color: var(--ink-faint);
+    letter-spacing: 0.07em; text-transform: uppercase;
+    margin: 0 0 10px; font-weight: 500;
+  }
+  .info-card p { margin: 0 0 8px; }
+  .info-card a { color: var(--navy); text-decoration: none; }
+  .info-card a:hover { color: var(--gold); }
+  .info-card strong { color: var(--navy); }
+
+  /* ---- States ---- */
+  .full-loader {
+    min-height: 60vh; display: flex; align-items: center; justify-content: center;
+    flex-direction: column; gap: 14px; color: var(--ink-faint);
+  }
+  .spinner {
+    width: 22px; height: 22px;
+    border: 2px solid var(--rule); border-top-color: var(--gold);
+    border-radius: 50%; animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  footer {
+    margin-top: 36px; text-align: center;
+    font-size: 11.5px; color: var(--ink-faint);
+  }
+  footer .tag {
+    font-family: var(--font-mono);
+    letter-spacing: 0.2em; text-transform: uppercase;
+    color: var(--ink-soft);
+  }
+</style>
+<style>
+  .card { background: white; border: 1px solid var(--rule); border-radius: var(--radius); padding: 22px 26px; margin-bottom: 18px; box-shadow: var(--shadow-soft); }
+  .card h3 { font-family: var(--font-serif); font-size: 18px; font-weight: 500; margin: 0 0 12px; color: var(--navy); }
+  .card p { font-size: 14px; color: var(--ink-soft); margin: 0 0 10px; line-height: 1.6; }
+  .page-title { font-family: var(--font-serif); font-size: 28px; font-weight: 500; color: var(--navy); margin: 4px 0 4px; letter-spacing: -0.01em; }
+  .page-sub { color: var(--ink-faint); font-size: 13.5px; margin: 0 0 18px; }
+  .switcher { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 18px; }
+  .switcher label { font-size: 12px; color: var(--ink-faint); letter-spacing: 0.06em; text-transform: uppercase; }
+  .switcher select { font: inherit; font-size: 14px; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 7px; background: white; color: var(--navy); max-width: 100%; }
+  .stat-row { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin-top: 16px; text-align: left; }
+  .stat-box { background: var(--cream-soft); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; }
+  .stat-box .label { font-size: 10.5px; color: var(--ink-faint); letter-spacing: 0.06em; text-transform: uppercase; margin-bottom: 4px; }
+  .stat-box .val { font-family: var(--font-serif); font-size: 20px; color: var(--navy); }
+  .stat-box .note { font-size: 12px; color: var(--ink-faint); margin-top: 2px; }
+  .mail-steps { margin: 6px 0 12px 18px; padding: 0; font-size: 14px; color: var(--ink-soft); line-height: 1.6; }
+  .mail-to { background: var(--cream-soft); border: 1px solid var(--rule); border-radius: 8px; padding: 12px 14px; font-size: 14px; line-height: 1.55; color: var(--ink); }
+  .kind { display: inline-block; font-size: 10.5px; letter-spacing: 0.05em; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--rule); color: var(--ink-soft); white-space: nowrap; }
+  .kind.payment, .kind.credit { color: var(--green); border-color: rgba(74,154,106,0.35); background: var(--green-faint); }
+  .kind.charge { color: var(--navy); }
+  .kind.adjustment, .kind.balance_forward { color: var(--warn); border-color: rgba(199,126,44,0.35); background: var(--warn-faint); }
+  .link-btn { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--navy); text-decoration: none; padding: 9px 14px; border: 1px solid var(--rule); border-radius: 7px; background: white; cursor: pointer; font-family: var(--font-sans); }
+  .link-btn:hover { border-color: var(--gold); color: var(--gold); }
+  .list { list-style: none; margin: 0; padding: 0; font-size: 14px; }
+  .list li { display: flex; justify-content: space-between; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
+  .list li:last-child { border-bottom: none; }
+  .muted { color: var(--ink-faint); font-size: 13px; }
+  .notice { border-left: 4px solid var(--gold); background: var(--gold-faint); padding: 12px 16px; border-radius: 6px; font-size: 14px; color: var(--ink); margin-bottom: 18px; }
+  .notice.warn { border-left-color: var(--warn); background: var(--warn-faint); }
+  .upcoming-tag { font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--warn); border: 1px solid rgba(199,126,44,0.35); border-radius: 999px; padding: 2px 8px; margin-left: 6px; }
+  @media (max-width: 600px) {
+    .card { padding: 18px 16px; }
+    .stat-row { grid-template-columns: 1fr; }
+    .page-title { font-size: 24px; }
+  }
+</style>
+</head>
+<body>
+
+<div id="app">
+  <div class="full-loader"><div class="spinner"></div> Loading your account...</div>
+</div>
+
+<template id="pageTemplate">
+<header class="top">
+  <a class="brand" href="/portal" id="brandLink">
+    <img src="/brand-assets/bedrock-mark.svg" alt="Bedrock mark" style="height:58px; width:auto; display:block;">
+    <div><div class="wm">BEDROCK <em>ASSOCIATION MANAGEMENT</em></div></div>
+  </a>
+  <a class="back-link" href="/portal" id="backLink">&larr; Portal</a>
+</header>
+
+<main>
+  <h1 class="page-title">My Account &amp; Payments</h1>
+  <p class="page-sub" id="pageSub"></p>
+  <div id="switcherSlot"></div>
+  <div id="noticeSlot"></div>
+  <div id="heroSlot"></div>
+  <div id="paySlot"></div>
+  <div id="upcomingSlot"></div>
+  <div id="autopaySlot"></div>
+  <div id="historySlot"></div>
+  <div id="docsSlot"></div>
+  <div id="contactSlot"></div>
+  <div class="info-card" id="helpCard">
+    <h3>Questions about your account?</h3>
+    <p>Email <a href="mailto:info@bedrocktx.com">info@bedrocktx.com</a> or call <a href="tel:8325882485">(832) 588-2485</a>.</p>
+  </div>
+</main>
+
+<footer>
+  <div class="tag">Community. Simplified.</div>
+  <div style="margin-top:6px;">Bedrock Association Management &middot; (832) 588-2485</div>
+</footer>
+</template>
+
+<script>
+'use strict';
+// My Account & Payments (Ed 2026-12-01). Everything shown here comes from
+// GET /api/portal/account, which decides access (owner_access, portal_open,
+// financial_access) and reads the authoritative ledger. This page does no
+// arithmetic on money: every amount and running balance is the server's.
+
+function $(id) { return document.getElementById(id); }
+function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+function money(c) {
+  if (c == null) return '-';
+  const n = Number(c) / 100;
+  return (n < 0 ? '-' : '') + Math.abs(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
+}
+function asDate(iso) { const s = String(iso || ''); const d = new Date(s.length === 10 ? s + 'T12:00:00' : s); return isNaN(d.getTime()) ? null : d; }
+function day(iso) { const d = asDate(iso); return d ? d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : String(iso || ''); }
+function longDay(iso) { const d = asDate(iso); return d ? d.toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }) : String(iso || ''); }
+
+const STORE_KEY = 'bedrock_portal_property_id';
+function storedPid() { try { return sessionStorage.getItem(STORE_KEY) || ''; } catch (_) { return ''; } }
+function storePid(v) { try { if (v) sessionStorage.setItem(STORE_KEY, v); else sessionStorage.removeItem(STORE_KEY); } catch (_) {} }
+
+async function load(pid, retried) {
+  const url = '/api/portal/account' + (pid ? '?property_id=' + encodeURIComponent(pid) : '');
+  const r = await fetch(url, { credentials: 'same-origin' });
+  if (r.status === 401) { window.location.href = '/portal-login.html'; return null; }
+  if (r.status === 403 && pid && !retried) {
+    // A remembered lot that is no longer on this account: start from the account's own lots.
+    let j = {}; try { j = await r.json(); } catch (_) {}
+    if (j.error === 'property_not_available') { storePid(''); return load('', true); }
+    throw new Error(j.detail || 'This page is not available for your account.');
+  }
+  if (!r.ok) {
+    let m = 'We could not load your account right now.';
+    try { const j = await r.json(); if (j && (j.detail || j.message)) m = j.detail || j.message; } catch (_) {}
+    throw new Error(m);
+  }
+  return r.json();
+}
+
+(async function init() {
+  const params = new URLSearchParams(location.search);
+  const pid = params.get('property_id') || storedPid();
+  try {
+    const data = await load(pid);
+    if (!data) return;
+    render(data);
+  } catch (err) {
+    $('app').innerHTML = '<div class="full-loader">' + esc(err.message) + ' <a href="/portal" style="color:var(--navy);">Back to the portal</a></div>';
+  }
+})();
+
+function switchTo(pid) {
+  storePid(pid);
+  location.href = '/portal/account?property_id=' + encodeURIComponent(pid);
+}
+
+function render(d) {
+  $('app').innerHTML = '';
+  $('app').appendChild($('pageTemplate').content.cloneNode(true));
+  if (!d.property) {
+    $('pageSub').textContent = d.portal_closed ? 'Your community\'s portal is being prepared.' : 'No property is linked to your account yet.';
+    return;
+  }
+  storePid(d.property.id);
+  $('pageSub').textContent = [d.property.address, d.community && d.community.name].filter(Boolean).join(' · ');
+
+  // Property switcher: only the lots the server verified for this account.
+  if (Array.isArray(d.properties) && d.properties.length > 1) {
+    $('switcherSlot').innerHTML = '<div class="switcher"><label for="propPick">Property</label><select id="propPick">'
+      + d.properties.map((p) => '<option value="' + esc(p.id) + '"' + (p.selected ? ' selected' : '') + '>' + esc(p.address) + (p.community_name ? ' (' + esc(p.community_name) + ')' : '') + '</option>').join('')
+      + '</select></div>';
+    $('propPick').addEventListener('change', (e) => switchTo(e.target.value));
+  }
+
+  const pay = d.payments || {};
+  if (!d.balance_available) {
+    // Fail-closed: no balance, history, statements or receipts for this association yet.
+    $('noticeSlot').innerHTML = '<div class="notice" id="balancesOff">' + esc(d.detail || 'Online balances and payments are not available for this association yet.') + '</div>';
+    $('paySlot').innerHTML = instructionsCard(pay.instructions, 'How to pay');
+    return;
+  }
+  if (d.reconciled === false) {
+    $('noticeSlot').innerHTML = '<div class="notice warn" id="historyHeld">' + esc(d.detail || 'Your account details are not available online right now.') + '</div>';
+    $('paySlot').innerHTML = instructionsCard(pay.instructions, 'How to pay');
+    renderContact(d);
+    return;
+  }
+
+  renderHero(d);
+  renderPay(d);
+  renderUpcoming(d);
+  renderAutopay(d);
+  renderHistory(d);
+  renderDocs(d);
+  renderContact(d);
+}
+
+function renderHero(d) {
+  const b = d.balance;
+  if (!b) {
+    $('heroSlot').innerHTML = '<div class="hero no_snapshot"><div class="eyebrow">Current balance</div><div class="amount">-</div>'
+      + '<h1>No account activity yet</h1><p class="lede">There is no activity on this account yet. Questions? Email info@bedrocktx.com.</p></div>';
+    return;
+  }
+  const cls = b.balance_cents > 0 ? 'open_balance' : 'current';
+  const head = b.balance_cents > 0 ? 'Balance due' : (b.balance_cents < 0 ? 'Credit on your account' : 'Your account is current');
+  $('heroSlot').innerHTML = '<div class="hero ' + cls + '">'
+    + '<div class="eyebrow">Current balance</div>'
+    + '<div class="amount" id="currentBalance">' + money(b.balance_cents) + '</div>'
+    + '<h1>' + esc(head) + '</h1>'
+    + '<div class="stat-row">'
+    + '<div class="stat-box"><div class="label">Amount due</div><div class="val" id="amountDue">' + money(b.amount_due_cents) + '</div><div class="note">' + (b.amount_due_cents > 0 ? 'Due now' : 'Nothing due now') + '</div></div>'
+    + '<div class="stat-box"><div class="label">' + (b.credit_cents > 0 ? 'Credit' : 'Balance as of') + '</div><div class="val">' + (b.credit_cents > 0 ? money(b.credit_cents) : esc(longDay(b.as_of) || '-')) + '</div>'
+    + (b.credit_cents > 0 ? '<div class="note">Applied to your next charges</div>' : '') + '</div>'
+    + '</div>'
+    + (d.shown_through ? '<div class="as-of">Account activity shown through <strong>' + esc(longDay(d.shown_through)) + '</strong>. A payment made after that date appears once it is posted.</div>' : '')
+    + '</div>';
+}
+
+function instructionsCard(ins, title) {
+  if (!ins) return '';
+  const email = (ins.contact && ins.contact.email) || 'info@bedrocktx.com';
+  const phone = (ins.contact && ins.contact.phone) || '(832) 588-2485';
+  return '<div class="card" id="mailInstructions"><h3>' + esc(title || 'Pay by mail') + '</h3>'
+    + '<ol class="mail-steps">' + (ins.steps || []).map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>'
+    + '<div class="mail-to">' + (ins.mail_to || []).map((l, i) => (i === 0 ? '<strong>' + esc(l) + '</strong>' : esc(l))).join('<br>') + '</div>'
+    + '<p style="margin-top:12px;" class="muted">Questions? Email <a href="mailto:' + esc(email) + '">' + esc(email) + '</a> or call ' + esc(phone) + '.</p></div>';
+}
+
+function renderPay(d) {
+  const p = d.payments || {};
+  if (p.legal_hold && d.legal_hold) {
+    const c = d.legal_hold.counsel || {};
+    const lines = [c.firm, c.attorney && c.attorney !== c.firm ? c.attorney : null, c.phone ? 'Phone: ' + c.phone : null, c.email ? 'Email: ' + c.email : null].filter(Boolean);
+    $('paySlot').innerHTML = '<div class="card"><h3>Make a Payment</h3><p>' + esc(d.legal_hold.message) + '</p>'
+      + (lines.length ? '<div class="mail-to">' + lines.map(esc).join('<br>') + '</div>' : '') + '</div>';
+    return;
+  }
+  let html = '';
+  if (p.online) {
+    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2>'
+      + (p.pay_url
+        ? '<p>Pay securely online. You see the amount, any processing fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>'
+        : '<p>There is nothing due right now.</p>')
+      + '</div>' + instructionsCard(p.instructions, 'Or pay by mail');
+  } else {
+    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2><p id="noOnlinePay">Online payment is not available for this association yet. You can pay by check as shown below.</p></div>'
+      + instructionsCard(p.instructions, 'Pay by mail');
+  }
+  $('paySlot').innerHTML = html;
+}
+
+function renderUpcoming(d) {
+  const u = d.upcoming;
+  if (!u) return;
+  $('upcomingSlot').innerHTML = '<div class="card" id="upcomingCard"><h3>Upcoming assessment<span class="upcoming-tag">Not yet billed</span></h3>'
+    + '<ul class="list"><li><span>' + esc(u.label || ((u.fiscal_year ? u.fiscal_year + ' ' : '') + 'Annual assessment')) + '</span><span><strong>' + (u.amount_cents != null ? money(u.amount_cents) : '') + '</strong>'
+    + (u.due_date ? ' <span class="muted">due ' + esc(longDay(u.due_date)) + '</span>' : '') + '</span></li></ul>'
+    + (u.note ? '<p class="muted" style="margin-top:10px;">' + esc(u.note) + '</p>' : '')
+    + '<p class="muted" style="margin-top:6px;">This amount is not on your balance yet. It is added when it is billed.</p></div>';
+}
+
+// AutoPay uses the existing automatic-payments feature (/portal/autopay and
+// GET /api/portal/autopay, gated by the server). Nothing is enrolled here.
+async function renderAutopay(d) {
+  const slot = $('autopaySlot');
+  const pid = d.property.id;
+  const shell = (body) => '<div class="card" id="autopayCard"><h3>AutoPay</h3>' + body + '</div>';
+  if (!(d.payments && d.payments.online)) { slot.innerHTML = shell('<p>AutoPay is coming soon.</p>'); return; }
+  try {
+    const r = await fetch('/api/portal/autopay?property_id=' + encodeURIComponent(pid), { credentials: 'same-origin' });
+    const j = r.ok ? await r.json() : null;
+    if (!j || j.legal_hold) { slot.innerHTML = shell('<p>AutoPay is not available for this account.</p>'); return; }
+    const a = j.autopay; const en = j.enrollment || {};
+    const link = '/portal/autopay?property_id=' + encodeURIComponent(pid);
+    if (a && a.status === 'active') {
+      slot.innerHTML = shell('<p><strong style="color:var(--green);">Automatic payments are on.</strong>' + (a.next_charge_at ? ' Next payment on ' + esc(longDay(a.next_charge_at)) + '.' : '') + '</p><a class="link-btn" href="' + link + '">Manage AutoPay</a>');
+    } else if (a && (a.status === 'paused' || a.status === 'failed')) {
+      slot.innerHTML = shell('<p>' + esc(a.status_reason || 'Automatic payments are paused.') + '</p><a class="link-btn" href="' + link + '">Review AutoPay</a>');
+    } else if (en.available) {
+      slot.innerHTML = shell('<p>Pay each assessment automatically. You see the fees and terms before you authorize anything.</p><a class="link-btn" href="' + link + '">Set up AutoPay</a>');
+    } else {
+      slot.innerHTML = shell('<p>AutoPay is coming soon.</p>');
+    }
+  } catch (_) { slot.innerHTML = shell('<p>AutoPay is coming soon.</p>'); }
+}
+
+let showAll = false;
+function renderHistory(d) {
+  const rows = d.history || [];
+  const head = '<div class="txn-head"><h3>Account history</h3>' + (d.shown_through ? '<div class="txn-freshness">Shown through <strong>' + esc(day(d.shown_through)) + '</strong></div>' : '') + '</div>';
+  if (!rows.length) { $('historySlot').innerHTML = '<div class="txn-card" id="historyCard">' + head + '<div class="muted" style="padding:8px 0;">No transactions yet.</div></div>'; return; }
+  const LIMIT = 25;
+  const shown = showAll ? rows : rows.slice(0, LIMIT);
+  const body = shown.map((t) => '<tr data-kind="' + esc(t.kind) + '">'
+    + '<td class="txn-date">' + esc(day(t.date)) + '</td>'
+    + '<td class="txn-desc">' + esc(t.description) + '<div style="margin-top:3px;"><span class="kind ' + esc(t.kind) + '">' + esc(t.type_label) + '</span></div></td>'
+    + '<td class="txn-amount txn-charge">' + (t.charge_cents ? money(t.charge_cents) : '') + '</td>'
+    + '<td class="txn-amount txn-payment">' + (t.credit_cents ? money(t.credit_cents) : '') + '</td>'
+    + '<td class="txn-balance">' + money(t.running_balance_cents) + '</td></tr>').join('');
+  $('historySlot').innerHTML = '<div class="txn-card" id="historyCard">' + head
+    + '<div class="txn-table-wrap"><table class="txn-table" id="historyTable"><thead><tr><th>Date</th><th>Description</th><th class="num">Charge</th><th class="num">Payment or credit</th><th class="num">Balance</th></tr></thead><tbody>' + body + '</tbody></table></div>'
+    + (rows.length > LIMIT && !showAll ? '<div style="margin-top:12px;"><button type="button" class="link-btn" id="showAllBtn">Show all ' + rows.length + ' transactions</button></div>' : '')
+    + '<div class="txn-note">Newest first. The balance column is your account balance after each line, from your association\'s ledger.</div></div>';
+  const btn = $('showAllBtn');
+  if (btn) btn.addEventListener('click', () => { showAll = true; renderHistory(d); });
+}
+
+function renderDocs(d) {
+  const pid = encodeURIComponent(d.property.id);
+  let html = '<div class="card" id="docsCard"><h3>Statements and receipts</h3>';
+  if (d.statement_available) {
+    html += '<p>Download a statement of your account as of today, with a payment coupon.</p>'
+      + '<a class="link-btn" id="statementLink" href="/api/portal/account/statement?property_id=' + pid + '">Download statement (PDF)</a>';
+  }
+  const rc = d.receipts;
+  if (Array.isArray(rc) && rc.length) {
+    html += '<h3 style="margin-top:20px; font-size:16px;">Online payment receipts</h3><ul class="list">'
+      + rc.map((x) => '<li><span>' + esc(day(x.date)) + ' &middot; ' + money(x.amount_cents)
+        + (x.status === 'processing' ? ' <span class="muted">(bank payment processing)</span>' : '') + (x.status === 'refunded' ? ' <span class="muted">(refunded)</span>' : '') + '</span>'
+        + (x.status === 'refunded' ? '<span class="muted">' + esc(x.confirmation_number || '') + '</span>'
+          : '<a href="/api/portal/account/receipt/' + encodeURIComponent(x.id) + '?property_id=' + pid + '" target="_blank" rel="noopener">' + (x.status === 'processing' ? 'Confirmation' : 'Receipt') + (x.confirmation_number ? ' ' + esc(x.confirmation_number) : '') + '</a>')
+        + '</li>').join('') + '</ul>';
+  } else if (Array.isArray(rc)) {
+    html += '<p class="muted" style="margin-top:14px;">Receipts for payments you make online appear here. Payments by check are listed in your account history.</p>';
+  }
+  html += '</div>';
+  $('docsSlot').innerHTML = html;
+}
+
+function renderContact(d) {
+  const c = d.billing_contact;
+  if (!c) return;
+  const rows = [];
+  if (c.name) rows.push(['Name', esc(c.name)]);
+  if (c.mailing_address && c.mailing_address.length) rows.push(['Mailing address', c.mailing_address.map(esc).join('<br>')]);
+  if (c.email) rows.push(['Email', esc(c.email)]);
+  if (c.phone) rows.push(['Phone', esc(c.phone)]);
+  if (d.account_number) rows.push(['Account number', esc(d.account_number)]);
+  $('contactSlot').innerHTML = '<div class="card" id="billingContact"><h3>Billing contact</h3><ul class="list">'
+    + rows.map(([k, v]) => '<li><span class="muted">' + k + '</span><span style="text-align:right;">' + v + '</span></li>').join('') + '</ul>'
+    + '<p class="muted" style="margin-top:10px;">' + esc(c.update_note || 'To update your billing information, email info@bedrocktx.com.') + '</p></div>';
+}
+</script>
+</body>
+</html>

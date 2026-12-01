@@ -364,6 +364,7 @@
     color: var(--navy);
     background: rgba(26, 48, 80, 0.04);
   }
+  .header-chip .chip-short { display: none; }
   .header-chip.gold:hover {
     border-color: var(--gold);
     color: var(--navy);
@@ -542,6 +543,8 @@
     .picker-grid { grid-template-columns: 1fr; }
     .picker-head h2 { font-size: 26px; }
     .header-chip { padding: 6px 10px; font-size: 11.5px; }
+    .header-chip .chip-long { display: none; }
+    .header-chip .chip-short { display: inline; }
     /* Phone header (Ed 2026-11-21 portal testing): the wordmark, two chips,
        name and Sign out did not fit, so the wordmark clipped under the banner
        and everything wrapped. Keep the mark, drop the wordmark text and the
@@ -812,6 +815,21 @@
 const MODULES = [
   // ── Row 1: Your account ───────────────────────────────────────────
   {
+    // My Account & Payments (Ed 2026-12-01): the first card under Your account.
+    // It replaces the Account Balance tile and uses the same gate (the
+    // association's 'balance' module, hidden by the server whenever balances
+    // are not allowed, lib/portal/financial_access.js), so it never appears
+    // where balances are off. Demo mode (no sign-in) keeps the sample balance page.
+    key: 'my_account',
+    configKey: 'balance',
+    title: 'My Account & Payments',
+    description: 'Your balance, amount due, upcoming assessments, payments, AutoPay, account history, statements and receipts.',
+    icon: '💳',
+    section: 'home',
+    cta: 'Open my account',
+    buildLink: (ctx) => (ctx.demo ? `/portal/balance` : `/portal/account`),
+  },
+  {
     // Claire leads because she is the shortcut to every other tile: a
     // homeowner who does not know which of these answers their question can
     // just ask. The label says "AI" on the tile itself, not only once she is
@@ -826,15 +844,6 @@ const MODULES = [
     // homeowner's portal) never sees a picker of every community. The server
     // still enforces access on the visit; this scopes the lobby to one.
     buildLink: (ctx) => `/claire?community=${encodeURIComponent((ctx.community && ctx.community.id) || '')}`,
-  },
-  {
-    key: 'balance',
-    title: 'Account Balance',
-    description: 'Current assessment balance, due dates, and recent payments.',
-    icon: '💵',
-    section: 'home',
-    cta: 'View balance',
-    buildLink: (ctx) => `/portal/balance`,
   },
   {
     key: 'compliance',
@@ -1456,7 +1465,17 @@ function renderPortal(ctx) {
   // For multi-property users, both chips appear; otherwise only Tour.
   const topRight = document.querySelector('.top-right');
   const userNameWrapper = $('userName')?.parentElement;
+  // My Account & Payments in the header (Ed 2026-12-01): the same gate as its
+  // card, so it shows only where the association's balances are allowed.
+  const _acctCfg = (ctx.community && ctx.community.portal_module_config && ctx.community.portal_module_config.balance) || {};
+  const acctEl = document.createElement('a');
+  acctEl.id = 'myAccountNav';
+  acctEl.className = 'header-chip gold';
+  acctEl.href = ctx.demo ? `/portal/balance?demo=1&community=${encodeURIComponent(ctx.community.slug || '')}` : '/portal/account';
+  acctEl.innerHTML = '💳 <span class="chip-long">My Account &amp; Payments</span><span class="chip-short">My Account</span>';
+  acctEl.title = 'Balance, payments, history, statements and receipts';
   if (topRight && userNameWrapper) {
+    if (_acctCfg.status === 'live') topRight.insertBefore(acctEl, userNameWrapper);
     if (props.length >= 2) topRight.insertBefore(switchEl, userNameWrapper);
     topRight.insertBefore(tourEl, userNameWrapper);
   }
@@ -1748,7 +1767,7 @@ function renderTiles(ctx) {
   let currentGrid = null;
 
   for (const mod of MODULES) {
-    const modCfg = cfg[mod.key] || { status: 'coming_soon' };
+    const modCfg = cfg[mod.configKey || mod.key] || { status: 'coming_soon' };
     if (modCfg.status === 'hidden') continue;
 
     // Conditional visibility — tile self-hides when its dependent ctx data
@@ -1776,6 +1795,7 @@ function renderTiles(ctx) {
     let link = isLive ? (modCfg.link || mod.buildLink({
       communitySlug: ctx.community.slug,
       payment_portal_url: cfg.payments?.link,
+      demo: !!ctx.demo,
     })) : null;
 
     // Carry the demo flag through to downstream forms that support it.

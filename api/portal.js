@@ -4967,6 +4967,10 @@ function escapeHtml(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// My Account & Payments (Ed 2026-12-01): GET /account, /account/statement,
+// /account/receipt/:id (api/portal_account.js), behind the same owner gates.
+require('./portal_account').mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScopedProperty, applyConnectedAccountCheck, noActivityZeroBalance });
+
 module.exports = {
   router,
   // Auth helper — used by builder-applications dashboard to authenticate
