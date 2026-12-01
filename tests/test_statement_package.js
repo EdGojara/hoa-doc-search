@@ -348,8 +348,16 @@ const find = (model, num) => { for (const s of model.sections) for (const g of s
     check('the elimination is visible in the PDF with an explanation', /Less: interfund eliminations/.test(prt) && /eliminated in this consolidated statement/.test(prt));
     const fv2 = await M.buildBalanceSheetModel(sb, { community_id: IF, as_of: '2026-09-30', view: 'fund', now: NOW });
     const ifr = fv2.sections[0].groups.find((g) => g.label === 'Interfund receivables');
-    check('by fund: interfund accounts show normally (no elimination line); funds still balance', !fv2.sections[0].groups.some((g) => g.kind === 'elimination') && ifr.values['fund:OPR'] === 50000
-      && fv2.sections[1].groups.find((g) => g.label === 'Interfund payables').values['fund:ADO'] === 50000 && Object.values(fv2.totals.balanced).every(Boolean) && fv2.engine_tie.every((t) => t.ties));
+    // Ed 2026-12-01: each fund column keeps its gross due-to / due-from; the Total column eliminates matched pairs.
+    const fvElA = fv2.sections[0].groups.find((g) => g.kind === 'elimination'); const fvElL = fv2.sections[1].groups.find((g) => g.kind === 'elimination');
+    check('by fund: fund columns show the interfund accounts gross; funds still balance', ifr.values['fund:OPR'] === 50000
+      && fv2.sections[1].groups.find((g) => g.label === 'Interfund payables').values['fund:ADO'] === 50000 && Object.values(fv2.totals.balanced).every(Boolean) && fv2.engine_tie.every((t) => t.ties)
+      && fv2.totals.assets['fund:OPR'] === con.totals.assets.current + 50000 - fv2.totals.assets['fund:ADO']);
+    check('by fund: the Total column eliminates the matched pair (500.00 from assets and liabilities); fund columns eliminate nothing', fvElA && fvElL && fvElA.values.total === -50000 && fvElL.values.total === -50000
+      && fvElA.values['fund:OPR'] === 0 && fvElA.values['fund:ADO'] === 0 && fv2.totals.assets.total === con.totals.assets.current && fv2.totals.liabilities.total === con.totals.liabilities.current
+      && fv2.totals.assets.total === fv2.totals.assets['fund:OPR'] + fv2.totals.assets['fund:ADO'] - 50000 && fv2.engine_tie.find((t) => t.column === 'total').interfund_eliminated === 50000,
+      JSON.stringify({ a: fvElA && fvElA.values, t: fv2.totals.assets }));
+    check('by fund: the PDF says the Total column eliminates matched pairs, with the amount', /eliminated in the Total column \(500\.00 from assets and from liabilities\)/.test(R.renderHtml(fv2, { mode: 'print' })));
     // An unmatched pair: ADO records a receivable from Operating with no reciprocal payable.
     J('2026-09-20', [[1815, 'if-ado', 30000, 0], [3030, 'if-ado', 0, 30000]]);
     const con2 = await M.buildBalanceSheetModel(sb, { community_id: IF, as_of: '2026-09-30', now: NOW });
