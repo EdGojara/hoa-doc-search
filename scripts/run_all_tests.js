@@ -489,6 +489,7 @@ const CHECKS = [
   'scripts/check_migration_immutability.js',
   'scripts/check_migration_checks.js',
   'tests/sql/apply_one_rehearsal.mjs',
+  'tests/test_apply_one_snapshot.js',   // the apply runs in one REPEATABLE READ snapshot (630 attempt 3726d48a, 2026-12-01)
   'tests/test_tb_drilldown.js',
   'tests/sql/tb_drilldown_rehearsal.mjs',
   'tests/test_je_transaction_summary.js',
