@@ -45,7 +45,7 @@ async function main() {
   const M = require('../lib/accounting/monthly_runs');
   const first = pv.items.find((x) => !x.already && x.void_lineless && x.void_lineless.posting_date);
   const month = first ? first.void_lineless.posting_date.slice(0, 7) : new Date().toISOString().slice(0, 7);
-  const r = await M.prepare(supabase, { community_id: cid, process: 'journal_entry', period_month: `${month}-01`, items });
+  const r = await M.prepare(supabase, { community_id: cid, process: 'journal_entry', period_month: `${month}-01`, items, actor: M.claudeCodeActor('void lineless headers script'), by: M.scriptBy('scripts/void_lineless_headers.js') });
   if (!r.run) { console.log(`not prepared: ${r.skipped || r.error || 'unknown'}`); return; }
   const sa = !r.existing ? await SA.afterPrepared(supabase, r.run) : null;
   console.log(`run ${r.run.id}: ${r.run.status}${r.existing ? ' (already prepared; waiting)' : ''}${sa ? `; standing authority: ${sa.decision}` : ''}`);

@@ -232,12 +232,10 @@ router.patch('/reconciliations/:id', express.json(), async (req, res) => {
 // she prepares that account's reconciliation for the statement month, and the Positive Pay watch
 // looks for checks the statement shows cleared. Best-effort: the import is already saved, so a
 // failure here is reported in the response and logged, never turned into a failed upload.
+// One shared event (lib/banking/kat_events) for every statement upload path.
 async function afterStatementImported({ bank_account_id, statement_period_end }) {
-  const out = {};
-  try { out.reconciliation = await require('../lib/accounting/monthly_runs').onStatementImported(supabase, { bank_account_id, statement_period_end }); }
-  catch (e) { console.error('[bank-rec] Kat reconciliation after statement import failed:', e.message); out.reconciliation = { status: 'failed', error: safeErrorMessage(e) }; }
-  try { out.positive_pay = await require('../lib/banking/positive_pay_watch').tick({ supabase }); }
-  catch (e) { console.error('[bank-rec] Positive Pay check after statement import failed:', e.message); out.positive_pay = { status: 'failed' }; }
+  const out = await require('../lib/banking/kat_events').afterStatementImported(supabase, { bank_account_id, statement_period_end });
+  if (out.reconciliation && out.reconciliation.error) out.reconciliation.error = safeErrorMessage(new Error(out.reconciliation.error));
   return out;
 }
 
@@ -574,6 +572,11 @@ async function ingestPayouts(community_id, parsed, filename) {
     community_id, trxn_date: p.trxn_date, payout_date: p.payout_date, account_ref: p.account_ref,
     kind: p.kind, txn_type: p.type, amount_cents: p.amount_cents, source_filename: filename,
   })));
+  // Kat wakes on the payout contents (Ed 2026-12-01): blocked reconciliations for these months are re-prepared so the
+  // receipts are proposed, and interest waiting on the payment history is re-checked. Best-effort, in the background.
+  const months = [...new Set(dates.map((d) => `${String(d).slice(0, 7)}-01`))];
+  setImmediate(() => require('../lib/banking/kat_events').afterReceiptsRecorded(supabase, { community_id, source: `payout contents ${filename || ''} were uploaded`.replace(/\s+/g, ' '), period_months: months })
+    .catch((e) => console.error('[bank-rec] Kat wake after payout contents failed:', e.message)));
 }
 
 async function handleSourceUpload(req, res, { parse, column, category, label, ingest }) {
@@ -597,6 +600,21 @@ async function handleSourceUpload(req, res, { parse, column, category, label, in
 router.post('/reconciliations/:id/deposit-register', upload.single('file'), async (req, res) => {
   try { await handleSourceUpload(req, res, { parse: parseDepositRegister, column: 'deposit_register_data', category: 'bank_rec_source', label: 'deposit_register', ingest: ingestDeposits }); }
   catch (err) { console.error('[bank-rec] deposit register upload failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
+});
+
+// Association-level payout contents (Ed 2026-12-01): Vantaca Pay payout reports go into the community's continuous
+// payout register without a reconciliation row (the month's reconciliation may not exist yet, and uploading onto a
+// stored one would rewrite its source). Kat then re-prepares any blocked reconciliation for those months.
+router.post('/communities/:cid/payout-contents', upload.single('file'), async (req, res) => {
+  try {
+    if (!req.file) return res.status(400).json({ error: 'file_required' });
+    if (!/^[0-9a-f-]{36}$/i.test(String(req.params.cid))) return res.status(400).json({ error: 'community_required' });
+    let parsed;
+    try { parsed = parseVantacaPayPayouts(req.file.buffer); } catch (e) { return res.status(400).json({ error: 'could_not_parse_payout_contents', detail: e.message }); }
+    await ingestPayouts(req.params.cid, parsed, req.file.originalname || null);
+    const dates = (parsed.payments || []).map((p) => p.trxn_date).filter(Boolean).sort();
+    res.json({ ok: true, payments: (parsed.payments || []).length, from: dates[0] || null, through: dates[dates.length - 1] || null, kat: 'Kat re-checks the blocked reconciliations and interest runs for these months now.' });
+  } catch (err) { console.error('[bank-rec] association payout contents upload failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
 router.post('/reconciliations/:id/payout-contents', upload.single('file'), async (req, res) => {

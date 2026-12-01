@@ -165,7 +165,7 @@ async function main() {
     if (has('--prepare')) {
       const M = require('../lib/accounting/monthly_runs');
       for (const it of p.items) {
-        const r = await M.prepare(supabase, { community_id: cid, process: 'journal_entry', period_month: `${(it.posting_date || today).slice(0, 7)}-01`, items: [it] });
+        const r = await M.prepare(supabase, { community_id: cid, process: 'journal_entry', period_month: `${(it.posting_date || today).slice(0, 7)}-01`, items: [it], actor: M.claudeCodeActor('subledger corrections script'), by: M.scriptBy('scripts/prepare_subledger_corrections.js') });
         const sa = r.run && !r.existing ? await require('../lib/authorization/standing').afterPrepared(supabase, r.run) : null;
         console.log(`   run ${r.run ? r.run.id : '-'} ${it.id}: ${r.run ? r.run.status : r.skipped || r.error}${sa ? `; standing authority: ${sa.decision}` : ''}`);
       }
