@@ -56,5 +56,10 @@ check('the catch-up leaves months that have a monthly run to that run, and never
 });
 check('Prepare now and catch-up are staff routes that only prepare', () => { const s = src('api/accounting_runs.js'); assert.ok(/interest\/prepare-now/.test(s) && /interest\/catch-up/.test(s) && /prepareInterestNow\(/.test(s) && /prepareInterestCatchUp\(/.test(s)); });
 
+check('Kat reviews interest corrections on request (route and button), preparing only', () => {
+  const s2 = src('api/accounting_runs.js'); assert.ok(/interest\/review-corrections[\s\S]{0,600}prepareCorrections\(supabase, \{ community_id: req\.params\.cid, reason: `review requested by/.test(s2) && !/review-corrections[\s\S]{0,800}approveAndPost\(/.test(s2));
+  assert.ok(/reviewCorrections\(/.test(src('public/ed.html')));
+});
+
 console.log(`run provenance: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

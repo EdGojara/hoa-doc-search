@@ -221,6 +221,18 @@ router.post('/community/:cid/interest/catch-up', express.json(), async (req, res
   } catch (err) { fail(res, 'catch-up', err); }
 });
 
+// Interest corrections review (Ed 2026-12-01): Kat recalculates every posted interest month against the current ledger
+// (payments applied since, backdated receipts) and prepares one correction run (credits tagged corrects_month; the
+// originals are untouched) for the owner's approval. The same review runs by itself after every posting; this asks for
+// it now. Preparation only: under the interest pause nothing posts without the owner.
+router.post('/community/:cid/interest/review-corrections', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const r = await require('../lib/accounting/interest_corrections').prepareCorrections(supabase, { community_id: req.params.cid, reason: `review requested by ${u.email || 'staff'}`, by: staffBy(u) });
+    res.json({ run_id: r.run_id || null, status: r.run ? r.run.status : (r.skipped || (r.failed ? 'failed' : (r.items === 0 ? 'nothing_to_correct' : 'existing'))), items: r.items || 0, held: r.held || [], withdrawn: r.withdrawn || 0, standing: r.standing || null, error: r.error || null });
+  } catch (err) { fail(res, 'review-corrections', err); }
+});
+
 router.post('/run/:id/approve', express.json(), async (req, res) => {
   try {
     const u = await requireOwner(req, res); if (!u) return;

@@ -276,7 +276,8 @@ async function openRun(id){
     const can = run.status==='prepared';
     // Prepare now (Ed 2026-12-01): an unposted interest run is re-prepared on the current books immediately.
     const nowBtn = run.process==='interest' && ['prepared','held','failed'].includes(run.status) ? '<button onclick="prepareInterestNow(\''+run.community_id+'\',\''+String(run.run_date).slice(0,10)+'\')" style="padding:8px 14px;border:1px solid #dde3ea;background:#fff;border-radius:6px;cursor:pointer;">Prepare now</button>' : '';
-    const btns = nowBtn + (can ? '<button onclick="holdRun(\''+run.id+'\')" style="padding:8px 14px;border:1px solid #e3c98a;background:#fff;border-radius:6px;cursor:pointer;">Hold</button>'
+    const corrBtn = ['interest','journal_entry'].includes(run.process) ? '<button onclick="reviewCorrections(\''+run.community_id+'\')" style="padding:8px 14px;border:1px solid #dde3ea;background:#fff;border-radius:6px;cursor:pointer;">Review interest corrections</button>' : '';
+    const btns = corrBtn + nowBtn + (can ? '<button onclick="holdRun(\''+run.id+'\')" style="padding:8px 14px;border:1px solid #e3c98a;background:#fff;border-radius:6px;cursor:pointer;">Hold</button>'
       + '<button id="approveBtn" onclick="approveRun(\''+run.id+'\',\''+run.process+'\')" style="padding:8px 16px;border:none;background:#0B1D34;color:#fff;border-radius:6px;cursor:pointer;font-weight:700;">'+(run.process==='bank_reconciliation'?(recStaysOpen(run)?'Post selected &amp; save as Unreconciled':'Approve &amp; store'):run.process==='account_reconciliation'?'Mark reviewed':'Approve &amp; post')+'</button>' : '');
     const stTxt = run.process==='bank_reconciliation' && run.result && run.result.standing ? '<p style="margin:14px 0 0;font-weight:700;color:'+(run.result.standing==='reconciled'?'#1F5F43':run.result.standing==='stale'?'#9B2C2C':'#8a6d1a')+';">Saved as '+esc(STANDING_TXT[run.result.standing]||run.result.standing)+'</p>' : '';
     const recId = run.process==='bank_reconciliation' && run.result && run.result.reconciliation && run.result.reconciliation.reconciliation_id;
@@ -426,6 +427,11 @@ async function prepBank(){
   toast('Prepared.'); loadRuns(); if(d.run) openRun(d.run.id);
 }
 const PROV_TXT={teammate_independent:'Kat, on her own',teammate_with_human_approval:'Kat, with a person\'s approval',claude_code_assisted:'Claude Code assisted (not Kat)',claude_code_direct:'Claude Code directly (not Kat)',unknown_external_to_pipeline:'Outside trustEd (executor unknown)'};
+async function reviewCorrections(cid){
+  const r=await af('/api/accounting-runs/community/'+encodeURIComponent(cid)+'/interest/review-corrections',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  const d=await r.json().catch(()=>({})); if(!r.ok){ toast(d.error||'Review failed',true); return; }
+  toast(d.run_id?('Kat prepared '+d.items+' interest correction(s) for your approval.'):(d.status==='nothing_to_correct'?'No posted interest needs correcting on the current books.':String(d.status||'Done'))); loadRuns(); if(d.run_id) openRun(d.run_id);
+}
 async function prepareInterestNow(cid, runDate){
   const r=await af('/api/accounting-runs/community/'+encodeURIComponent(cid)+'/interest/prepare-now',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({run_date:runDate})});
   const d=await r.json().catch(()=>({})); if(!r.ok){ toast(d.error||'Prepare failed',true); return; }
