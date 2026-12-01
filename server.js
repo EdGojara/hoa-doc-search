@@ -12063,7 +12063,9 @@ app.post('/api/admin/acknowledge-migration-failures', express.json({ limit: '32k
 const http = require('http');
 const { WebSocketServer } = require('ws');
 const httpServer = http.createServer(app);
-const voiceWss = new WebSocketServer({ noServer: true });
+// Claire Live (staff PoC) offers ['claire-live', 'bearer.<token>']: answer with the plain
+// name so the access token is never echoed back in the handshake response.
+const voiceWss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => (protocols.has('claire-live') ? 'claire-live' : ([...protocols].find((x) => !x.startsWith('bearer.')) || false)) });
 
 httpServer.on('upgrade', (req, socket, head) => {
   // Only intercept the voice WS path; everything else gets dropped
