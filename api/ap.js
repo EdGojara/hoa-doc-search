@@ -1314,10 +1314,19 @@ router.post('/invoices/:id/mark-paid', express.json(), async (req, res) => {
     // paid (e.g. a vendor credit reduces the check). Defaults to the full owed.
     const override = Number((req.body || {}).amount_cents);
     const amt = Number.isInteger(override) && override > 0 ? override : owed;
+    // The bank account the payment left: the one named, else for a card payment the association's one
+    // debit-card account (never Operating Cash by default; Ed 2026-12-01: the card draws on GL 1010).
+    let bankAccountId = (req.body || {}).bank_account_id || null;
+    if (!bankAccountId && require('../lib/ap/card_payments').isCardMethod(method)) {
+      const { data: accts, error: aErr } = await supabase.from('bank_accounts').select('id, account_nickname, is_active').eq('community_id', inv.community_id);
+      if (aErr) throw aErr;
+      const card = require('../lib/ap/card_payments').cardAccountFor(accts || []);
+      if (card) bankAccountId = card.id;
+    }
     const result = await recordPayment({
       community_id: inv.community_id, vendor_id: inv.vendor_id, amount_cents: amt,
       payment_date: (req.body || {}).payment_date || new Date().toISOString().slice(0, 10),
-      payment_method: method, applications: [{ invoice_id: id, applied_cents: amt }],
+      payment_method: method, applications: [{ invoice_id: id, applied_cents: amt }], bank_account_id: bankAccountId,
       notes: `Already paid via ${method} (recorded, not check-printed)${amt !== owed ? ` — adjusted from ${(owed / 100).toFixed(2)}` : ''}`,
     });
     res.json({ ok: true, method, amount_cents: amt, ...result });
