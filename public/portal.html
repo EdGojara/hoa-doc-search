@@ -812,18 +812,30 @@
 // Community Map removed 2026-05-21 — promoted to the hero link under the
 // property address. Pay Assessments removed earlier — Balance tile owns
 // the pay-your-assessment CTA.
+// My Account & Payments is for owner-class users (the server refuses renters on
+// /api/portal/account the same way). Demo mode (no sign-in) shows it too.
+const MY_ACCOUNT_ROLES = new Set(['homeowner', 'board_member', 'staff', 'admin', 'manager']);
+function showsMyAccount(ctx) {
+  if (ctx && ctx.demo) return true;
+  return MY_ACCOUNT_ROLES.has(String((ctx && ctx.user && ctx.user.role) || ''));
+}
+
 const MODULES = [
   // ── Row 1: Your account ───────────────────────────────────────────
   {
-    // My Account & Payments (Ed 2026-12-01): the first card under Your account.
-    // It replaces the Account Balance tile and uses the same gate (the
-    // association's 'balance' module, hidden by the server whenever balances
-    // are not allowed, lib/portal/financial_access.js), so it never appears
-    // where balances are off. Demo mode (no sign-in) keeps the sample balance page.
+    // My Account & Payments (Ed 2026-12-01): the first card under Your account,
+    // ALWAYS shown to an owner-class homeowner ("permanently visible ...
+    // regardless of whether balances or payments are enabled"). What the page
+    // shows is decided by the server (lib/portal/financial_access.js): with
+    // balances off it shows the property, the mail-in instructions, the billing
+    // contact and that online balances and payments are not yet available, and
+    // no figures. Renters never see it (their portal has no account data).
+    // Demo mode (no sign-in) keeps the sample balance page.
     key: 'my_account',
-    configKey: 'balance',
+    alwaysLive: true,
+    visibleIf: (ctx) => showsMyAccount(ctx),
     title: 'My Account & Payments',
-    description: 'Your balance, amount due, upcoming assessments, payments, AutoPay, account history, statements and receipts.',
+    description: 'Your account, how to pay, billing contact, and where available your balance, payments, AutoPay, history, statements and receipts.',
     icon: '💳',
     section: 'home',
     cta: 'Open my account',
@@ -1465,9 +1477,8 @@ function renderPortal(ctx) {
   // For multi-property users, both chips appear; otherwise only Tour.
   const topRight = document.querySelector('.top-right');
   const userNameWrapper = $('userName')?.parentElement;
-  // My Account & Payments in the header (Ed 2026-12-01): the same gate as its
-  // card, so it shows only where the association's balances are allowed.
-  const _acctCfg = (ctx.community && ctx.community.portal_module_config && ctx.community.portal_module_config.balance) || {};
+  // My Account & Payments in the header (Ed 2026-12-01): always shown to an
+  // owner-class homeowner, like its card (showsMyAccount).
   const acctEl = document.createElement('a');
   acctEl.id = 'myAccountNav';
   acctEl.className = 'header-chip gold';
@@ -1475,7 +1486,7 @@ function renderPortal(ctx) {
   acctEl.innerHTML = '💳 <span class="chip-long">My Account &amp; Payments</span><span class="chip-short">My Account</span>';
   acctEl.title = 'Balance, payments, history, statements and receipts';
   if (topRight && userNameWrapper) {
-    if (_acctCfg.status === 'live') topRight.insertBefore(acctEl, userNameWrapper);
+    if (showsMyAccount(ctx)) topRight.insertBefore(acctEl, userNameWrapper);
     if (props.length >= 2) topRight.insertBefore(switchEl, userNameWrapper);
     topRight.insertBefore(tourEl, userNameWrapper);
   }
@@ -1767,7 +1778,7 @@ function renderTiles(ctx) {
   let currentGrid = null;
 
   for (const mod of MODULES) {
-    const modCfg = cfg[mod.configKey || mod.key] || { status: 'coming_soon' };
+    const modCfg = mod.alwaysLive ? { status: 'live' } : (cfg[mod.configKey || mod.key] || { status: 'coming_soon' });
     if (modCfg.status === 'hidden') continue;
 
     // Conditional visibility — tile self-hides when its dependent ctx data

@@ -497,9 +497,14 @@ function render(d) {
 
   const pay = d.payments || {};
   if (!d.balance_available) {
-    // Fail-closed: no balance, history, statements or receipts for this association yet.
-    $('noticeSlot').innerHTML = '<div class="notice" id="balancesOff">' + esc(d.detail || 'Online balances and payments are not available for this association yet.') + '</div>';
-    $('paySlot').innerHTML = instructionsCard(pay.instructions, 'How to pay');
+    // Balances not enabled for this association (Ed 2026-12-01): the page is
+    // still here, with the property, how to pay by mail and the billing contact.
+    // The server returns no balance, history, statement, upcoming amount, Pay or
+    // AutoPay in this state, and this page shows none.
+    $('noticeSlot').innerHTML = '<div class="notice" id="balancesOff">' + esc(d.detail || 'Online account balances and payments are not yet available for your association.') + '</div>';
+    renderProperty(d);
+    $('paySlot').innerHTML = instructionsCard(pay.instructions, 'How to pay by mail');
+    renderContact(d);
     return;
   }
   if (d.reconciled === false) {
@@ -516,6 +521,15 @@ function render(d) {
   renderHistory(d);
   renderDocs(d);
   renderContact(d);
+}
+
+function renderProperty(d) {
+  const rows = [['Property', esc(d.property.address)]];
+  if (d.property.lot_number) rows.push(['Lot', esc(d.property.lot_number)]);
+  const assoc = (d.community && (d.community.association_name || d.community.name)) || '';
+  if (assoc) rows.push(['Association', esc(assoc)]);
+  $('heroSlot').innerHTML = '<div class="card" id="propertyCard"><h3>Your property</h3><ul class="list">'
+    + rows.map(([k, v]) => '<li><span class="muted">' + k + '</span><span style="text-align:right;">' + v + '</span></li>').join('') + '</ul></div>';
 }
 
 function renderHero(d) {
