@@ -259,8 +259,8 @@ check('thread context: earlier messages of the conversation, oldest first, quote
   assert.strictEqual(TC.newText('What about 2024?\n\nFrom: someone\nold text'), 'What about 2024?');
   assert.strictEqual(TC.newText('Hi\nConfidentiality Notice: secret'), 'Hi');
   const db = memDb({ email_messages: [
-    { id: 'm1', conversation_id: 'c', direction: 'inbound', sender_name: 'A', body_full: 'Did they pay the IRS for 2025?', received_at: '2026-11-01T00:00:00Z' },
-    { id: 'm2', conversation_id: 'c', direction: 'outbound', mailbox: 'amanda@x', body_full: 'Yes, $500.', received_at: '2026-11-01T01:00:00Z' },
+    { id: 'm1', conversation_id: 'c', direction: 'inbound', mailbox: 'amandaalbright@bedrocktx.com', sender_name: 'A', body_full: 'Did they pay the IRS for 2025?', received_at: '2026-11-01T00:00:00Z' },
+    { id: 'm2', conversation_id: 'c', direction: 'outbound', mailbox: 'amandaalbright@bedrocktx.com', body_full: 'Yes, $500.', received_at: '2026-11-01T01:00:00Z' },
     { id: 'm3', conversation_id: 'c', direction: 'inbound', sender_name: 'A', body_full: 'What about 2024?', received_at: '2026-11-02T00:00:00Z' }] });
   const t = await TC.loadThread(db, { id: 'm3', conversation_id: 'c', received_at: '2026-11-02T00:00:00Z' });
   assert.deepStrictEqual(t.messages.map((m) => m.text), ['Did they pay the IRS for 2025?', 'Yes, $500.']);
