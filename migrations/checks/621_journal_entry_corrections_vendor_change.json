@@ -32,10 +32,10 @@
     "No table, function, trigger or row changes."
   ],
   "objects": {
-    "added": [
+    "added": [],
+    "changed": [
       "constraint:journal_entry_corrections.journal_entry_corrections_kind_check"
     ],
-    "changed": [],
     "removed": []
   },
   "row_changes": {},
