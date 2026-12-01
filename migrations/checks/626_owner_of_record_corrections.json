@@ -1,0 +1,243 @@
+{
+  "migration": "626_owner_of_record_corrections.sql",
+  "summary": "Adds a reusable, controlled owner-of-record correction (Ed 2026-12-01). Two steps: a Reese (ai-team:reese) or employee principal PROPOSES a correction with evidence (owner_of_record_correction_propose runs it as a dry run, proves every invariant, rolls it back and stores the before state, the plan and a fingerprint of the lot's records); it is APPLIED (owner_of_record_correction_apply) only with an owner_authorizations row of the new scope owner_of_record_corrections that the owner authorized in the app (in_app) or in his verified chat (owner_chat), for exactly that correction and fingerprint. Operations: reassign_tenure_owner (the open owner period keeps its ledger; the new owner is recorded from the effective date and the prior owner's ownership rows end the day before on a new CLOSED period of origin correction; refused if any ledger row of the period predates the effective date), repoint_ownership (one lot's open ownership row points at another contact; the original contact and other lots are untouched), and an optional restamp of an unstamped owner-ledger row to the period it already resolves to, only when its GL detail already names that period. ownership_tenures_transfer_only and property_ownerships_transfer_guard are replaced with their existing bodies plus one narrow branch each under a new transaction-local flag (trusted.owner_of_record_correction). Financial invariants (community journal entries, lines, control-account totals, subsidiary detail, owner ledger, three balance views, per-owner balances, other lots sharing a contact) are checked in the database before commit. Two new append-only tables. No rows change.",
+  "requires": [
+    "459_ownership_transfer_single_path.sql",
+    "536_conversion_execute_establishment.sql",
+    "553_ownership_start_dates_county.sql",
+    "577_owner_authorization_service.sql",
+    "596_delegated_authority.sql",
+    "597_channel_independent_authorization.sql",
+    "600_subledger_control_enforcement.sql",
+    "602_owner_position_unstamped_rows.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the corrections table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'owner_of_record_corrections' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "the apply function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_of_record_correction_apply'",
+      "expect": 0
+    },
+    {
+      "name": "the scope and origin checks exist",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname IN ('owner_authorizations_scope_check', 'ownership_tenures_origin_check')",
+      "expect": 2
+    },
+    {
+      "name": "the tenure and ownership guard triggers exist",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_ownership_tenures_transfer_only', 'trg_property_ownerships_transfer_guard', 'trg_ownership_tenures_guard')",
+      "expect": 3
+    },
+    {
+      "name": "the control-account enforcement (600) and owner resolution (602) are in place",
+      "sql": "SELECT (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_gl_control_ht')::int + (SELECT count(*) FROM pg_proc WHERE proname = 'gl_row_owner')::int",
+      "expect": 3
+    },
+    {
+      "name": "the in-app and chat authorization functions (597) exist",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_authorization_record_in_app', 'owner_authorization_record_chat')",
+      "expect": 2
+    },
+    {
+      "name": "no ownership period has origin correction yet",
+      "sql": "SELECT count(*)::int FROM ownership_tenures WHERE origin = 'correction'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "owner_authorizations_scope_check also allows owner_of_record_corrections (every existing scope kept, including any another migration added).",
+    "ownership_tenures_origin_check also allows correction (every existing origin kept).",
+    "ownership_tenures_transfer_only and property_ownerships_transfer_guard are REPLACED (changed, not added): their existing bodies unchanged, plus one narrow branch each under the transaction-local flag trusted.owner_of_record_correction (insert a CLOSED origin correction period; swap the contact of an open row; end an open row onto that closed correction period). An origin correction period cannot be created any other way.",
+    "Adds tables owner_of_record_corrections and owner_of_record_correction_applications (RLS on, service_role SELECT only; written only by their functions; no delete).",
+    "Adds functions: propose, dry run, request owner authorization, apply, withdraw (service_role); lot state and fingerprint (service_role read); execute and preview (internal, no role may call them).",
+    "No rows are added, removed or changed."
+  ],
+  "objects": {
+    "added": [
+      "column:owner_of_record_correction_applications.after_state",
+      "column:owner_of_record_correction_applications.authorization_channel",
+      "column:owner_of_record_correction_applications.authorization_id",
+      "column:owner_of_record_correction_applications.authorized_by_email",
+      "column:owner_of_record_correction_applications.before_state",
+      "column:owner_of_record_correction_applications.community_id",
+      "column:owner_of_record_correction_applications.correction_id",
+      "column:owner_of_record_correction_applications.created_at",
+      "column:owner_of_record_correction_applications.executed_by",
+      "column:owner_of_record_correction_applications.executed_by_kind",
+      "column:owner_of_record_correction_applications.executed_by_name",
+      "column:owner_of_record_correction_applications.id",
+      "column:owner_of_record_correction_applications.invariants",
+      "column:owner_of_record_correction_applications.operation",
+      "column:owner_of_record_correction_applications.property_id",
+      "column:owner_of_record_correction_applications.state_sha256",
+      "column:owner_of_record_correction_applications.writes",
+      "column:owner_of_record_corrections.applied_at",
+      "column:owner_of_record_corrections.applied_by",
+      "column:owner_of_record_corrections.authorization_id",
+      "column:owner_of_record_corrections.before_state",
+      "column:owner_of_record_corrections.community_id",
+      "column:owner_of_record_corrections.evidence",
+      "column:owner_of_record_corrections.id",
+      "column:owner_of_record_corrections.idempotency_key",
+      "column:owner_of_record_corrections.operation",
+      "column:owner_of_record_corrections.planned",
+      "column:owner_of_record_corrections.property_id",
+      "column:owner_of_record_corrections.proposed_at",
+      "column:owner_of_record_corrections.proposed_by",
+      "column:owner_of_record_corrections.proposed_by_kind",
+      "column:owner_of_record_corrections.proposed_by_name",
+      "column:owner_of_record_corrections.reason",
+      "column:owner_of_record_corrections.restamp_row_ids",
+      "column:owner_of_record_corrections.spec",
+      "column:owner_of_record_corrections.state_sha256",
+      "column:owner_of_record_corrections.status",
+      "column:owner_of_record_corrections.withdrawn_at",
+      "column:owner_of_record_corrections.withdrawn_by",
+      "column:owner_of_record_corrections.withdrawn_reason",
+      "constraint:owner_of_record_correction_applications.owner_of_record_applications_channel_check",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_authorization_id_fkey",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_community_id_fkey",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_correction_id_fkey",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_executed_by_kind_check",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_once",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_pkey",
+      "constraint:owner_of_record_correction_applications.owner_of_record_correction_applications_property_id_fkey",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_applied_shape",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_authorization_id_fkey",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_community_id_fkey",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_evidence_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_idempotency",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_operation_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_pkey",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_property_id_fkey",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_proposed_by_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_proposed_by_kind_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_proposed_by_name_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_reason_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_spec_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_state_sha256_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_status_check",
+      "constraint:owner_of_record_corrections.owner_of_record_corrections_withdrawn_shape",
+      "function:owner_authorization_request_owner_of_record_correction",
+      "function:owner_of_record_community_fingerprint",
+      "function:owner_of_record_correction_applications_guard",
+      "function:owner_of_record_correction_apply",
+      "function:owner_of_record_correction_dry_run",
+      "function:owner_of_record_correction_execute",
+      "function:owner_of_record_correction_in_progress",
+      "function:owner_of_record_correction_preview",
+      "function:owner_of_record_correction_propose",
+      "function:owner_of_record_correction_sha256",
+      "function:owner_of_record_correction_withdraw",
+      "function:owner_of_record_corrections_guard",
+      "function:owner_of_record_lot_state",
+      "function:owner_of_record_owner_email",
+      "function:owner_of_record_principal",
+      "index:idx_owner_of_record_correction_applications_property",
+      "index:idx_owner_of_record_corrections_property",
+      "index:owner_of_record_correction_applications_once",
+      "index:owner_of_record_correction_applications_pkey",
+      "index:owner_of_record_corrections_idempotency",
+      "index:owner_of_record_corrections_pkey",
+      "table:owner_of_record_correction_applications",
+      "table:owner_of_record_corrections",
+      "trigger:owner_of_record_correction_applications.trg_owner_of_record_correction_applications_guard",
+      "trigger:owner_of_record_corrections.trg_owner_of_record_corrections_guard"
+    ],
+    "changed": [
+      "constraint:owner_authorizations.owner_authorizations_scope_check",
+      "constraint:ownership_tenures.ownership_tenures_origin_check",
+      "function:ownership_tenures_transfer_only",
+      "function:property_ownerships_transfer_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "ownership_tenures": 0,
+    "property_ownerships": 0,
+    "contacts": 0,
+    "homeowner_transactions": 0,
+    "gl_subledger_details": 0,
+    "journal_entries": 0,
+    "journal_entry_lines": 0,
+    "owner_authorizations": 0,
+    "authorization_events": 0,
+    "owner_of_record_corrections": 0,
+    "owner_of_record_correction_applications": 0
+  },
+  "protected": [
+    {
+      "table": "ownership_tenures",
+      "order_by": "id"
+    },
+    {
+      "table": "property_ownerships",
+      "order_by": "id"
+    },
+    {
+      "table": "contacts",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_transactions",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the scope check allows the new scope and keeps earlier scopes",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'owner_authorizations_scope_check' AND pg_get_constraintdef(oid) LIKE '%owner_of_record_corrections%' AND pg_get_constraintdef(oid) LIKE '%legal_posting_reversals%'",
+      "expect": 1
+    },
+    {
+      "name": "the origin check allows correction and keeps transfer",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'ownership_tenures_origin_check' AND pg_get_constraintdef(oid) LIKE '%correction%' AND pg_get_constraintdef(oid) LIKE '%transfer%'",
+      "expect": 1
+    },
+    {
+      "name": "the guards still refuse outside a transfer and know the correction flag",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE (proname = 'ownership_tenures_transfer_only' AND prosrc LIKE '%owner_of_record_correction_in_progress%' AND prosrc LIKE '%trusted.ownership_transfer%') OR (proname = 'property_ownerships_transfer_guard' AND prosrc LIKE '%owner_of_record_correction_in_progress%' AND prosrc LIKE '%ending a current ownership is a transfer%')",
+      "expect": 2
+    },
+    {
+      "name": "service_role cannot call the internal execute or preview functions",
+      "sql": "SELECT (has_function_privilege('service_role', 'owner_of_record_correction_execute(uuid, text, jsonb, uuid[], uuid)', 'EXECUTE')::int + has_function_privilege('service_role', 'owner_of_record_correction_preview(uuid, text, jsonb, uuid[], uuid)', 'EXECUTE')::int)",
+      "expect": 0
+    },
+    {
+      "name": "signed-in users cannot propose or apply",
+      "sql": "SELECT (has_function_privilege('authenticated', 'owner_of_record_correction_apply(uuid, uuid, text)', 'EXECUTE')::int + has_function_privilege('authenticated', 'owner_of_record_correction_propose(uuid, text, jsonb, uuid[], jsonb, text, text)', 'EXECUTE')::int)",
+      "expect": 0
+    },
+    {
+      "name": "the two record tables are append-only (guard triggers)",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_owner_of_record_corrections_guard', 'trg_owner_of_record_correction_applications_guard')",
+      "expect": 2
+    },
+    {
+      "name": "no correction exists yet",
+      "sql": "SELECT (SELECT count(*) FROM owner_of_record_corrections)::int + (SELECT count(*) FROM owner_of_record_correction_applications)::int",
+      "expect": 0
+    }
+  ]
+}
