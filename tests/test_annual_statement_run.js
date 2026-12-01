@@ -72,6 +72,40 @@ const phHtml = AS.renderStatementsHTML([stmt()], { announcement: phAnn, sampleLa
 check('placeholder prints highlighted, never as fact', /<span class="ph">\[ED: switch date\]<\/span>/.test(phHtml));
 check('pending fee schedule is labeled', /PENDING: fees are not yet configured/.test(phHtml));
 
+console.log('\nPortal transition announcement (v2, Ed 2026-12-01)');
+const v2Raw = (over = {}) => ({
+  schema: 'trusted.statement_announcement.v2', community: 'Testwood Glen', year: 2027,
+  notice_text: 'Assessments are due January 1, 2027 and are delinquent if not paid when due.',
+  support: { email: 'help@example.test', phone: '(555) 555-0100' }, _comment: 'ignored', ...over,
+});
+{
+  const v2 = AS.resolveAnnouncement(v2Raw(), { community: comm(), year: 2027 });
+  check('v2: final run resolves with NO payment fees configured and no dates', v2.ok && v2.ann.kind === 'transition', v2.errors.join('; '));
+  for (const k of ['switch_date', 'vantaca_end_date', 'portal_features', 'portal_url']) {
+    const x = AS.resolveAnnouncement(v2Raw({ [k]: k === 'portal_features' ? ['arc'] : '2027-01-04' }), { community: comm(), year: 2027, preview: true });
+    check(`v2: "${k}" refused even in a preview`, !x.ok && x.errors.some((e) => e.includes(k)));
+  }
+  check('v2: wrong community refused', !AS.resolveAnnouncement(v2Raw({ community: 'Other' }), { community: comm(), year: 2027 }).ok);
+  check('v2: year mismatch refused', !AS.resolveAnnouncement(v2Raw(), { community: comm(), year: 2028 }).ok);
+  check('v2: unknown field refused', !AS.resolveAnnouncement(v2Raw({ freestyle: 'x' }), { community: comm(), year: 2027 }).ok);
+  check('v2: support placeholder refused in a final run', !AS.resolveAnnouncement(v2Raw({ support: { email: '[[x]]', phone: '(555) 555-0100' } }), { community: comm(), year: 2027 }).ok);
+  check('v2: support placeholder allowed and flagged in a preview', AS.resolveAnnouncement(v2Raw({ support: { email: '[[x]]', phone: '(555) 555-0100' } }), { community: comm(), year: 2027, preview: true }).ok);
+  check('v2: notice_text cannot be a placeholder', !AS.resolveAnnouncement(v2Raw({ notice_text: '[[x]]' }), { community: comm(), year: 2027, preview: true }).ok);
+  const h = AS.renderStatementsHTML([stmt()], { announcement: v2.ann });
+  const text = h.replace(/<[^>]+>/g, ' ');
+  check('v2: announcement page prints before each statement', (h.split('<section class="page').length - 1) === 2 && h.indexOf('new homeowner portal') < h.indexOf('ACCOUNT STATEMENT'));
+  check('v2: says an email with access instructions comes as the portal becomes available', /As the portal becomes available for your community, you will receive an email from us with instructions for accessing your account/.test(text));
+  check('v2: tells homeowners with no email, or new contact details, how to update', /No email on file, or need to update your contact information\?/.test(text) && /help@example\.test/.test(text) && /\(555\) 555-0100/.test(text));
+  check('v2: check instructions keep the remit address and account number', /PO Box 1/.test(h) && /account number <b>9990001<\/b>/.test(h));
+  check('v2: current online payers keep their method; no end date', /continue to use it for now/.test(text) && !/\bend(s)? on\b/i.test(text));
+  check('v2: no Vantaca, no trustEd online promise, no fees, no sign-in link steps', !/Vantaca/.test(h) && !/trustEd/.test(h) && !/fee/i.test(text) && !/Sign in/.test(h) && !/class="ph"/.test(h));
+  check('v2: coupon is checks only (no online claim)', !/online|portal|fee/i.test(AS.couponInstructions(stmt(), v2.ann)) && /payable to Testwood Glen/.test(AS.couponInstructions(stmt(), v2.ann)));
+  check('v2: no em-dashes', !/—/.test(h));
+  const g2 = billingGates({ opts: { ...base0(), 'notice-text': undefined }, community: comm(), budget: { status: 'approved' }, lockbox: { bank: 'Test', association_code: '1' }, announcementRaw: v2Raw() });
+  check('v2: final gates pass without fee configuration; notice from the announcement', !g2.blockers.length && /delinquent if not paid when due/.test(g2.noticeText), g2.blockers.join('; '));
+}
+function base0() { return { year: '2027', 'rate-cents': '71900', due: '2027-01-01', 'notice-text': 'Due when due.' }; }
+
 console.log('\nPreview watermark');
 const marks = (phHtml.match(/<div class="sample">PREVIEW - NOT FOR MAILING<\/div>/g) || []).length;
 check('PREVIEW watermark on every page (announcement and statement)', marks === 2 && pages === 2, `marks=${marks}`);

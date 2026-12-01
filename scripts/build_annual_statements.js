@@ -33,7 +33,11 @@
 //     operator passes --office-remit to send checks c/o Bedrock's office;
 //   * with --announce: the announcement validates with NO placeholders, every
 //     listed portal feature is live, and the association's payment fees are
-//     configured (communities.portal_module_config.payment_fees).
+//     configured (communities.portal_module_config.payment_fees). A v2
+//     "portal transition" announcement (Ed 2026-12-01) has no dates, fees or
+//     features to gate: it says homeowners get an email with portal access
+//     instructions as the portal becomes available, and checks to the lockbox
+//     stay the payment instruction.
 // Building a batch is never authorization to mail it: distribution is a separate,
 // owner-only release (hold_reason below).
 // --preview skips ONLY the confirmed-rate refusal and allows announcement
