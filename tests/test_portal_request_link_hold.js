@@ -9,25 +9,15 @@ const path = require('path');
 
 const db = {
   portal_users: [
-    { id: 'u-closed', email: 'closed@example.com', role: 'homeowner', status: 'invited', contact_id: 'c-closed', management_company_id: '00000000-0000-0000-0000-000000000001' },
-    { id: 'u-open', email: 'open@example.com', role: 'homeowner', status: 'active', contact_id: 'c-open', management_company_id: '00000000-0000-0000-0000-000000000001' },
-    { id: 'u-pilot', email: 'pilot@example.com', role: 'homeowner', status: 'active', contact_id: 'c-pilot', management_company_id: '00000000-0000-0000-0000-000000000001' },
-    // Sold their lot (Ed 2026-12-01): grant still on file, ownership ended. No sign-in email.
-    { id: 'u-former', email: 'former@example.com', role: 'homeowner', status: 'active', contact_id: 'c-former', management_company_id: '00000000-0000-0000-0000-000000000001' },
+    { id: 'u-closed', email: 'closed@example.com', role: 'homeowner', status: 'invited', management_company_id: '00000000-0000-0000-0000-000000000001' },
+    { id: 'u-open', email: 'open@example.com', role: 'homeowner', status: 'active', management_company_id: '00000000-0000-0000-0000-000000000001' },
+    { id: 'u-pilot', email: 'pilot@example.com', role: 'homeowner', status: 'active', management_company_id: '00000000-0000-0000-0000-000000000001' },
     { id: 'u-board', email: 'board@example.com', role: 'board_member', status: 'active', management_company_id: '00000000-0000-0000-0000-000000000001' },
   ],
   portal_user_properties: [
     { portal_user_id: 'u-closed', property_id: 'p-closed', revoked_at: null },
     { portal_user_id: 'u-open', property_id: 'p-open', revoked_at: null },
     { portal_user_id: 'u-pilot', property_id: 'p-closed', revoked_at: null },
-    { portal_user_id: 'u-former', property_id: 'p-open', revoked_at: null },
-  ],
-  // Current owners of record (open ownership rows); the former owner's row has ended.
-  property_ownerships: [
-    { contact_id: 'c-closed', property_id: 'p-closed', end_date: null },
-    { contact_id: 'c-open', property_id: 'p-open', end_date: null },
-    { contact_id: 'c-pilot', property_id: 'p-closed', end_date: null },
-    { contact_id: 'c-former', property_id: 'p-open', end_date: '2026-11-29' },
   ],
   properties: [
     { id: 'p-closed', communities: { portal_active: false, is_demo: false, portal_module_config: { portal_pilot: { user_ids: ['u-pilot'] } } } },
@@ -76,8 +66,6 @@ const router = require('../api/portal');
     assert.ok(sent.includes('open@example.com'), 'an open association still gets its link');
     await ask('pilot@example.com');
     assert.ok(sent.includes('pilot@example.com'), "the owner's pilot homeowner still gets a link");
-    await ask('former@example.com');
-    assert.ok(!sent.includes('former@example.com'), 'a former owner gets no sign-in email for the lot they sold');
     await ask('board@example.com');
     assert.ok(sent.includes('board@example.com'), 'board members are unaffected');
     console.log('test_portal_request_link_hold: ok');

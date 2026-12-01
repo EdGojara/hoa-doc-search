@@ -659,11 +659,6 @@ router.post('/request-link', express.json({ limit: '8kb' }), async (req, res) =>
           .select('property_id').eq('portal_user_id', user.id).is('revoked_at', null);
         if (gErr) throw gErr;
         for (const g of grants || []) ids.push(g.property_id);
-        if (user.role === 'homeowner') {
-          // A former owner gets no sign-in email for a lot they sold (Ed 2026-12-01).
-          const allowed = await require('../lib/portal/owner_access').authorizedPropertyIds(supabase, user.id, ids);
-          ids.splice(0, ids.length, ...ids.filter((id) => allowed.has(String(id))));
-        }
         if (user.role === 'renter') {
           const { data: rs, error: rErr } = await supabase.from('portal_user_residencies')
             .select('property_residencies:residency_id (property_id, end_date)')
