@@ -29,15 +29,15 @@ const crypto = require('crypto');
 // ---------------------------------------------------------------- synthetic data
 const C_ON = 'comm-pay-on', C_NOPAY = 'comm-pay-off', C_OFF = 'comm-bal-off';
 const P_A = 'prop-multi-a01', P_B = 'prop-multi-b02', P_OTHER = 'prop-other-c03', P_SOLD = 'prop-sold-d04',
-  P_NP = 'prop-nopay-e05', P_OFF = 'prop-baloff-f06', P_BAD = 'prop-nofoot-g07', P_RENT = 'prop-rent-h08';
+  P_NP = 'prop-nopay-e05', P_OFF = 'prop-baloff-f06', P_BAD = 'prop-nofoot-g07', P_RENT = 'prop-rent-h08', P_INERT = 'prop-inert-i09';
 const ADDR = { [P_A]: '101 Alphamarker Way', [P_B]: '102 Betamarker Way', [P_OTHER]: '103 Othermarker Way', [P_SOLD]: '104 Soldmarker Way',
-  [P_NP]: '105 Nopaymarker Way', [P_OFF]: '106 Offmarker Way', [P_BAD]: '107 Badmarker Way', [P_RENT]: '108 Rentmarker Way' };
-const COMM_OF = { [P_A]: C_ON, [P_B]: C_ON, [P_OTHER]: C_ON, [P_SOLD]: C_ON, [P_NP]: C_NOPAY, [P_OFF]: C_OFF, [P_BAD]: C_ON, [P_RENT]: C_ON };
+  [P_NP]: '105 Nopaymarker Way', [P_OFF]: '106 Offmarker Way', [P_BAD]: '107 Badmarker Way', [P_RENT]: '108 Rentmarker Way', [P_INERT]: '109 Inertmarker Way' };
+const COMM_OF = { [P_A]: C_ON, [P_B]: C_ON, [P_OTHER]: C_ON, [P_SOLD]: C_ON, [P_NP]: C_NOPAY, [P_OFF]: C_OFF, [P_BAD]: C_ON, [P_RENT]: C_ON, [P_INERT]: C_ON };
 const U_MULTI = 'pu-multi', U_OTHER = 'pu-other', U_SELLER = 'pu-seller', U_BUYER = 'pu-buyer', U_NP = 'pu-nopay', U_OFF = 'pu-off', U_BAD = 'pu-bad', U_RENT = 'pu-renter';
 const VERIFIED = { verified_at: '2026-11-30T12:00:00Z', verified_by: 'owner@example.test', ledger_through: '2026-11-30' };
 const MC = '00000000-0000-0000-0000-000000000001';
 
-const owners = [[P_A, 'c-multi'], [P_B, 'c-multi'], [P_OTHER, 'c-other'], [P_SOLD, 'c-buyer'], [P_NP, 'c-np'], [P_OFF, 'c-off'], [P_BAD, 'c-bad']];
+const owners = [[P_A, 'c-multi'], [P_B, 'c-multi'], [P_OTHER, 'c-other'], [P_SOLD, 'c-buyer'], [P_NP, 'c-np'], [P_OFF, 'c-off'], [P_BAD, 'c-bad'], [P_INERT, 'c-other']];
 const db = {
   communities: [
     { id: C_ON, name: 'Synthetic Pay Association', slug: 'syn-on', hoa_legal_name: 'Synthetic Pay Owners Association', portal_active: true, is_demo: false,
@@ -50,7 +50,16 @@ const db = {
       stripe_connected_account_id: null, portal_module_config: { balance: { status: 'hidden' } } },
   ],
   properties: Object.keys(ADDR).map((id, i) => ({ id, street_address: ADDR[id], lot_number: String(i + 1), vantaca_account_id: '9000000' + (i + 1), trusted_account_number: null, community_id: COMM_OF[id] })),
-  contacts: ['c-multi', 'c-other', 'c-seller', 'c-buyer', 'c-np', 'c-off', 'c-bad', 'c-rent'].map((id) => ({ id, full_name: 'Synthetic ' + id })),
+  contacts: ['c-multi', 'c-other', 'c-seller', 'c-buyer', 'c-np', 'c-off', 'c-bad', 'c-rent'].map((id) => ({ id, full_name: 'Synthetic ' + id }))
+    // Verified multi-lot: each of the multi owner's lots has its own account record with the sign-in email
+    // (lib/portal/multi_lot_access.js rule 1). The other owner's extra lot has no such link: inert.
+    .concat([P_A, P_B].map((pid) => ({ id: 'c-acct-' + pid, full_name: 'Account record', vantaca_account_id: db_acct(pid), primary_email: 'pu-multi@example.test' }))),
+  contact_methods: [],
+  // A confirmed future rate (a synthetic year far ahead so the test never ages out): upcoming only.
+  community_assessment_rate_history: [C_ON, C_OFF].map((cid) => ({ community_id: cid, owner_class: 'homeowner', fiscal_year: 2099, annual_amount_cents: 61500, effective_date: '2099-01-01' })),
+  journal_entries: [],
+  homeowner_transactions: [],
+  identity_verifications: [],
   ownership_tenures: [
     ...owners.map(([pid]) => ({ id: 't-' + pid, property_id: pid, kind: 'owner', start_date: '2020-01-01', end_date: null })),
     { id: 't-sold-old', property_id: P_SOLD, kind: 'owner', start_date: '2015-01-01', end_date: '2026-06-30' },
@@ -65,7 +74,7 @@ const db = {
   ].map(([id, cid]) => ({ id, email: id + '@example.test', full_name: 'Synthetic ' + id, role: 'homeowner', status: 'active', contact_id: cid, management_company_id: MC }))
     .concat([{ id: U_RENT, email: 'renter@example.test', full_name: 'Synthetic renter', role: 'renter', status: 'active', contact_id: 'c-rent', management_company_id: MC }]),
   portal_user_properties: [
-    [U_MULTI, P_A], [U_MULTI, P_B], [U_OTHER, P_OTHER], [U_SELLER, P_SOLD], [U_BUYER, P_SOLD], [U_NP, P_NP], [U_OFF, P_OFF], [U_BAD, P_BAD],
+    [U_MULTI, P_A], [U_MULTI, P_B], [U_OTHER, P_OTHER], [U_OTHER, P_INERT], [U_SELLER, P_SOLD], [U_BUYER, P_SOLD], [U_NP, P_NP], [U_OFF, P_OFF], [U_BAD, P_BAD],
   ].map(([u, p], i) => ({ portal_user_id: u, property_id: p, granted_at: `2025-01-0${(i % 9) + 1}T00:00:00Z`, revoked_at: null })),
   portal_user_residencies: [{ portal_user_id: U_RENT, residency_id: 'r-rent', revoked_at: null }],
   property_enforcement_states: [],
@@ -104,11 +113,12 @@ ledger(P_A, '2026-09-01', 'adjustment', 'Late interest adjustment', -1234);
 ledger(P_B, '2026-01-15', 'charge', '2026 Annual Assessment', 30000);
 ledger(P_B, '2026-03-01', 'credit', 'Opening prepaid/credit 3/1/2026', -500);
 ledger(P_OTHER, '2026-01-15', 'charge', '2026 Annual Assessment', 44400);
+ledger(P_INERT, '2026-01-15', 'charge', '2026 Annual Assessment', 66600);
 ledger(P_NP, '2026-01-15', 'charge', '2026 Annual Assessment', 12300);
 ledger(P_OFF, '2026-01-15', 'charge', '2026 Annual Assessment', 55500);
 ledger(P_BAD, '2026-01-15', 'charge', '2026 Annual Assessment', 10000);
 function sumOf(pid) { return db.v_current_owner_ledger.filter((r) => r.property_id === pid).reduce((a, r) => a + r.amount_cents, 0); }
-for (const pid of [P_A, P_B, P_OTHER, P_NP, P_OFF]) db.v_current_owner_balance.push({ community_id: COMM_OF[pid], property_id: pid, tenure_id: 't-' + pid, balance_cents: sumOf(pid), most_recent_txn_date: '2026-09-01', txn_count: 1, unstamped_count: 0 });
+for (const pid of [P_A, P_B, P_OTHER, P_NP, P_OFF, P_INERT]) db.v_current_owner_balance.push({ community_id: COMM_OF[pid], property_id: pid, tenure_id: 't-' + pid, balance_cents: sumOf(pid), most_recent_txn_date: '2026-09-01', txn_count: 1, unstamped_count: 0 });
 // The balance view disagrees with the ledger lines for this lot.
 db.v_current_owner_balance.push({ community_id: C_ON, property_id: P_BAD, tenure_id: 't-' + P_BAD, balance_cents: 99999, most_recent_txn_date: '2026-01-15', txn_count: 1, unstamped_count: 0 });
 const BAL_A = sumOf(P_A), BAL_B = sumOf(P_B);
@@ -234,7 +244,7 @@ async function check(name, fn) {
         assert.ok(!/[–—]/.test(d), 'no long dashes in homeowner text');
       }
       assert.strictEqual(AV.homeownerDescription({ txn_type: 'charge', amount_cents: 1, description: 'Late interest 2026-08-01, 101 Alphamarker Way (Vantaca account 90000001): Late' }), 'Late interest');
-      assert.strictEqual(AV.homeownerDescription({ txn_type: 'charge', amount_cents: 1, description: 'NSF fee $35: 101 Alphamarker Way (acct 90000001), returned check 4455' }), 'Returned payment fee');
+      assert.strictEqual(AV.homeownerDescription({ txn_type: 'charge', amount_cents: 1, description: 'NSF fee $35: 101 Alphamarker Way (acct 90000001), returned check 4455' }), 'NSF fee');
       assert.strictEqual(AV.homeownerDescription({ txn_type: 'payment', amount_cents: -1, description: 'Payment received (check #4455)' }), 'Payment received (check #4455)');
     });
 
@@ -261,6 +271,14 @@ async function check(name, fn) {
         const x = await call(U_MULTI, `/api/portal/account${sub}?property_id=${P_OTHER}`);
         assert.strictEqual(x.status, 403, `${sub}: ${x.status}`);
       }
+    });
+    await check('unverified extra lot stays inert: not listed, refused, nothing shown', async () => {
+      const r = await call(U_OTHER, '/api/portal/account');
+      assert.strictEqual(r.status, 200, r.text.slice(0, 200));
+      assert.deepStrictEqual(r.json.properties.map((p) => p.id), [P_OTHER]);
+      assert.ok(!r.text.includes(ADDR[P_INERT]));
+      const f = await call(U_OTHER, `/api/portal/account?property_id=${P_INERT}`);
+      assert.strictEqual(f.status, 403); assert.ok(!f.text.includes(ADDR[P_INERT]) && !f.text.includes('66600'));
     });
     await check('former owner (completed sale): the sold lot is refused and never served', async () => {
       const r = await call(U_SELLER, `/api/portal/account?property_id=${P_SOLD}`);
@@ -324,6 +342,16 @@ async function check(name, fn) {
       assert.strictEqual(s.status, 409);
     });
 
+    await check('upcoming assessment: shown separately, not billed, never added to the balance', async () => {
+      const r = await call(U_MULTI, `/api/portal/account?property_id=${P_A}`);
+      assert.ok(r.json.upcoming, 'no upcoming line');
+      assert.strictEqual(r.json.upcoming.amount_cents, 61500); assert.strictEqual(r.json.upcoming.due_date, '2099-01-01');
+      assert.strictEqual(r.json.balance.balance_cents, BAL_A);
+      assert.ok(!r.json.history.some((h) => h.date.startsWith('2099')));
+      const off = await call(U_OFF, '/api/portal/account');
+      assert.ok(!('upcoming' in off.json), 'upcoming shown where balances are off');
+    });
+
     console.log('\nStatements and receipts');
     await check('statement: the canonical statement for the caller\'s own lot, clean descriptions', async () => {
       const r = await call(U_MULTI, `/api/portal/account/statement?property_id=${P_A}`);
@@ -344,7 +372,8 @@ async function check(name, fn) {
     });
     await check('nothing was written', async () => { assert.strictEqual(writes, 0); });
   } finally {
-    server.close();
+    if (server.closeAllConnections) server.closeAllConnections();
+    await new Promise((r) => server.close(r));
   }
   console.log(failures ? `\n${failures} check(s) FAILED` : '\nAll My Account & Payments checks passed');
   process.exit(failures ? 1 : 0);
