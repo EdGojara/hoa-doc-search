@@ -1,0 +1,202 @@
+{
+  "migration": "629_statement_runs_holds_and_run_provenance.sql",
+  "summary": "Ed 2026-12-01: the annual statement batch moves into trustEd. Adds statement_mail_holds (per-lot mailing holds with reason, category, who resolves it, source and provenance (NULL provenance = a signed-in person named by email; an AI teammate or Claude Code always states one); released once, never edited or deleted), statement_batch_configs (versioned batch inputs per association and year), statement_runs (each build with its balance cutoff, files, SHA-256, summary and verification; approved only by the account owner from his signed-in account while no hold changed after the build; released for mailing only after approval) and the private storage bucket statement-runs. accounting_runs gains provenance (work_provenance, 631) and prepared_executor; from now on every new run must state both, and a run Claude Code prepared can never be recorded as a teammate's. Existing rows are not changed or backfilled. No ledger, GL, balance, payment, interest, ownership or contact row changes.",
+  "requires": [
+    "510_accounting_runs.sql",
+    "631_routine_correspondence_and_provenance.sql"
+  ],
+  "preflight": [
+    {
+      "name": "631 is applied: the work_provenance type exists",
+      "sql": "SELECT count(*)::int FROM pg_type WHERE typname = 'work_provenance'",
+      "expect": 1
+    },
+    {
+      "name": "accounting_runs has no provenance columns yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'accounting_runs' AND column_name IN ('provenance', 'prepared_executor')",
+      "expect": 0
+    },
+    {
+      "name": "the statement tables do not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('statement_mail_holds', 'statement_batch_configs', 'statement_runs') AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "the account owner has an active profile",
+      "sql": "SELECT count(*)::int FROM user_profiles WHERE lower(email) = 'egojara@bedrocktx.com' AND is_active IS NOT FALSE",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "accounting_runs: adds provenance (work_provenance) and prepared_executor (text), both NULL on every existing row (never backfilled); trigger trg_accounting_runs_provenance requires both on every new row and refuses a teammate provenance on a run whose prepared_by or executor names Claude Code. No existing row changes.",
+    "Adds tables statement_mail_holds, statement_batch_configs and statement_runs (RLS on; service_role SELECT, INSERT, UPDATE; no DELETE) with their guard triggers.",
+    "Adds functions accounting_runs_provenance_guard, statement_run_owner_email, statement_mail_holds_guard, statement_batch_configs_guard, statement_runs_guard.",
+    "Adds the private storage bucket statement-runs.",
+    "No ledger, GL, balance, payment, interest, ownership, contact or accounting run row changes."
+  ],
+  "objects": {
+    "added": [
+      "column:accounting_runs.prepared_executor",
+      "column:accounting_runs.provenance",
+      "column:statement_batch_configs.community_id",
+      "column:statement_batch_configs.created_at",
+      "column:statement_batch_configs.created_by",
+      "column:statement_batch_configs.fiscal_year",
+      "column:statement_batch_configs.id",
+      "column:statement_batch_configs.note",
+      "column:statement_batch_configs.params",
+      "column:statement_batch_configs.provenance",
+      "column:statement_batch_configs.status",
+      "column:statement_batch_configs.superseded_at",
+      "column:statement_batch_configs.superseded_by_id",
+      "column:statement_mail_holds.account_number",
+      "column:statement_mail_holds.community_id",
+      "column:statement_mail_holds.created_at",
+      "column:statement_mail_holds.created_by",
+      "column:statement_mail_holds.created_provenance",
+      "column:statement_mail_holds.fiscal_year",
+      "column:statement_mail_holds.id",
+      "column:statement_mail_holds.import_batch_id",
+      "column:statement_mail_holds.property_id",
+      "column:statement_mail_holds.reason",
+      "column:statement_mail_holds.reason_category",
+      "column:statement_mail_holds.release_reason",
+      "column:statement_mail_holds.released_at",
+      "column:statement_mail_holds.released_by",
+      "column:statement_mail_holds.released_provenance",
+      "column:statement_mail_holds.resolution_owner",
+      "column:statement_mail_holds.source",
+      "column:statement_mail_holds.source_file",
+      "column:statement_mail_holds.source_sha256",
+      "column:statement_mail_holds.status",
+      "column:statement_runs.approval_note",
+      "column:statement_runs.approved_at",
+      "column:statement_runs.approved_by_email",
+      "column:statement_runs.approved_by_user_id",
+      "column:statement_runs.approved_manifest_sha256",
+      "column:statement_runs.balance_cutoff",
+      "column:statement_runs.built_at",
+      "column:statement_runs.community_id",
+      "column:statement_runs.config_id",
+      "column:statement_runs.created_at",
+      "column:statement_runs.error",
+      "column:statement_runs.executor",
+      "column:statement_runs.files",
+      "column:statement_runs.fiscal_year",
+      "column:statement_runs.holds_snapshot",
+      "column:statement_runs.id",
+      "column:statement_runs.manifest_sha256",
+      "column:statement_runs.mode",
+      "column:statement_runs.params",
+      "column:statement_runs.provenance",
+      "column:statement_runs.release_note",
+      "column:statement_runs.released_at",
+      "column:statement_runs.released_by",
+      "column:statement_runs.released_provenance",
+      "column:statement_runs.requested_by",
+      "column:statement_runs.started_at",
+      "column:statement_runs.status",
+      "column:statement_runs.summary",
+      "column:statement_runs.superseded_at",
+      "column:statement_runs.verification",
+      "constraint:statement_batch_configs.statement_batch_configs_actor_shape",
+      "constraint:statement_batch_configs.statement_batch_configs_community_id_fkey",
+      "constraint:statement_batch_configs.statement_batch_configs_params_check",
+      "constraint:statement_batch_configs.statement_batch_configs_pkey",
+      "constraint:statement_batch_configs.statement_batch_configs_status_check",
+      "constraint:statement_batch_configs.statement_batch_configs_superseded_shape",
+      "constraint:statement_mail_holds.statement_mail_holds_actor_shape",
+      "constraint:statement_mail_holds.statement_mail_holds_category_check",
+      "constraint:statement_mail_holds.statement_mail_holds_community_id_fkey",
+      "constraint:statement_mail_holds.statement_mail_holds_import_shape",
+      "constraint:statement_mail_holds.statement_mail_holds_pkey",
+      "constraint:statement_mail_holds.statement_mail_holds_property_id_fkey",
+      "constraint:statement_mail_holds.statement_mail_holds_reason_check",
+      "constraint:statement_mail_holds.statement_mail_holds_released_shape",
+      "constraint:statement_mail_holds.statement_mail_holds_source_check",
+      "constraint:statement_mail_holds.statement_mail_holds_status_check",
+      "constraint:statement_runs.statement_runs_actor_shape",
+      "constraint:statement_runs.statement_runs_approved_shape",
+      "constraint:statement_runs.statement_runs_built_shape",
+      "constraint:statement_runs.statement_runs_community_id_fkey",
+      "constraint:statement_runs.statement_runs_config_id_fkey",
+      "constraint:statement_runs.statement_runs_failed_shape",
+      "constraint:statement_runs.statement_runs_mode_check",
+      "constraint:statement_runs.statement_runs_pkey",
+      "constraint:statement_runs.statement_runs_released_shape",
+      "constraint:statement_runs.statement_runs_status_check",
+      "function:accounting_runs_provenance_guard",
+      "function:statement_batch_configs_guard",
+      "function:statement_mail_holds_guard",
+      "function:statement_run_owner_email",
+      "function:statement_runs_guard",
+      "index:idx_statement_mail_holds_community",
+      "index:idx_statement_runs_community_year",
+      "index:statement_batch_configs_pkey",
+      "index:statement_mail_holds_pkey",
+      "index:statement_runs_pkey",
+      "index:uq_statement_batch_configs_active",
+      "index:uq_statement_mail_holds_active",
+      "index:uq_statement_runs_one_open_final",
+      "table:statement_batch_configs",
+      "table:statement_mail_holds",
+      "table:statement_runs",
+      "trigger:accounting_runs.trg_accounting_runs_provenance",
+      "trigger:statement_batch_configs.trg_statement_batch_configs_guard",
+      "trigger:statement_mail_holds.trg_statement_mail_holds_guard",
+      "trigger:statement_runs.trg_statement_runs_guard"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "accounting_runs": 0,
+    "accounting_run_events": 0,
+    "homeowner_ledger": 0
+  },
+  "protected": [
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    },
+    {
+      "table": "accounting_run_events",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the three statement tables exist with RLS on",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('statement_mail_holds', 'statement_batch_configs', 'statement_runs') AND relkind = 'r' AND relrowsecurity",
+      "expect": 3
+    },
+    {
+      "name": "the guard triggers are installed and enabled",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname IN ('trg_accounting_runs_provenance', 'trg_statement_mail_holds_guard', 'trg_statement_batch_configs_guard', 'trg_statement_runs_guard') AND tgenabled = 'O'",
+      "expect": 4
+    },
+    {
+      "name": "no existing accounting run was given a provenance",
+      "sql": "SELECT count(*)::int FROM accounting_runs WHERE provenance IS NOT NULL OR prepared_executor IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "the statement-runs bucket exists and is private",
+      "sql": "SELECT count(*)::int FROM storage.buckets WHERE id = 'statement-runs' AND public = false",
+      "expect": 1
+    },
+    {
+      "name": "no statement rows exist yet",
+      "sql": "SELECT ((SELECT count(*) FROM statement_mail_holds) + (SELECT count(*) FROM statement_batch_configs) + (SELECT count(*) FROM statement_runs))::int",
+      "expect": 0
+    }
+  ]
+}
