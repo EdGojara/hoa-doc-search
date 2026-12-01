@@ -207,6 +207,7 @@ const CHECKS = [
   'tests/sql/616_cutoff_release_e2e.mjs',                       // a one-month cutoff deferral's release attaches as its recognition (616), through the tool (2026-11-29)
   'tests/sql/627_reese_pending_transfers_e2e.mjs',              // Reese prepares pending transfers (617 + 627, 625 superseded); a person approves, in app or verified chat (2026-12-01)
   'tests/sql/626_owner_of_record_corrections_e2e.mjs',            // owner-of-record corrections: propose, owner authorization, apply, invariants (2026-12-01)
+  'tests/sql/630_owner_of_record_correction_sets_e2e.mjs',          // owner-of-record correction sets: a swap applied atomically under one owner authorization (2026-12-01)
   'tests/test_interest_catchup.js',
   'tests/test_interest_posting_pause.js',
   'tests/test_autopay_open_payable.js',
