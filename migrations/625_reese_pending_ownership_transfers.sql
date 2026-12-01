@@ -55,7 +55,8 @@
 --      exact items and per-proposal fingerprints. Only the existing recorder
 --      (owner_authorization_record_chat, 596) or the owner's email reply can
 --      authorize it; its verification rules are unchanged.
---   7) v_ownership_proposals_queue shows the attribution columns (appended).
+--   7) v_ownership_proposals_queue shows the attribution columns and the
+--      proposal's fingerprint (appended), so a reviewer authorizes what was shown.
 --   8) Attribution backfill of the five Waterview proposals prepared on
 --      2026-12-01 by the Claude Code session acting as Reese under Ed's chat
 --      instruction (their text sits in source_filename). created_by_principal
@@ -476,7 +477,8 @@ SELECT
   p.evidence,
   p.review_flags,
   p.approval_authorization_event_id,
-  p.approval_authorization_id
+  p.approval_authorization_id,
+  ownership_proposal_fingerprint(p) AS fingerprint
 FROM ownership_change_proposals p
 LEFT JOIN properties prop ON prop.id = p.property_id;
 GRANT SELECT ON v_ownership_proposals_queue TO service_role, authenticated;

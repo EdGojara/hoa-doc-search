@@ -206,6 +206,9 @@ check('a retried key returns the same proposal and writes nothing', again.action
   && Number((await q1(`SELECT count(*)::int AS n FROM audit_events`)).n) === auditBefore + 1);
 check('no employee path is needed: the function needs no user, only Reese\'s authority', ae[0].actor_user_id === null && p6.reviewed_by === null);
 
+const qv = await q1(`SELECT created_by_principal, review_flags, fingerprint FROM v_ownership_proposals_queue WHERE id = $1`, [r6.proposal_id]);
+check('the review queue shows who prepared it and the fingerprint the reviewer authorizes', qv.created_by_principal === 'ai-team:reese' && /^[0-9a-f]{64}$/.test(qv.fingerprint || '')
+  && qv.fingerprint === (await q1(`SELECT ownership_proposal_fingerprint(p) AS f FROM ownership_change_proposals p WHERE id = $1`, [r6.proposal_id])).f, JSON.stringify(qv));
 // Reese cannot approve.
 const selfApprove = await tryErr(`SELECT approve_ownership_proposal($1, 'ai-team:reese', NULL, '2025-09-02')`, [r6.proposal_id]);
 check('Reese cannot approve her own proposal (the guard refuses without a person\'s authorization)', /a person must authorize/.test(selfApprove || ''), selfApprove);
