@@ -4,5 +4,10 @@
     "superseded_by": "595_closing_package_resales.sql",
     "reason": "594 failed to compile on apply (an unparenthesized CASE inside a PL/pgSQL IF condition) and rolled back; 595 is the same migration with that expression fixed, and is applied.",
     "recorded": "2026-11-28"
+  },
+  "625_reese_pending_ownership_transfers.sql": {
+    "superseded_by": "627_reese_ownership_transfers_prepare_only.sql",
+    "reason": "Never applied. Ed 2026-12-01 corrected it before apply: no retroactive attribution of the five 2026-12-01 proposals (they were prepared by Claude Code acting on Reese's behalf, not production Reese), and Reese's 596 ownership_transfer authority is narrowed to prepare-only. 627 is 625 with the backfill removed and that supersession added.",
+    "recorded": "2026-12-01"
   }
 }
