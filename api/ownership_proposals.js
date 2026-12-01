@@ -171,7 +171,7 @@ router.post('/:id/approve', express.json({ limit: '16kb' }), async (req, res) =>
     const { data: pend, error: pErr } = await supabase.from('ownership_change_proposals')
       .select('property_id, proposed_owner_name, status, effective_start_date, created_by_principal').eq('id', req.params.id).maybeSingle();
     if (pErr) throw pErr;
-    // A transfer an AI teammate prepared (migration 625) is approved by the signed-in owner, as exactly
+    // A transfer an AI teammate prepared (migration 627) is approved by the signed-in owner, as exactly
     // what was shown (its fingerprint), with its own authorization record (lib/home_sales/transfer_batch).
     if (pend && pend.status === 'pending' && String(pend.created_by_principal || '').startsWith('ai-team:')) {
       const u = await requireOwner(req, res); if (!u) return;

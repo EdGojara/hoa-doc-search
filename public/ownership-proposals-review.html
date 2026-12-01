@@ -668,18 +668,27 @@ function flagsHtml(flags) {
   return (Array.isArray(flags) ? flags : []).map((f) => '<span class="flag">' + escapeHtml(FLAG_TEXT[f] || f) + '</span>').join('');
 }
 // Preparation batches: pending proposals one preparer made on one day.
+// Preparation batches: pending proposals one preparer made on one day, or (no preparer recorded, e.g. the
+// 2026-12-01 proposals) the same source document or note on one day. Shown only for 2 or more.
+function batchKeyOf(i) {
+  const d = String(i.created_at || '').slice(0, 10);
+  if (i.created_by_principal) return { k: 'p|' + i.created_by_principal + '|' + d, label: 'prepared by ' + preparerName(i.created_by_principal), day: d };
+  const lead = String(i.source_filename || '').split('. ')[0].trim();
+  if (lead.length < 8) return null;
+  return { k: 'f|' + (i.source || '') + '|' + lead + '|' + d, label: 'from this batch (' + (i.source || '').replace(/_/g, ' ') + ')', day: d };
+}
 function prepGroups() {
   const groups = new Map();
   for (const i of state.items) {
-    if (i.status !== 'pending' || !i.created_by_principal) continue;
-    const k = i.created_by_principal + '|' + String(i.created_at || '').slice(0, 10);
-    if (!groups.has(k)) groups.set(k, { principal: i.created_by_principal, day: String(i.created_at || '').slice(0, 10), ids: [] });
-    groups.get(k).ids.push(i.id);
+    if (i.status !== 'pending') continue;
+    const b = batchKeyOf(i); if (!b) continue;
+    if (!groups.has(b.k)) groups.set(b.k, { label: b.label, day: b.day, ids: [] });
+    groups.get(b.k).ids.push(i.id);
   }
   return [...groups.values()].filter((g) => g.ids.length >= 2);
 }
 function batchBarHtml() {
-  const g = prepGroups().map((x, n) => '<button type="button" class="secondary-btn" data-group="' + n + '">Approve all ' + x.ids.length + ' prepared by ' + escapeHtml(preparerName(x.principal)) + ' on ' + fmtDay(x.day) + '</button>').join('');
+  const g = prepGroups().map((x, n) => '<button type="button" class="secondary-btn" data-group="' + n + '">Approve all ' + x.ids.length + ' ' + escapeHtml(x.label) + ' on ' + fmtDay(x.day) + '</button>').join('');
   return '<div class="batch-bar"><button type="button" class="primary-btn" id="batchPicked" disabled>Review selected</button>' + g
     + '<span class="hint">You see what each approval does, then confirm once. Each transfer gets its own approval record.</span></div>';
 }

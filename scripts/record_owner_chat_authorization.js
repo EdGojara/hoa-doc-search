@@ -15,7 +15,7 @@
 //     --session <id> --message <uuid> --quote "<exact words>" --request <request code, e.g. C509C918>
 //     The request is authorized as it stands (same id, scope, items, fingerprints, expiry); nothing is
 //     recreated. The owner's words must name the request code. The executor enforces the channel's tier limit.
-//     [--as ai-team:claude] [--apply] [--execute]
+//     [--as ai-team:claude] [--apply] [--execute]   (ownership_transfers always executes once recorded)
 //
 //   default     verify only: the line, the quote, the age, the chain, the scope; prints the evidence.
 //   --apply     creates the request through the module's own request function (exact items and
@@ -32,7 +32,7 @@
 //   legal_posting_reversals     [{ "posting_id": "...", "reason": "...", "reversal_date"?: "YYYY-MM-DD" }]
 //   bedrock_invoice_ap_postings [one Bedrock invoice id] (recording in the association's payables only, never payment)
 //   delegated_authority_policy  [{ "op": "grant"|"revoke", "persona", "action_class", ...row spec }]
-//   ownership_transfers         pending ownership_change_proposals ids (migration 625; at most 25; each item carries
+//   ownership_transfers         pending ownership_change_proposals ids (migration 627; at most 25; each item carries
 //                               the proposal's fingerprint, so a proposal changed afterwards is not applied)
 // The authorized_by email is the owner address from the owner config (lib/auth/owner_email), never typed here.
 // ============================================================================
@@ -192,6 +192,9 @@ async function main() {
   const summary = a.summary && a.summary !== true ? String(a.summary) : `Authorized by the owner in chat: "${a.quote.slice(0, 400)}"`;
   const r = prior ? { id: prior.id } : await createRequest(supabase, rpc, a.scope, items, { subject, summary, ownerEmail: OWNER_EMAIL, requestedBy: evidence.recorded_by, hours: 24 });
   await rpc('owner_authorization_record_chat', { p_id: r.id, p_user_id: ownerId, p_email: OWNER_EMAIL, p_evidence: evidence, p_max_age_hours: maxAge });
+  // Ed 2026-12-01: "Once I approve, the system should execute the approved transactions without further
+  // administrative involvement from me." An ownership transfer authorization is carried out as soon as it is recorded.
+  if (a.scope === 'ownership_transfers') a.execute = true;
   const AZ = require('../lib/authorization');
   const { data: auth } = await supabase.from('owner_authorizations').select('*').eq('id', r.id).single();
   // The executor records the 'authorized' events when it runs; recorded here only when it does not run now.

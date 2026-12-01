@@ -1,7 +1,7 @@
 // tests/test_transfer_batch.js: batch approval of pending ownership transfers (lib/home_sales/transfer_batch) and
 // Reese's preparation path (lib/home_sales/reese_prepare). Synthetic data, an in-memory fake database; no network.
 // The database-side rules (Reese cannot approve, deed validation, duplicates, the guard) are proven end to end in
-// tests/sql/625_reese_pending_transfers_e2e.mjs. Here:
+// tests/sql/627_reese_pending_transfers_e2e.mjs. Here:
 //   - batch approval applies EACH proposal through approve_ownership_proposal and records ONE authorization record
 //     per proposal (event 'authorized', in_app, the owner, that proposal's fingerprint) BEFORE its approval;
 //   - a failure in one proposal is reported and the others still complete;
@@ -67,7 +67,7 @@ function world({ n = 3, failIds = [], prorate = [] } = {}) {
     if (name !== 'approve_ownership_proposal') return { data: null, error: { message: `fake rpc ${name}` } };
     s.approveCalls.push(args);
     const p = s.props.get(args.p_proposal_id);
-    // The 625 guard, modelled: an AI-prepared proposal needs a person's authorization of exactly this fingerprint.
+    // The 627 guard, modelled: an AI-prepared proposal needs a person's authorization of exactly this fingerprint.
     const authed = s.events.some((e) => e.event === 'authorized' && e.target_id === p.id && e.fingerprint === p.fingerprint && e.authorized_by_email && !String(e.authorized_by_email).startsWith('ai-team:'));
     if (!authed) return { data: null, error: { message: 'a person must authorize exactly this proposal', code: '23514' } };
     if (failIds.includes(p.id)) return { data: null, error: { message: 'seller_changed: the seller on this proposal is no longer the current owner', code: 'P0001' } };
@@ -211,6 +211,9 @@ function world({ n = 3, failIds = [], prorate = [] } = {}) {
     assert.deepStrictEqual(rec.refsOf('ownership_transfers', [ID(1), { proposal_id: ID(2) }]), [ID(1), ID(2)]);
     const a = require('../lib/authorization/actions').actionForScope('ownership_transfers');
     assert.ok(a && a.executable && a.type === 'ownership_transfer' && a.recordsOwnExecution && a.executor === 'ai-team:reese' && a.tier === 1);
+    // Ed 2026-12-01: once he approves, it executes with no further step (the chat recorder executes on record).
+    const recSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'record_owner_chat_authorization.js'), 'utf8');
+    assert.ok(/if \(a\.scope === 'ownership_transfers'\) a\.execute = true;/.test(recSrc));
   });
 
   console.log(`\n${pass} passed, ${fail} failed`);

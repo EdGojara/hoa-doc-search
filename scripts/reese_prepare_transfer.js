@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // ============================================================================
-// scripts/reese_prepare_transfer.js  (Ed 2026-12-01, migration 625)
+// scripts/reese_prepare_transfer.js  (Ed 2026-12-01, migration 627)
 // ----------------------------------------------------------------------------
 // Reese prepares ONE pending ownership transfer under her own authority. Nothing is approved.
 //
