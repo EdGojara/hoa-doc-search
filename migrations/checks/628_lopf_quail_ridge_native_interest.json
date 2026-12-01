@@ -1,0 +1,74 @@
+{
+  "migration": "628_lopf_quail_ridge_native_interest.sql",
+  "summary": "Lakes of Pine Forest (10% per annum, no grace) and Quail Ridge (12% per annum, 30-day grace, from 8/1/2026): native late interest policy rows, Ed 2026-12-01, prior-month-end cutoff, GL 4030, enabled, auto_post false. Canyon Gate and Still Creek: calc_cutoff prior_month_end recorded (the platform standard, Ed 2026-12-01); rate and grace unchanged. Apply only after the interest pause (PR #628) is live. Changes no journal entry, ledger row or balance.",
+  "requires": [
+    "510_accounting_runs.sql",
+    "559_kat_account_reconciliation.sql"
+  ],
+  "preflight": [
+    {
+      "name": "neither LOPF nor Quail Ridge has an interest automation row yet",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id IN ('a0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000005') AND process = 'interest'",
+      "expect": 0
+    },
+    {
+      "name": "interest income 4030 and homeowner AR 1300 exist and are active in both charts",
+      "sql": "SELECT count(*)::int FROM chart_of_accounts WHERE community_id IN ('a0000000-0000-4000-8000-000000000002', 'a0000000-0000-4000-8000-000000000005') AND account_number IN ('4030', '1300') AND is_active",
+      "expect": 4
+    },
+    {
+      "name": "Canyon Gate and Still Creek interest rows exist and calculate at the run date today (no calc_cutoff)",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id IN ('a0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000006') AND process = 'interest' AND settings->'calc_cutoff' IS NULL",
+      "expect": 2
+    }
+  ],
+  "expected_changes": [
+    "Two community_accounting_automation rows (interest) for Lakes of Pine Forest and Quail Ridge, enabled, auto_post false.",
+    "Canyon Gate and Still Creek interest rows: settings gain calc_cutoff prior_month_end (and calc_cutoff_authority); rate, grace and every other setting unchanged.",
+    "No journal entry, ledger row or balance changes."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "community_accounting_automation": 4,
+    "accounting_runs": 0,
+    "journal_entries": 0,
+    "homeowner_transactions": 0
+  },
+  "protected": [
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "LOPF interest: 10%, no grace, 4030, prior-month-end cutoff, never auto-posting",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000002' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'rate_bps' = '1000' AND settings->>'grace_days' = '0' AND settings->>'due_offset_days' = '0' AND settings->>'income_account_number' = '4030' AND settings->>'calc_cutoff' = 'prior_month_end' AND settings->'max_receipt_gap_days' IS NULL AND settings->>'authority' LIKE 'Ed Gojara 2026-12-01: \"For LOPF%'",
+      "expect": 1
+    },
+    {
+      "name": "Quail Ridge interest: 12%, 30 days, 4030, prior-month-end cutoff, from 8/1/2026, never auto-posting",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000005' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'rate_bps' = '1200' AND settings->>'grace_days' = '30' AND settings->>'due_offset_days' = '0' AND settings->>'income_account_number' = '4030' AND settings->>'calc_cutoff' = 'prior_month_end' AND settings->>'effective_from' = '2026-08-01' AND settings->'max_receipt_gap_days' IS NULL AND settings->>'authority' LIKE 'Ed Gojara 2026-12-01: \"For Quail Ridge%'",
+      "expect": 1
+    },
+    {
+      "name": "Canyon Gate: prior-month-end cutoff; 10%, 30-day grace, 4030 unchanged",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000003' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'calc_cutoff' = 'prior_month_end' AND settings->>'rate_bps' = '1000' AND settings->>'grace_days' = '30' AND settings->>'due_offset_days' = '0' AND settings->>'income_account_number' = '4030'",
+      "expect": 1
+    },
+    {
+      "name": "Still Creek: prior-month-end cutoff; 10%, 30-day grace, 4030, closing sources unchanged",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'calc_cutoff' = 'prior_month_end' AND settings->>'rate_bps' = '1000' AND settings->>'grace_days' = '30' AND settings->>'income_account_number' = '4030' AND jsonb_array_length(settings->'closing_charge_sources') = 2 AND settings->>'authority' LIKE 'Ed Gojara 2026-11-28: 10% per annum confirmed%'",
+      "expect": 1
+    },
+    {
+      "name": "every enabled interest row uses the standard cutoff",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE process = 'interest' AND enabled AND settings->>'calc_cutoff' IS DISTINCT FROM 'prior_month_end'",
+      "expect": 0
+    }
+  ]
+}
