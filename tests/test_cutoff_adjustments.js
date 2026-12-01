@@ -121,7 +121,7 @@ const balanced = (e) => e.lines.reduce((s, l) => s + l.debit_cents - l.credit_ce
     assert.ok(m.holds.some((x) => /service period is incomplete/.test(x.text)));
   });
 
-  await t('approval: only the authenticated owner; only ticked proposals post; account first, reversal linked to its accrual, schedule approved by the signed-in owner then recognized', async () => {
+  await t('approval: only the authenticated owner; only ticked proposals post; account first, reversal linked to its accrual, schedule approved by the signed-in owner; approval never recognizes (Ed 2026-12-01)', async () => {
     await assert.rejects(R.approveAndPost({ from() { throw new Error('db'); } }, { run_id: 'r', approval: { channel: 'chat', email: 'egojara@bedrocktx.com', user_id: 'u' }, include: [] }), (e) => e.code === 'approval_required');
     // in-memory books
     const db = { account_funds: [{ id: 'f-opr', fund_code: 'OPR', community_id: 'cg' }], chart_of_accounts: ACCOUNTS.map((a, i) => ({ id: `a${i}`, community_id: 'cg', account_number: a.account_number, fund_id: 'f-opr' })), journal_entries: [], recognition_schedules: [], recognition_postings: [], report_categories: CATS_DB() };
@@ -153,7 +153,8 @@ const balanced = (e) => e.lines.reduce((s, l) => s + l.debit_cents - l.credit_ce
       assert.strictEqual(ins.status, 'draft', 'the schedule is created as draft');
       const upd = calls.find((c) => c[0] === 'update' && c[1] === 'recognition_schedules')[2];
       assert.deepStrictEqual([upd.status, upd.approved_by], ['active', 'egojara@bedrocktx.com (authenticated in-app approval)'], 'then approved by the signed-in owner (the database requires the approver)');
-      assert.ok(calls.some((c) => c[0] === 'rpc' && c[2].p_period_month === '2026-09-01'), 'September recognized through post_recognition_period');
+      assert.ok(!calls.some((c) => c[0] === 'rpc' && c[1] === 'post_recognition_period'), 'approval posts the deferral only; September is recognized by the monthly run on its scheduled date');
+      assert.ok(/not at approval/.test(res.posted.find((p) => p.id === 'defer:b10295').recognition));
       const map = calls.find((c) => c[0] === 'rpc' && c[1] === 'set_account_report_category');
       assert.ok(map && map[2].p_category_id === 'cat-acc' && map[2].p_statement === 'balance_sheet' && /authenticated in-app approval/.test(map[2].p_actor), '2100 mapped to Accrued liabilities by the approver');
       assert.deepStrictEqual(res.not_approved, ['accrue:b6061']);

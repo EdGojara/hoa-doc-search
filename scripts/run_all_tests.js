@@ -586,6 +586,7 @@ const CHECKS = [
   'tests/test_bedrock_invoice_ap_posting.js', // Bedrock invoice -> association AP: own date + service period, closed-period rule, activity line roles, fail closed (2026-11-29)
   'tests/test_run_approval_channel.js',
   'tests/test_cutoff_adjustments.js',
+  'tests/test_recognition_scheduled_date.js',   // approval vs scheduled date vs actual recognition (Ed 2026-12-01)
   'tests/test_source_controls_owner_model.js',
   'tests/test_onboarding_api.js',
   'tests/test_onboarding_approval_package.js',

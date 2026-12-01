@@ -762,6 +762,75 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   check('620: a signed-in user cannot execute the repair', /permission denied/.test(denied || ''), denied);
 }
 
+// ---- 623: recognition posts on its scheduled date, and only once that date has arrived (Ed 2026-12-01). Synthetic data.
+// "today" is pinned by replacing recognition_today() after the apply, so the test does not depend on the clock.
+{
+  const F12 = '623_recognition_scheduled_date.sql';
+  fs.writeFileSync(path.join(dir, F12), lf(`${REPO}/migrations/${F12}`));
+  fs.writeFileSync(path.join(dir, 'checks', F12.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${F12.replace('.sql', '.json')}`));
+  await db.exec(`ALTER TABLE recognition_schedules ADD COLUMN IF NOT EXISTS period_end date;`);
+  const { postingDateFor } = require(`${REPO}/lib/accounting/recognition_engine.js`);
+  const PPD = (await q1(`SELECT id FROM chart_of_accounts WHERE community_id = $1 AND account_number = '1410'`, [WV])).id;
+  const INS = (await q1(`SELECT id FROM chart_of_accounts WHERE community_id = $1 AND account_number = '5600'`, [WV])).id;
+  const VEN = (await q1(`INSERT INTO vendors (name) VALUES ('Vendor (e2e 623)') RETURNING id`)).id;
+  // an approved, active prepaid schedule with its expenditure posted (Dr prepaid / Cr AP), as the cutoff approval leaves it
+  const prepaid = async (desc, start, end, months) => {
+    const total = months.reduce((t, x) => t + x[1], 0);
+    const id = (await q1(`INSERT INTO recognition_schedules (community_id, schedule_type, description, status, recognize_amount_cents, balance_account_id, recognition_account_id, period_start, period_end, approved_by, approved_at, source_type)
+      VALUES ($1, 'prepaid_expense', $2, 'active', $3, $4, $5, $6, $7, 'e2e owner', now(), 'ap_invoice') RETURNING id`, [WV, desc, total, PPD, INS, start, end])).id;
+    for (const [m, c] of months) await db.query(`INSERT INTO recognition_schedule_periods VALUES ($1, $2, $3)`, [id, m, c]);
+    const inv = (await q1(`SELECT gen_random_uuid() AS id`)).id;
+    await post({ posting_date: '2026-11-30', source_module: 'ap_invoice', lines: [{ account_id: PPD, debit_cents: total, prepaid: { schedule_id: id, kind: 'prepaid_expenditure', evidence: { invoice: desc } } }, { account_id: W[2000], credit_cents: total, ap_invoice_id: inv }],
+      ap: { inserts: [{ table: 'ap_invoices', row: { id: inv, community_id: WV, vendor_id: VEN, total_cents: total, status: 'approved' } }], updates: [{ table: 'ap_invoices', id: inv, set: { posting_journal_entry_id: '$JE' } }] } });
+    return { id, schedule_type: 'prepaid_expense', period_start: start, period_end: end };
+  };
+  const recog = (s, m, d) => tryErr(`SELECT post_recognition_period('${s.id}', '${m}', 'e2e', ${d ? `'${d}'` : 'NULL'})`);
+  const posted = async (s, m) => (await db.query(`SELECT j.posting_date::text AS d FROM recognition_postings p JOIN journal_entries j ON j.id = p.journal_entry_id WHERE p.schedule_id = $1 AND p.period_month = $2 AND p.kind = 'recognition' AND p.reversed_by_posting_id IS NULL`, [s.id, m])).rows;
+  const today = async (d) => db.exec(`CREATE OR REPLACE FUNCTION recognition_today() RETURNS date LANGUAGE sql STABLE SET search_path = public AS $f$ SELECT '${d}'::date $f$`);
+
+  const event = await prepaid('Holiday event 12/05 (e2e)', '2026-12-05', '2026-12-05', [['2026-12-01', 250000]]);
+  const gate = await prepaid('Gate monitoring, monthly (e2e)', '2026-11-01', '2026-12-31', [['2026-11-01', 30000], ['2026-12-01', 30000]]);
+  const ins = await prepaid('Insurance in force 6/15-6/14 (e2e)', '2026-06-15', '2027-06-14', [['2026-11-01', 10000], ['2026-12-01', 10000]]);
+  // before 623 (the defect): 609's function accepts the 1st for a 12/05 event
+  const early = await recog(event, '2026-12-01', '2026-12-01');
+  check('623 (before): 609 posts a 12/05 event dated 12/01 (the defect, reproduced)', !early && (await posted(event, '2026-12-01'))[0].d === '2026-12-01', early);
+  const rid = (await q1(`SELECT id FROM recognition_postings WHERE schedule_id = $1`, [event.id])).id;
+  await q1(`SELECT reverse_recognition_posting($1, 'posted before the event (e2e)', 'e2e', '2026-12-01') AS id`, [rid]);
+
+  const plan623 = await A.planMigration({ ...ctx, filename: F12 });
+  const r623 = await A.applyMigration({ ...ctx, planToken: plan623.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ623', JSON.stringify(r623.detail && r623.detail.objects));
+  check('623 apply: applied and verified through the tool (function replaced = changed, two added)', plan623.status === 'ready' && r623.status === 'applied', JSON.stringify({ s: plan623.status, p: plan623.preflight, e: plan623.error, r: r623.status, re: r623.error, d: r623.detail && r623.detail.problems }).slice(0, 2500));
+  const same = [];
+  for (const [s, m] of [[event, '2026-12-01'], [gate, '2026-12-01'], [ins, '2026-12-01'], [ins, '2027-06-01'], [{ schedule_type: 'deferred_revenue', period_start: '2026-09-15' }, '2026-09-01'], [{ schedule_type: 'deferred_revenue', period_start: '2026-01-01' }, '2026-12-01']]) {
+    same.push((await q1(`SELECT recognition_scheduled_date($1, $2, $3, $4)::text AS d`, [s.schedule_type, s.period_start || null, s.period_end || null, m])).d === postingDateFor(s, m));
+  }
+  check('623: the database date rule equals recognition_engine.postingDateFor (event, monthly service, coverage, final partial month, deferred revenue)',
+    same.every(Boolean) && postingDateFor(event, '2026-12-01') === '2026-12-05' && postingDateFor(gate, '2026-12-01') === '2026-12-31' && postingDateFor(ins, '2027-06-01') === '2027-06-14', JSON.stringify(same));
+
+  await today('2026-12-01');
+  check('623 one-time event: refused on 12/01 dated 12/01 (before the event)', /before the scheduled recognition date 2026-12-05/.test(await recog(event, '2026-12-01', '2026-12-01') || ''));
+  check('623 future service date: refused on 12/01 even dated 12/05 (not yet due); nothing posted', /not yet due/.test(await recog(event, '2026-12-01', '2026-12-05') || '') && (await posted(event, '2026-12-01')).length === 0);
+  check('623 recurring monthly service: November posts at its month end 11/30', !(await recog(gate, '2026-11-01', '2026-11-30')) && (await posted(gate, '2026-11-01'))[0].d === '2026-11-30');
+  check('623 recurring monthly service: December is refused on 12/01 (dated 12/01 or 12/31)', /before the scheduled/.test(await recog(gate, '2026-12-01', '2026-12-01') || '') && /not yet due/.test(await recog(gate, '2026-12-01', '2026-12-31') || ''));
+  check('623 insurance: November amortization posts with no date given (defaults to the scheduled 11/30, amortization unchanged)', !(await recog(ins, '2026-11-01')) && (await posted(ins, '2026-11-01'))[0].d === '2026-11-30');
+  check('623 duplicate recognition: the same month cannot post twice', /already recognized/.test(await recog(gate, '2026-11-01', '2026-11-30') || '') && /already recognized/.test(await recog(ins, '2026-11-01', '2026-11-30') || ''));
+
+  await today('2026-12-05');
+  check('623 one-time event: on 12/05 a posting dated in the future (12/20) is refused', /in the future/.test(await recog(event, '2026-12-01', '2026-12-20') || ''));
+  check('623 one-time event: on 12/05 it posts, dated the event date', !(await recog(event, '2026-12-01')) && (await posted(event, '2026-12-01'))[0].d === '2026-12-05');
+  check('623 duplicate: the event cannot post again', /already recognized|fully_recognized/.test(await recog(event, '2026-12-01', '2026-12-05') || ''));
+  await today('2027-01-01');
+  check('623 recurring monthly service and insurance: December posts in January, dated 12/31', !(await recog(gate, '2026-12-01', '2026-12-31')) && (await posted(gate, '2026-12-01'))[0].d === '2026-12-31'
+    && !(await recog(ins, '2026-12-01')) && (await posted(ins, '2026-12-01'))[0].d === '2026-12-31');
+  const sub = Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE recognition_schedule_id = ANY($1)`, [[event.id, gate.id, ins.id]])).s);
+  check('623: the schedules are fully amortized through the engine (subsidiary detail 0.00)', sub === 0, String(sub));
+  await db.exec('SET ROLE authenticated');
+  let denied = null; try { await db.query(`SELECT recognition_scheduled_date('prepaid_expense', NULL, NULL, '2026-12-01')`); } catch (e) { denied = e.message; } finally { await db.exec('RESET ROLE'); }
+  check('623: a signed-in user cannot execute the date rule', /permission denied/.test(denied || ''), denied);
+  await db.exec(`CREATE OR REPLACE FUNCTION recognition_today() RETURNS date LANGUAGE sql STABLE SET search_path = public AS $f$ SELECT (now() AT TIME ZONE 'America/Chicago')::date $f$`);
+}
+
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to
 // compile and to pass where the engine is right; it always rolls back.
 {
