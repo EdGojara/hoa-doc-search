@@ -77,14 +77,15 @@ check('refusals: no principal, a missing capability, or another association retu
 
 check('homeowner record: the property scope is checked BEFORE the record is assembled', async () => {
   const H = require('../api/homeowner_360');
-  const realOwned = H.ownedProperties; const realAssemble = H.assemble; let assembled = false;
-  H.ownedProperties = async () => [{ property_id: PROP_B, community_id: CID_B, address: '1 Main' }];
-  H.assemble = async () => { assembled = true; return {}; };
+  const realLots = H.contactLots; const realLot = H.assembleLot; const realHome = H.assembleHomeowner; let assembled = false;
+  H.contactLots = async () => [{ property_id: PROP_B, community_id: CID_B, address: '1 Main', current: true }];
+  H.assembleLot = async () => { assembled = true; return {}; };
+  H.assembleHomeowner = async () => { assembled = true; return {}; };
   try {
     const r = await L.runLookup('homeowner_record', homeowner, { contact_id: '55555555-5555-4555-8555-555555555555' });
     assert.strictEqual(r.error, 'forbidden');
     assert.strictEqual(assembled, false, 'nothing about another lot is assembled');
-  } finally { H.ownedProperties = realOwned; H.assemble = realAssemble; }
+  } finally { H.contactLots = realLots; H.assembleLot = realLot; H.assembleHomeowner = realHome; }
 });
 
 check('Talk to Amanda issues the owner principal only for the owner, and records tools refuse without it', async () => {
