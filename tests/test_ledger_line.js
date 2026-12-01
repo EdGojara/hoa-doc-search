@@ -56,7 +56,11 @@ t('wiring: the page loads the shared helper, the server serves it, and the AI re
   assert.ok(/app\.get\('\/app\/ledger-line\.js'[^\n]*lib', 'ar', 'ledger_line\.js'/.test(server), 'route serves lib/ar/ledger_line.js');
   const api = fs.readFileSync(path.join(__dirname, '..', 'api', 'homeowner_360.js'), 'utf8');
   assert.ok(/Recent payments\/charges:[^\n]*LedgerLine\.label\(t\)/.test(api), 'recap prompt labels rows with LedgerLine.label');
-  assert.ok(/\.from\('v_current_owner_ledger'\)\s*\n?\s*\.select\('[^']*\bdescription\b/.test(api), 'profile query selects description');
+  // The 360 reads each lot's activity through the shared current-owner reader
+  // (Ed 2026-12-01: one lot at a time), whose column list carries the description.
+  assert.ok(/currentOwnerActivity\(supabase, pid/.test(api), 'lot activity read through the shared reader');
+  const reader = fs.readFileSync(path.join(__dirname, '..', 'lib', 'ar', 'current_owner_ledger.js'), 'utf8');
+  assert.ok(/LEDGER_COLS = '[^']*\bdescription\b/.test(reader), 'the reader selects description');
 });
 
 console.log(`\n${pass} passed${fail ? ', FAILURES above' : ''}`);
