@@ -86,6 +86,15 @@ async function loadLines(file, messageUuid, quote) {
       }
       // A queued delivery is verified from its attachment and the harness's queue records (owner_chat.queuedDelivery).
       if (j.type === 'attachment' && j.attachment && j.attachment.type === 'queued_command') c.attachment = { type: j.attachment.type, prompt: j.attachment.prompt };
+      // A compaction boundary is verified from the summary and the harness resume lines (owner_chat.compactionResume).
+      if (j.type === 'system' && j.subtype === 'compact_boundary') { c.subtype = j.subtype; c.isSidechain = j.isSidechain; }
+      if (j.type === 'attachment' && j.attachment && ['date', 'session_context', 'instructions'].includes(j.attachment.type)) { c.attachment = { type: j.attachment.type }; c.isSidechain = j.isSidechain; }
+      if (j.type === 'user' && j.isCompactSummary && !target) {
+        const t = j.message && typeof j.message.content === 'string' ? j.message.content : '';
+        // The preamble (to recognise it) and the quote if the summary contains it (AI-written text is never the owner's).
+        const keep = t.length > 8000 ? (t.slice(0, 200) + (t.includes(quote) ? '\n' + quote : '')) : t;
+        Object.assign(c, { isCompactSummary: true, isSidechain: j.isSidechain, message: { role: j.message && j.message.role, content: keep } });
+      }
       compact.push({ raw: '', index, json: c });
     } else if (j && j.type === 'queue-operation') {
       compact.push({ raw: '', index, json: { type: j.type, operation: j.operation, timestamp: j.timestamp, sessionId: j.sessionId, content: typeof j.content === 'string' ? j.content : undefined } });
