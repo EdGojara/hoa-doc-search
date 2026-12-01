@@ -1,10 +1,11 @@
-// tests/sql/625_reese_pending_transfers_e2e.mjs: migrations 617 (AI actor in audit_events, #572) and 625 (Reese
+// tests/sql/627_reese_pending_transfers_e2e.mjs: migrations 617 (AI actor in audit_events, #572) and 627 (Reese
 // prepares pending ownership transfers; a person approves) applied END TO END through the single-migration tool with
 // their REAL checks files, on a world built from the REAL 087 proposal table, 457 reader views, 459 queue view, 460
 // approve_ownership_proposal, 545 audit_events, 577 authorization_events and 596 owner-authorization guard and chat
 // recorder. Synthetic data only.
 // Proves:
-//   - the backfill attributes exactly the five 2026-12-01 proposals and changes nothing else;
+//   - no existing proposal is changed or attributed (the five 2026-12-01 proposals stay legacy, Ed 2026-12-01);
+//   - Reese's 596 ownership_transfer authority is superseded by the prepare-only one, and kept;
 //   - Reese creates a PENDING proposal under her authority with one AI audit event (no employee named);
 //     a retried key returns the same proposal; an AI cannot insert an approved proposal;
 //   - Reese cannot approve her own proposal: approve_ownership_proposal is refused until a person authorizes it;
@@ -26,18 +27,18 @@ import { createRequire } from 'module';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let PGlite;
 try { ({ PGlite } = await import(process.env.PGLITE_MODULE || '@electric-sql/pglite')); }
-catch (_) { console.log('SKIP  625 Reese pending transfers e2e (@electric-sql/pglite not installed)'); process.exit(0); }
+catch (_) { console.log('SKIP  627 Reese pending transfers e2e (@electric-sql/pglite not installed)'); process.exit(0); }
 const require = createRequire(import.meta.url);
 const A = require(`${REPO}/lib/migrations/apply_one.js`);
 const F617 = '617_ai_actor_audit_identity.sql';
-const F625 = '625_reese_pending_ownership_transfers.sql';
+const F627 = '627_reese_ownership_transfers_prepare_only.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
-const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm625-e2e-'));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm627-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const F of [F617, F625]) {
+for (const F of [F617, F627]) {
   fs.writeFileSync(path.join(dir, F), lf(`${REPO}/migrations/${F}`));
   fs.writeFileSync(path.join(dir, 'checks', F.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${F.replace('.sql', '.json')}`));
 }
@@ -64,7 +65,7 @@ const TEN = (n) => `30000000-0000-4000-8000-0000000000${String(n).padStart(2, '0
 const OWNER_ID = '00000000-0000-4000-8000-0000000000e1'; const OWNER_EMAIL = 'owner@example.test';
 const DOC_WV = '40000000-0000-4000-8000-000000000001'; const DOC_OTHER = '40000000-0000-4000-8000-000000000002';
 const MSG = '50000000-0000-4000-8000-000000000001';
-const AUTH = { kat: '70000000-0000-4000-8000-0000000000a1', revokedReese: '70000000-0000-4000-8000-0000000000b1' };
+const AUTH = { reeseExec: '70000000-0000-4000-8000-0000000000c1', kat: '70000000-0000-4000-8000-0000000000a1', revokedReese: '70000000-0000-4000-8000-0000000000b1' };
 
 const db = new PGlite();
 await db.exec(`
@@ -139,6 +140,7 @@ await db.exec(`
   INSERT INTO library_documents VALUES ('${DOC_WV}', '${WV}', 'closing packet'), ('${DOC_OTHER}', '${OTHER}', 'closing packet');
   INSERT INTO email_messages VALUES ('${MSG}', 'title@example.test');
   INSERT INTO delegated_authorities (id, persona, action_class) VALUES ('${AUTH.kat}', 'kat', 'journal_entry');
+  INSERT INTO delegated_authorities (id, persona, action_class, granted_via) VALUES ('${AUTH.reeseExec}', 'reese', 'ownership_transfer', '596_delegated_authority.sql');
   INSERT INTO delegated_authorities (id, persona, action_class, revoked_at, revoked_by, revoke_reason) VALUES ('${AUTH.revokedReese}', 'reese', 'ownership_transfer_old', now(), 'owner', 'synthetic revoked authority');
   INSERT INTO journal_entries (status) VALUES ('posted');
 `);
@@ -178,15 +180,19 @@ const applyOne = async (filename) => {
 };
 
 await applyOne(F617);
-await applyOne(F625);
+const rowsBefore = (await q1(`SELECT md5(string_agg(to_jsonb(p)::text, '|' ORDER BY id)) AS h FROM ownership_change_proposals p`)).h;
+await applyOne(F627);
 
-// ---- backfill ---------------------------------------------------------------------------------
-const bf = (await db.query(`SELECT id, created_by_principal, created_authority_basis, preparation_notes = source_filename AS kept, status, source FROM ownership_change_proposals WHERE created_by_principal IS NOT NULL ORDER BY id`)).rows;
-check('625 backfill: exactly the five 2026-12-01 proposals are attributed to ai-team:reese, notes copied, still pending manual_entry',
-  bf.length === 5 && bf.every((r) => FIVE.includes(r.id) && r.created_by_principal === 'ai-team:reese' && r.kept && r.status === 'pending' && r.source === 'manual_entry' && /chat instruction/.test(r.created_authority_basis)), JSON.stringify(bf));
-check('625 backfill: the unrelated proposal is untouched', (await q1(`SELECT created_by_principal FROM ownership_change_proposals WHERE id = $1`, [UNRELATED])).created_by_principal === null);
+// ---- no retroactive attribution; Reese narrowed ------------------------------------------------
+const cols = "id, property_id, community_id, current_contact_id, current_owner_name, current_owner_email, current_owner_phone, proposed_owner_name, proposed_owner_email, proposed_owner_phone, proposed_mailing_address, proposed_homeowner_id, source, source_filename, source_batch_id, vantaca_account_id, status, reviewed_at, reviewed_by, decision_notes, effective_start_date, effective_end_date_prior, created_at, updated_at, home_sale_id, seller_tenure_id, buyer_tenure_id, transfer_exceptions";
+check('627: no existing proposal row changed, and none was given a principal (the five stay as prepared)',
+  (await q1(`SELECT md5(string_agg(to_jsonb(x)::text, '|' ORDER BY id)) AS h FROM (SELECT ${cols} FROM ownership_change_proposals) x`)).h === rowsBefore
+  && Number((await q1(`SELECT count(*)::int AS n FROM ownership_change_proposals WHERE created_by_principal IS NOT NULL OR preparation_notes IS NOT NULL`)).n) === 0);
+const exec = await q1(`SELECT superseded_at, superseded_by, revoked_at FROM delegated_authorities WHERE id = $1`, [AUTH.reeseExec]);
 const REESE = (await q1(`SELECT id FROM delegated_authorities WHERE persona = 'reese' AND action_class = 'ownership_transfer_proposal'`)).id;
-check('625: Reese\'s prepare-only authority exists', !!REESE);
+check('627: Reese\'s prepare-only authority exists', !!REESE);
+check('627: Reese\'s ownership_transfer (execute) authority is superseded by the prepare-only one, and kept', !!exec && exec.superseded_at && exec.superseded_by === REESE && exec.revoked_at === null);
+check('627: Reese has no active authority to execute a transfer', Number((await q1(`SELECT count(*)::int AS n FROM delegated_authorities WHERE persona = 'reese' AND action_class = 'ownership_transfer' AND superseded_at IS NULL AND revoked_at IS NULL`)).n) === 0);
 
 // ---- Reese prepares -----------------------------------------------------------------------------
 const today = (await q1(`SELECT (now() AT TIME ZONE 'America/Chicago')::date::text AS d`)).d;
@@ -270,20 +276,25 @@ check('attribution is write-once after approval', /written once/.test(await tryE
 check('the approval\'s authorization cannot be changed later', /recorded once/.test(await tryErr(`UPDATE ownership_change_proposals SET approval_authorization_event_id = NULL WHERE id = $1`, [r8.proposal_id]) || ''));
 await refused('an approved transfer on the same date blocks a new proposal for that lot and date', prep(8, { date: (await q1(`SELECT effective_start_date::text AS d FROM ownership_change_proposals WHERE id = $1`, [r8.proposal_id])).d, evidence: { kind: 'closing_packet', document_id: DOC_WV, seller_name: 'Pat Buyer' } }), /not after the current owner|already recorded/);
 
-// The backfilled proposals are AI-prepared too: the old single approval without an authorization is refused.
-check('a backfilled 2026-12-01 proposal is also guarded', /a person must authorize/.test(await tryErr(`SELECT approve_ownership_proposal($1, 'staff', NULL, NULL)`, [FIVE[0]]) || ''));
+// A legacy proposal (one of the five): the owner's in_app authorization approves it and the approval names it.
+const ev5 = await inApp(FIVE[0], await fpOf(FIVE[0]));
+check('a legacy 2026-12-01 proposal is approved by the owner\'s authorization and the approval records it; its own record is untouched',
+  (await q1(`SELECT approve_ownership_proposal($1, $2, NULL, NULL) AS r`, [FIVE[0], `${OWNER_EMAIL} (owner, Ownership Review)`])).r.ok === true
+  && (await q1(`SELECT approval_authorization_event_id AS e, created_by_principal AS c, source_filename AS f FROM ownership_change_proposals WHERE id = $1`, [FIVE[0]])).e === ev5
+  && (await q1(`SELECT created_by_principal AS c FROM ownership_change_proposals WHERE id = $1`, [FIVE[0]])).c === null);
 check('a proposal nobody attributed (legacy) approves exactly as before', (await q1(`SELECT approve_ownership_proposal($1, 'staff', NULL, NULL) AS r`, [UNRELATED])).r.ok === true);
 
 // ---- verified chat: owner_authorizations scope ownership_transfers ---------------------------------
 const req = (await q1(`SELECT owner_authorization_request_ownership_transfers('Owner authorization ABCD1234 (chat): ownership transfers', 'Two pending transfers', $1::jsonb, $2, 'ai-team:claude', 24) AS r`,
-  [JSON.stringify([FIVE[1], FIVE[2]]), OWNER_EMAIL])).r;
-check('the request carries exact items with fingerprints', req.items.length === 2 && req.items.every((i) => /^[0-9a-f]{64}$/.test(i.fingerprint) && i.prepared_by === 'ai-team:reese'), JSON.stringify(req));
+  [JSON.stringify([r9.proposal_id, FIVE[1]]), OWNER_EMAIL])).r;
+check('the request carries exact items with fingerprints and who prepared each', req.items.length === 2 && req.items.every((i) => /^[0-9a-f]{64}$/.test(i.fingerprint))
+  && req.items[0].prepared_by === 'ai-team:reese' && req.items[1].prepared_by === null, JSON.stringify(req));
 check('an open request already covering a proposal is refused', /open request already covers/.test(await tryErr(`SELECT owner_authorization_request_ownership_transfers('Owner authorization ABCD1235 x', 'Again the same item', $1::jsonb, $2, 'ai-team:claude', 24)`, [JSON.stringify([FIVE[1]]), OWNER_EMAIL]) || ''));
 check('a non-pending proposal cannot be requested', /not pending/.test(await tryErr(`SELECT owner_authorization_request_ownership_transfers('Owner authorization ABCD1236 x', 'Approved one item', $1::jsonb, $2, 'ai-team:claude', 24)`, [JSON.stringify([r8.proposal_id]), OWNER_EMAIL]) || ''));
 check('the server cannot mark a request authorized directly (596 guard)', /change only through their functions/.test(await tryErr(`UPDATE owner_authorizations SET status = 'authorized', authorized_by_user_id = 'x', authorized_by_email = 'x', authorized_at = now() WHERE id = $1`, [req.id]) || ''));
 const quote = 'Approve the two transfers';
 const evidence = { channel: 'owner_chat', source: 'claude_code', session_id: 'session-0001', message_uuid: '60000000-0000-4000-8000-000000000001', message_timestamp: new Date().toISOString(),
-  instruction_text: `${quote} ${FIVE[1].slice(0, 8)} and ${FIVE[2].slice(0, 8)}.`, quote, line_sha256: 'a'.repeat(64), prev_line_sha256: 'b'.repeat(64) };
+  instruction_text: `${quote} ${r9.proposal_id.slice(0, 8)} and ${FIVE[1].slice(0, 8)}.`, quote, line_sha256: 'a'.repeat(64), prev_line_sha256: 'b'.repeat(64) };
 await q1(`SELECT owner_authorization_record_chat($1, $2, $3, $4::jsonb, 24) AS r`, [req.id, OWNER_ID, OWNER_EMAIL, JSON.stringify(evidence)]);
 const auth = await q1(`SELECT * FROM owner_authorizations WHERE id = $1`, [req.id]);
 check('the chat authorization keeps the quote, session, message, timestamp and exact items', auth.status === 'authorized' && auth.evidence.quote === quote && auth.evidence.message_uuid === evidence.message_uuid && auth.items.length === 2);
@@ -291,10 +302,13 @@ for (const it of auth.items) {
   await db.query(`INSERT INTO authorization_events (authority_kind, authorization_id, action_type, target_id, fingerprint, event, channel, authorized_by_user_id, authorized_by_email, evidence)
     VALUES ('request', $1, 'ownership_transfer', $2, $3, 'authorized', 'owner_chat', $4, $5, $6)`, [auth.id, it.proposal_id, it.fingerprint, OWNER_ID, OWNER_EMAIL, JSON.stringify({ message_uuid: evidence.message_uuid, quote })]);
 }
-const ap1 = (await q1(`SELECT approve_ownership_proposal($1, 'owner (chat)', NULL, NULL) AS r`, [FIVE[1]])).r;
-const pf1 = await q1(`SELECT approval_authorization_id, approval_authorization_event_id FROM ownership_change_proposals WHERE id = $1`, [FIVE[1]]);
+const ap1 = (await q1(`SELECT approve_ownership_proposal($1, 'owner (chat)', NULL, NULL) AS r`, [r9.proposal_id])).r;
+const pf1 = await q1(`SELECT approval_authorization_id, approval_authorization_event_id FROM ownership_change_proposals WHERE id = $1`, [r9.proposal_id]);
+const apL = (await q1(`SELECT approve_ownership_proposal($1, 'owner (chat)', NULL, NULL) AS r`, [FIVE[1]])).r;
+check('the same chat authorization approves the named legacy proposal and the approval names it', apL.ok === true
+  && (await q1(`SELECT approval_authorization_id AS a FROM ownership_change_proposals WHERE id = $1`, [FIVE[1]])).a === auth.id);
 check('a verified chat authorization approves the named proposal and the approval names it', ap1.ok === true && pf1.approval_authorization_id === auth.id && !!pf1.approval_authorization_event_id, JSON.stringify(pf1));
-check('the chat authorization does not reach a proposal it did not name', /a person must authorize/.test(await tryErr(`SELECT approve_ownership_proposal($1, 'owner (chat)', NULL, NULL)`, [FIVE[3]]) || ''));
+check('the chat authorization does not reach a proposal it did not name', /a person must authorize/.test(await tryErr(`SELECT approve_ownership_proposal($1, 'owner (chat)', NULL, NULL)`, [r10.proposal_id]) || ''));
 
 // ---- nothing else moved ------------------------------------------------------------------------------
 check('an AI identity cannot be written into the audit trail as an employee (617)', !!(await tryErr(`INSERT INTO audit_events (actor_user_id, actor_persona, authority_class, entity_type, entity_id, action, reason) VALUES ($1, 'reese', 'x', 'e', 'i', 'a', 'r')`, [OWNER_ID])));

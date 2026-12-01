@@ -1,0 +1,179 @@
+{
+  "migration": "627_reese_ownership_transfers_prepare_only.sql",
+  "summary": "Replaces 625 (never applied; SUPERSEDED.json) with Ed's 2026-12-01 corrections: NO change to any existing ownership_change_proposals row (the five 2026-12-01 proposals keep their own record and a NULL principal), and Reese's 596 authority reese / ownership_transfer v1 (execute closing packages) is superseded by the new prepare-only authority reese / ownership_transfer_proposal v1 (kept, not deleted). Otherwise as 625: write-once attribution and the approval's authorization on ownership_change_proposals; source adds county_deed and appraisal_district; ownership_proposal_fingerprint(); the guard trigger (AI teammates insert pending only; attribution written once; an AI-prepared proposal is approved only after a person's authorization of exactly that proposal, in_app or an ownership_transfers owner authorization by verified email reply or chat, within 30 minutes; legacy proposals approve as before); owner_authorizations scope ownership_transfers and its request function; ownership_proposal_prepare_ai() (service_role only) with one audit_events row under Reese's identity (requires 617); v_ownership_proposals_queue appends the new columns and the fingerprint. approve_ownership_proposal is unchanged. No ledger, GL, balance, ownership, tenure, contact, payment or proposal row changes.",
+  "requires": [
+    "457_current_tenure_reader_views.sql",
+    "459_ownership_transfer_single_path.sql",
+    "460_same_day_sequential_resale.sql",
+    "535_conversion_primitives.sql",
+    "545_audit_events_and_closure_outcomes.sql",
+    "577_owner_authorization_service.sql",
+    "596_delegated_authority.sql",
+    "617_ai_actor_audit_identity.sql"
+  ],
+  "preflight": [
+    {
+      "name": "617 is applied: audit_events names an AI actor",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name IN ('actor_persona', 'delegated_authority_id', 'evidence', 'idempotency_key')",
+      "expect": 4
+    },
+    {
+      "name": "625 was never applied (627 replaces it)",
+      "sql": "SELECT count(*)::int FROM schema_migrations WHERE filename = '625_reese_pending_ownership_transfers.sql'",
+      "expect": 0
+    },
+    {
+      "name": "ownership_change_proposals has no attribution columns yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ownership_change_proposals' AND column_name IN ('created_by_principal', 'created_authority_id', 'created_authority_basis', 'preparation_notes', 'evidence', 'review_flags', 'idempotency_key', 'approval_authorization_event_id', 'approval_authorization_id')",
+      "expect": 0
+    },
+    {
+      "name": "Reese has no proposal-preparation authority yet",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE persona = 'reese' AND action_class = 'ownership_transfer_proposal'",
+      "expect": 0
+    },
+    {
+      "name": "the preparation function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('ownership_proposal_prepare_ai', 'ownership_change_proposals_attribution_guard', 'owner_authorization_request_ownership_transfers', 'ownership_proposal_fingerprint', 'ownership_name_words')",
+      "expect": 0
+    },
+    {
+      "name": "the one transfer path exists exactly once",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'approve_ownership_proposal'",
+      "expect": 1
+    },
+    {
+      "name": "Reese's 596 ownership_transfer authority is active (it is narrowed here)",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE persona = 'reese' AND action_class = 'ownership_transfer' AND revoked_at IS NULL AND superseded_at IS NULL",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "ownership_change_proposals: 9 columns added (created_by_principal, created_authority_id, created_authority_basis, preparation_notes, evidence, review_flags NOT NULL DEFAULT '{}', idempotency_key, approval_authorization_event_id, approval_authorization_id), 3 foreign keys, 5 CHECK constraints, a unique index on idempotency_key and an index on created_by_principal; the source CHECK adds county_deed and appraisal_district. No existing row changes (protected).",
+    "Trigger trg_ownership_change_proposals_attribution_guard (BEFORE INSERT OR UPDATE) and ownership_proposal_fingerprint().",
+    "owner_authorizations_scope_check adds ownership_transfers; owner_authorization_request_ownership_transfers() (service_role only).",
+    "delegated_authorities: one row added (reese / ownership_transfer_proposal v1, prepare only); reese / ownership_transfer v1 superseded by it (superseded_at, superseded_by), kept.",
+    "ownership_proposal_prepare_ai() (service_role only) and ownership_name_words().",
+    "v_ownership_proposals_queue: the new columns and the fingerprint appended; existing columns unchanged.",
+    "approve_ownership_proposal, ownership tenures, property ownerships, contacts, ledger and GL are unchanged."
+  ],
+  "objects": {
+    "added": [
+      "column:ownership_change_proposals.approval_authorization_event_id",
+      "column:ownership_change_proposals.approval_authorization_id",
+      "column:ownership_change_proposals.created_authority_basis",
+      "column:ownership_change_proposals.created_authority_id",
+      "column:ownership_change_proposals.created_by_principal",
+      "column:ownership_change_proposals.evidence",
+      "column:ownership_change_proposals.idempotency_key",
+      "column:ownership_change_proposals.preparation_notes",
+      "column:ownership_change_proposals.review_flags",
+      "constraint:ownership_change_proposals.ownership_change_proposals_ai_authority",
+      "constraint:ownership_change_proposals.ownership_change_proposals_approval_authorization_event_id_fkey",
+      "constraint:ownership_change_proposals.ownership_change_proposals_approval_authorization_id_fkey",
+      "constraint:ownership_change_proposals.ownership_change_proposals_created_authority_id_fkey",
+      "constraint:ownership_change_proposals.ownership_change_proposals_evidence_shape",
+      "constraint:ownership_change_proposals.ownership_change_proposals_idempotency_key_shape",
+      "constraint:ownership_change_proposals.ownership_change_proposals_principal_shape",
+      "constraint:ownership_change_proposals.ownership_change_proposals_review_flags_check",
+      "function:owner_authorization_request_ownership_transfers",
+      "function:ownership_change_proposals_attribution_guard",
+      "function:ownership_name_words",
+      "function:ownership_proposal_fingerprint",
+      "function:ownership_proposal_prepare_ai",
+      "index:idx_ownership_proposals_principal",
+      "index:uq_ownership_proposals_idempotency_key",
+      "trigger:ownership_change_proposals.trg_ownership_change_proposals_attribution_guard"
+    ],
+    "changed": [
+      "constraint:owner_authorizations.owner_authorizations_scope_check",
+      "constraint:ownership_change_proposals.ownership_change_proposals_source_check",
+      "view:v_ownership_proposals_queue"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "delegated_authorities": 1
+  },
+  "protected": [
+    {
+      "table": "ownership_change_proposals",
+      "order_by": "id"
+    },
+    {
+      "table": "audit_events",
+      "order_by": "id"
+    },
+    {
+      "table": "authorization_events",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    },
+    {
+      "table": "property_ownerships",
+      "order_by": "id"
+    },
+    {
+      "table": "ownership_tenures",
+      "order_by": "id"
+    },
+    {
+      "table": "contacts",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_transactions",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the nine attribution and approval columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ownership_change_proposals' AND column_name IN ('created_by_principal', 'created_authority_id', 'created_authority_basis', 'preparation_notes', 'evidence', 'review_flags', 'idempotency_key', 'approval_authorization_event_id', 'approval_authorization_id')",
+      "expect": 9
+    },
+    {
+      "name": "no existing proposal was attributed retroactively",
+      "sql": "SELECT count(*)::int FROM ownership_change_proposals WHERE created_by_principal IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "Reese has exactly one active proposal-preparation authority",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE persona = 'reese' AND action_class = 'ownership_transfer_proposal' AND version = 1 AND revoked_at IS NULL AND superseded_at IS NULL AND granted_via = '627_reese_ownership_transfers_prepare_only.sql'",
+      "expect": 1
+    },
+    {
+      "name": "Reese's ownership_transfer (execute) authority is superseded by the prepare-only one and kept",
+      "sql": "SELECT count(*)::int FROM delegated_authorities o JOIN delegated_authorities n ON n.id = o.superseded_by WHERE o.persona = 'reese' AND o.action_class = 'ownership_transfer' AND o.superseded_at IS NOT NULL AND o.revoked_at IS NULL AND n.action_class = 'ownership_transfer_proposal' AND NOT EXISTS (SELECT 1 FROM delegated_authorities x WHERE x.persona = 'reese' AND x.action_class = 'ownership_transfer' AND x.superseded_at IS NULL AND x.revoked_at IS NULL)",
+      "expect": 1
+    },
+    {
+      "name": "only the server can call the preparation and request functions",
+      "sql": "SELECT (has_function_privilege('service_role', 'ownership_proposal_prepare_ai(uuid, text, uuid, date, jsonb, jsonb, text, text)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'ownership_proposal_prepare_ai(uuid, text, uuid, date, jsonb, jsonb, text, text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'ownership_proposal_prepare_ai(uuid, text, uuid, date, jsonb, jsonb, text, text)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'owner_authorization_request_ownership_transfers(text, text, jsonb, text, text, integer)', 'EXECUTE'))::int",
+      "expect": 1
+    },
+    {
+      "name": "the guard trigger is installed and enabled",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ownership_change_proposals_attribution_guard' AND tgenabled = 'O'",
+      "expect": 1
+    },
+    {
+      "name": "ownership_transfers is an owner authorization scope",
+      "sql": "SELECT (position('ownership_transfers' IN pg_get_constraintdef(oid)) > 0)::int FROM pg_constraint WHERE conrelid = 'public.owner_authorizations'::regclass AND conname = 'owner_authorizations_scope_check'",
+      "expect": 1
+    },
+    {
+      "name": "the transfer path is still exactly one function",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'approve_ownership_proposal'",
+      "expect": 1
+    }
+  ],
+  "reload_schema": true
+}
