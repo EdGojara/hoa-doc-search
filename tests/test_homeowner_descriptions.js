@@ -37,6 +37,16 @@ is('any other credit reads as Credit', L('Misc adjustment 2026-09-01 ref 9990000
 is('unknown charge with code, amount and number falls back to whole words', L('Gate remote replacement ABC-2026-0001 $45.00 for unit 99900007', 4500), 'Gate remote replacement for unit');
 is('empty description', L('', -100, 'adjustment'), 'Credit');
 
+// Ed 2026-12-01: a payment whose memo names the assessment is a payment, never the charge.
+is('title company payment memo naming the builder assessment', L('Example Title chk #123456 - builder assessment (12-lot take-down)', -61500, 'payment'), 'Payment received (check #123456)');
+is('payment memo naming a prorated assessment', L('Payment - prorated assessment, check #2001', -30000, 'payment'), 'Payment received (check #2001)');
+is('builder assessment charge still labeled', L('2026 Builder Assessment (prorated $500/yr from 2026-01-01)', 50000), 'Prorated assessment');
+is('builder assessment charge (no proration)', L('Builder assessment 2026 at 25% of $600.00', 15000), 'Builder assessment');
+// Ed 2026-12-01: sentence case for a carried-forward opening line.
+is('carried-forward opening line', L('Balance Forward - Admin Fee - Initial Balance', 2500), 'Balance forward');
+is('bare initial balance', L('Initial Balance', 2500), 'Balance forward');
+check('no label is Title Case "Balance Forward"', !/Balance Forward/.test(L('Balance Forward - Legal Fee - Initial Balance', 100).label + L('Balance Forward', 100).label));
+
 const SAMPLES = [
   ['Late interest 2026-08-01, 4900 Example Drive (Vantaca account 99900008): Late Interest Charge for the period', 500],
   ['NSF fee $35: 1 Example Court (acct 99900009), returned Vantaca Pay payment of 10/5', 3500],

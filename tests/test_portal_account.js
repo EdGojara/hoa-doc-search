@@ -300,15 +300,32 @@ async function check(name, fn) {
     });
 
     console.log('\nAssociation controls');
-    await check('balances disabled: nothing financial (fail-closed)', async () => {
+    await check('balances disabled: the page stays, with property, mail-in instructions and billing contact, and NO financial data', async () => {
       const r = await call(U_OFF, '/api/portal/account');
       assert.strictEqual(r.status, 200);
-      assert.strictEqual(r.json.balance_available, false);
-      for (const k of ['balance', 'history', 'account_number', 'receipts', 'billing_contact', 'statement_available']) assert.ok(!(k in r.json), `${k} present`);
-      assert.ok(!r.text.includes('55500') && !r.text.includes(db_acct(P_OFF)));
-      assert.strictEqual(r.json.payments.online, false);
+      const j = r.json;
+      assert.strictEqual(j.balance_available, false);
+      assert.strictEqual(j.detail, AV.NOT_YET_AVAILABLE);
+      // What it shows
+      assert.strictEqual(j.property.id, P_OFF); assert.strictEqual(j.property.address, ADDR[P_OFF]);
+      assert.strictEqual(j.community.association_name, 'Synthetic Hidden Owners Association');
+      assert.ok(j.billing_contact && j.billing_contact.name && j.billing_contact.mailing_address.length, 'billing contact');
+      assert.ok(/info@bedrocktx\.com/.test(j.billing_contact.update_note));
+      const ins = j.payments.instructions;
+      assert.ok(ins && ins.mail_to.length && ins.steps.some((x) => /payable to/i.test(x)) && ins.steps.some((x) => /10 to 15 business days/.test(x)));
+      // What it never returns: no balance (not even zero), history, statement, upcoming, receipts, Pay or AutoPay
+      for (const k of ['balance', 'history', 'history_final_running_cents', 'receipts', 'upcoming', 'legal_hold', 'shown_through', 'reconciled']) assert.ok(!(k in j), `${k} present`);
+      assert.strictEqual(j.statement_available, false);
+      assert.strictEqual(j.payments.online, false); assert.strictEqual(j.payments.autopay, false); assert.ok(!('pay_url' in j.payments));
+      assert.ok(!r.text.includes('55500') && !r.text.includes('61500') && !/balance_cents|amount_due|running_balance/.test(r.text));
       assert.strictEqual((await call(U_OFF, '/api/portal/account/statement')).status, 403);
       assert.strictEqual((await call(U_OFF, '/api/portal/account/receipt/pay-own-0001-aaaa')).status, 403);
+    });
+    await check('balances enabled: unchanged (balance, history, statement, Pay as before)', async () => {
+      const r = await call(U_MULTI, `/api/portal/account?property_id=${P_A}`);
+      assert.strictEqual(r.json.balance_available, true);
+      assert.strictEqual(r.json.balance.balance_cents, BAL_A);
+      assert.ok(r.json.history.length > 0 && r.json.statement_available === true && r.json.payments.online === true);
     });
     await check('payments disabled: mailed-check instructions, no Make a Payment link', async () => {
       const r = await call(U_NP, '/api/portal/account');
@@ -383,6 +400,22 @@ async function check(name, fn) {
       assert.strictEqual(prior.status, 404);
       const wrongLot = await call(U_MULTI, `/api/portal/account/receipt/pay-own-0001-aaaa?property_id=${P_B}`);
       assert.strictEqual(wrongLot.status, 404);
+    });
+    console.log('\nPortal home: card and header link always shown to owner-class users');
+    await check('portal.html: My Account card is always live, first under Your account, shown to owners not renters', async () => {
+      const html = require('fs').readFileSync(path.join(__dirname, '..', 'public', 'portal.html'), 'utf8');
+      const fnSrc = html.slice(html.indexOf('const MY_ACCOUNT_ROLES'), html.indexOf('const MODULES = ['));
+      // eslint-disable-next-line no-new-func
+      const showsMyAccount = new Function(fnSrc + '; return showsMyAccount;')();
+      for (const role of ['homeowner', 'board_member', 'manager']) assert.strictEqual(showsMyAccount({ user: { role } }), true, role);
+      for (const role of ['renter', 'builder', '']) assert.strictEqual(showsMyAccount({ user: { role } }), false, role);
+      assert.strictEqual(showsMyAccount({ demo: true, user: {} }), true);
+      const mods = html.slice(html.indexOf('const MODULES = ['));
+      assert.ok(mods.indexOf("key: 'my_account'") < mods.indexOf("key: 'claire'"), 'card before Ask Claire');
+      const card = mods.slice(mods.indexOf("key: 'my_account'"), mods.indexOf("key: 'claire'"));
+      assert.ok(/alwaysLive: true/.test(card) && !/configKey/.test(card), 'card does not depend on the balance module');
+      assert.ok(/mod\.alwaysLive \? \{ status: 'live' \}/.test(html), 'renderTiles honors alwaysLive');
+      assert.ok(/if \(showsMyAccount\(ctx\)\) topRight\.insertBefore\(acctEl/.test(html), 'header link uses the same rule');
     });
     await check('nothing was written', async () => { assert.strictEqual(writes, 0); });
   } finally {
