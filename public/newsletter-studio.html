@@ -111,12 +111,12 @@
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:8px;">
       <strong style="color:var(--navy);">🚧 Project decisions <span id="pdCount" class="muted"></span></strong>
       <div class="row" style="align-items:center;gap:6px;">
-        <button class="btn-ghost btn-sm" id="pdScanBtn" disabled title="Disabled by owner decision 12/1: the archive source is no longer read">🔎 Scan staff email (disabled)</button>
+        <button class="btn-ghost btn-sm" id="pdScanBtn" onclick="scanProjDecisions()" title="Read the company archive (read-only, screened, audited) and pull the real project/vendor decisions">🔎 Scan staff email</button>
         <button class="btn-ghost btn-sm" onclick="loadProjDecisions()">↻ Refresh</button>
       </div>
     </div>
-    <div class="muted" style="font-size:12.5px;margin-bottom:8px;"><strong>Scanning is disabled: archive source disabled by owner decision 12/1.</strong> trustEd no longer reads the archive mailboxes, and no other source has been approved. Proposals already on file still show below; <strong>Confirm</strong> the ones that are right and they feed Project Watch in the newsletter. Nothing publishes to residents until you confirm.</div>
-    <div id="projDecisions"><div class="muted">Pick a community to see proposals already on file.</div></div>
+    <div class="muted" style="font-size:12.5px;margin-bottom:8px;">The projects the team decides in email, read from the company archive (read-only), with the source email on each. Privileged and sensitive mail (attorney-client, HR, medical, personal) is screened out before anything is read, and every read is logged under your name. <strong>Confirm</strong> the ones that are right; only the project name and status feed Project Watch in the newsletter, never the email itself. Nothing publishes to residents until you confirm.</div>
+    <div id="projDecisions"><div class="muted">Pick a community, then Scan staff email.</div></div>
   </div>
 
   <!-- Editor -->
@@ -242,13 +242,13 @@ async function hideKeyEvent(id){
 var PD_LABEL={approved:'✅ Approved',completed:'🏁 Complete',in_progress:'🔧 In progress',proposed:'🗳️ For board approval',deferred:'⏸️ On hold',declined:'🚫 Not approved'};
 async function loadProjDecisions(){
   const cid=$('comm').value; const box=document.getElementById('projDecisions'); const cnt=document.getElementById('pdCount');
-  if(!cid){ box.innerHTML='<div class="muted">Pick a community to see proposals already on file.</div>'; if(cnt)cnt.textContent=''; return; }
+  if(!cid){ box.innerHTML='<div class="muted">Pick a community, then Scan staff email.</div>'; if(cnt)cnt.textContent=''; return; }
   try{
     const r=await af('/api/newsletters/project-decisions?community_id='+encodeURIComponent(cid)); const j=await r.json();
     const list=(j.decisions||[]);
     const pending=list.filter(d=>d.review_status==='pending'); const confirmed=list.filter(d=>d.review_status==='confirmed');
     if(cnt)cnt.textContent=pending.length?('· '+pending.length+' to review'):(confirmed.length?('· '+confirmed.length+' confirmed'):'');
-    if(!list.length){ box.innerHTML='<div class="muted">No project decisions on file. Scanning is disabled (archive source disabled by owner decision 12/1).</div>'; return; }
+    if(!list.length){ box.innerHTML='<div class="muted">No project decisions yet. Click &quot;Scan staff email&quot; to read them from the company archive.</div>'; return; }
     const card=(d)=>{
       const amt=d.amount_cents!=null?(' · $'+(d.amount_cents/100).toLocaleString('en-US',{minimumFractionDigits:2})):'';
       const src=d.source||{};

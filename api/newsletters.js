@@ -812,12 +812,11 @@ router.post('/project-decisions/scan', express.json(), async (req, res) => {
     if (!community_id) return res.status(400).json({ error: 'community_id_required' });
     const { data: comm } = await supabase.from('communities').select('name').eq('id', community_id).maybeSingle();
     if (!comm) return res.status(404).json({ error: 'community_not_found' });
-    const scan = await scanProjectDecisions({ communityName: comm.name });
-    // Disabled by owner decision 2026-12-01 (its only source was the archive mailboxes):
-    // say so plainly, never "0 found", and write nothing.
-    if (scan.source_disabled) return res.status(409).json({ ok: false, error: 'source_disabled', detail: scan.disabled_reason });
+    // Read-only archive scan (Ed 2026-12-01): every archive read is screened and audited
+    // under the staff member who pressed Scan (lib/email/archive_reader.js).
+    const scan = await scanProjectDecisions({ communityName: comm.name, supabase, actor: { userId: staff.user.id, name: staff.full_name || staff.email || null } });
     const persisted = await persistProposals(supabase, community_id, scan.decisions);
-    res.json({ ok: true, scanned: scan.scanned, found: scan.decisions.length, ...persisted, note: persisted.error ? 'run migration 413 to store proposals' : undefined });
+    res.json({ ok: true, scanned: scan.scanned, found: scan.decisions.length, screened_out: scan.screen.excluded, screened_out_by_category: scan.screen.by_category, source_errors: scan.errors.length ? scan.errors : undefined, ...persisted, note: persisted.error ? 'run migration 413 to store proposals' : undefined });
   } catch (err) { console.error('[newsletters.project-decisions.scan]', err); res.status(500).json({ error: err.message }); }
 });
 
@@ -851,7 +850,7 @@ router.post('/project-decisions/:id/confirm', express.json(), async (req, res) =
         const verb = row.status === 'completed' ? 'completed' : 'approved';
         await supabase.from('community_key_events').insert({
           community_id: row.community_id, event_date: row.decided_on || new Date().toISOString().slice(0, 10),
-          title: `${row.project} ${verb}`, summary: row.quote || null, category: 'project', impact: 'normal',
+          title: `${row.project} ${verb}`, summary: null /* the quote is archive-derived: internal only, never resident-facing */, category: 'project', impact: 'normal',
           source: 'email', created_by: (staff && staff.email) || null,
         });
       }

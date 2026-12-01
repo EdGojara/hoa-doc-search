@@ -81,6 +81,7 @@ const CHECKS = [
   // lib/email/mailbox_guard.js; the static check fails the build on a bypass.
   'scripts/check_mailbox_guard.js',
   'tests/test_mailbox_guard.js',
+  'tests/test_archive_read_only.js',
   'scripts/check_constraint_values.js',
   // AI decision layer — all OFFLINE/deterministic (no API): the router safety
   // gate, the ACC contract semantics, the six adjudicated ACC fixtures, the

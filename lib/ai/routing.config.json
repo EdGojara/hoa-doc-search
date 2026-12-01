@@ -735,6 +735,11 @@
       "consequence": "standard",
       "prior": "sonnet-4-5"
     },
+    "amanda.archive_review": {
+      "model": "tier:standard",
+      "fallback": "sonnet-4-6",
+      "consequence": "standard"
+    },
     "documents.metadata_extract": {
       "model": "tier:standard",
       "fallback": "sonnet-4-6",

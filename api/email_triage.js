@@ -895,10 +895,20 @@ router.post('/ingest', express.json(), async (req, res) => {
     if (!(await isOwner(req))) return res.status(403).json({ error: 'owner_only', detail: 'Only the account owner can run a single-mailbox ingest.' });
     if (!graphIngest.isConfigured()) return res.status(400).json({ error: 'graph_not_connected', detail: 'Outlook ingest needs the Azure app (Mail.Read, scoped to include the mailbox) + GRAPH_TENANT_ID / GRAPH_CLIENT_ID / GRAPH_CLIENT_SECRET.' });
     const b = req.body || {};
-    // No default mailbox (it used to be the archive, removed by owner decision 2026-12-01):
-    // the caller names an allowed mailbox explicitly.
+    // The caller names the mailbox explicitly; there is no default.
     const mailbox = String(b.mailbox || '').trim();
     if (!mailbox) return res.status(400).json({ error: 'mailbox_required', detail: 'Name the mailbox to ingest; there is no default.' });
+    // A company archive mailbox (read-only, Ed 2026-12-01) is never copied into
+    // email_messages (the table homeowner drafters read). The owner's "ingest" of an
+    // archive runs Amanda's archive review over it instead: read-only, screened,
+    // audited, and the result is internal follow-ups, not stored mail.
+    const guardMod = require('../lib/email/mailbox_guard');
+    if (guardMod.isReadOnlyMailbox(mailbox)) {
+      const days = Math.min(90, parseInt(b.since_days, 10) || 7);
+      const out = await require('../lib/amanda/archive_review').run({ supabase, sinceHours: days * 24, maxPerMailbox: Math.min(200, parseInt(b.max, 10) || 100),
+        mailboxes: [mailbox.toLowerCase()], trigger: 'owner', triggeredBy: 'owner (POST /api/email-triage/ingest)' });
+      return res.json({ ok: true, mailbox, mode: 'archive_review_read_only', since_days: days, ...out });
+    }
     // Mailbox access guard (lib/email/mailbox_guard): a mailbox off the allow-list is refused
     // here with a clear 403 (and logged), before any Graph call.
     try { require('../lib/email/mailbox_guard').assertMailboxAllowed(mailbox, 'api/email_triage.js POST /ingest'); }
