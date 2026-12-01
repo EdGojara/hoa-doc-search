@@ -99,6 +99,39 @@ router.post('/package/execute', express.json({ limit: '16kb' }), async (req, res
 });
 
 // ============================================================================
+// Batch approval in Ownership Review (Ed 2026-12-01: "give me the ability to review and approve all
+// five together"). The signed-in owner only. /batch/summary is read-only: what each approval will do.
+// /batch/approve takes the owner's ONE confirmation of exactly the rows shown (batch_fingerprint) and
+// applies each through approve_ownership_proposal with its own authorization record
+// (lib/home_sales/transfer_batch). One failure is reported and never blocks the others.
+// Registered before /:id routes so 'batch' is never read as a proposal id.
+// ============================================================================
+const BATCH = require('../lib/home_sales/transfer_batch');
+const batchErr = (res, err, what) => {
+  if (['empty', 'too_many', 'bad_id'].includes(err.code)) return res.status(400).json({ error: err.message, code: err.code });
+  if (['stale_batch', 'approval_required'].includes(err.code)) return res.status(409).json({ error: err.message, code: err.code, summary: err.summary || null });
+  console.error(`[ownership-proposals] batch ${what} failed:`, err.message);
+  return res.status(500).json({ error: safeErrorMessage(err) });
+};
+router.post('/batch/summary', express.json({ limit: '16kb' }), async (req, res) => {
+  try {
+    if (!(await requireOwner(req, res))) return;
+    res.json(await BATCH.summarize(supabase, (req.body || {}).ids));
+  } catch (err) { batchErr(res, err, 'summary'); }
+});
+router.post('/batch/approve', express.json({ limit: '16kb' }), async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!/^[0-9a-f]{64}$/.test(String(b.batch_fingerprint || ''))) return res.status(400).json({ error: 'batch_fingerprint_required' });
+    // The signed-in owner's session is the approval (never a chat instruction, a script or an AI identity).
+    const out = await BATCH.approveBatch(supabase, { ids: b.ids, batchFingerprint: b.batch_fingerprint, owner: { user_id: u.user && u.user.id, email: u.email } });
+    res.json(out);
+    require('../lib/onboarding/resume').resumeAfter({ reason: 'ownership transfers approved (batch)' });
+  } catch (err) { batchErr(res, err, 'approve'); }
+});
+
+// ============================================================================
 // GET /api/ownership-proposals/:id
 // ============================================================================
 router.get('/:id', async (req, res) => {
@@ -136,8 +169,30 @@ router.post('/:id/approve', express.json({ limit: '16kb' }), async (req, res) =>
     // Assessment proration (issue #94, Still Creek / Lennar only): shown and
     // confirmed before the transfer runs. Other transfers pass straight through.
     const { data: pend, error: pErr } = await supabase.from('ownership_change_proposals')
-      .select('property_id, proposed_owner_name, status').eq('id', req.params.id).maybeSingle();
+      .select('property_id, proposed_owner_name, status, effective_start_date, created_by_principal').eq('id', req.params.id).maybeSingle();
     if (pErr) throw pErr;
+    // A transfer an AI teammate prepared (migration 625) is approved by the signed-in owner, as exactly
+    // what was shown (its fingerprint), with its own authorization record (lib/home_sales/transfer_batch).
+    if (pend && pend.status === 'pending' && String(pend.created_by_principal || '').startsWith('ai-team:')) {
+      const u = await requireOwner(req, res); if (!u) return;
+      if (String(settlement_date) !== String(pend.effective_start_date || '').slice(0, 10)) {
+        return res.status(409).json({ error: `The prepared settlement date is ${String(pend.effective_start_date || '').slice(0, 10)}, from the evidence. Reject the proposal if the date is wrong, and Reese prepares it again.` });
+      }
+      const sum = await BATCH.summarize(supabase, [req.params.id]);
+      const row = sum.rows[0];
+      if (row.blocked) return res.status(409).json({ error: row.blocked });
+      if (String((req.body || {}).fingerprint || '') !== row.fingerprint) return res.status(409).json({ error: 'The proposal changed since it was shown; review it again.', code: 'stale' });
+      if (row.proration && row.proration.applies) {
+        const g = await TP.gateTransferProration(supabase, { propertyId: row.property_id, sellerTenureId: row.seller_tenure_id, settlementDate: row.settlement_date, buyerName: row.buyer,
+          confirmed: (req.body || {}).proration_confirmed, blockedAck: (req.body || {}).proration_blocked_ack });
+        if (!g.proceed) return res.status(g.status).json(g.body);
+      }
+      const out = await BATCH.approveOne(supabase, { row, owner: { user_id: u.user && u.user.id, email: u.email }, notes: notes || null });
+      if (!out.ok) return res.status(409).json({ error: out.error || 'not approved' });
+      res.json({ ...out, settlement_date: row.settlement_date, transfer_exceptions: undefined, transfer_exceptions_count: out.transfer_exceptions || 0 });
+      require('../lib/onboarding/resume').resumeAfter({ reason: 'ownership change approved' });
+      return;
+    }
     let prorationGate = null;
     if (pend && pend.status === 'pending') {
       const { data: openT, error: tErr } = await supabase.from('ownership_tenures').select('id')

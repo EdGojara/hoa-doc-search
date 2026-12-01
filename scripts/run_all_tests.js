@@ -364,6 +364,7 @@ const CHECKS = [
   'tests/test_tessa_bounced_address.js',
   'tests/test_transfer_proration.js',
   'tests/test_transfer_package.js',
+  'tests/test_transfer_batch.js',                                // batch approval of pending transfers + Reese prepares (625, 2026-12-01)
   'tests/test_transfer_sale_sync.js',
   'tests/test_resale_closing_package.js',
   'tests/test_closing_completion.js',

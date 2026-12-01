@@ -253,6 +253,14 @@
   }
   .toast.show { opacity: 1; transform: translateY(0); }
   .toast.success { border-color: rgba(80,200,120,0.4); }
+  .batch-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 12px; }
+  .batch-bar .hint { color: var(--ink-faint); font-size: 12px; }
+  table.queue td.pick, table.queue th.pick { width: 34px; text-align: center; }
+  .flag { display: inline-block; margin: 2px 4px 0 0; padding: 1px 7px; border-radius: 999px; font-size: 11px; color: #E8C96E; border: 1px solid rgba(231,180,90,0.4); }
+  table.batch { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 8px; }
+  table.batch th { text-align: left; color: var(--ink-faint); font-weight: 500; font-size: 10.5px; letter-spacing: 0.06em; text-transform: uppercase; padding: 6px 6px; border-bottom: 1px solid var(--rule-strong); }
+  table.batch td { padding: 7px 6px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+  table.batch tr.blocked td { color: var(--ink-faint); }
   .toast.error   { border-color: rgba(231,90,90,0.4); }
 </style>
 </head>
@@ -306,7 +314,7 @@
 <script src="/transfer-proration.js"></script>
 <script>
 'use strict';
-const state = { items: [], total: 0, selectedId: null };
+const state = { items: [], total: 0, selectedId: null, picked: new Set() };
 const filters = { community_id: '', status: 'pending', q: '' };
 
 function $(id) { return document.getElementById(id); }
@@ -348,7 +356,7 @@ function toast(msg, kind) {
 async function api(method, path, body) {
   const opts = { method, headers: {} };
   if (body) { opts.headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(body); }
-  const r = await fetch(path, opts);
+  const r = await (window.staffFetch || fetch)(path, opts);   // the signed-in session (owner-only routes need it)
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status, body: data });
   return data;
@@ -392,9 +400,12 @@ async function loadQueue() {
       return;
     }
 
-    $('queueBody').innerHTML = `
+    const pickable = filters.status === 'pending';
+    for (const id of [...state.picked]) if (!state.items.some((i) => i.id === id && i.status === 'pending')) state.picked.delete(id);
+    $('queueBody').innerHTML = (pickable ? batchBarHtml() : '') + `
       <table class="queue">
         <thead><tr>
+          ${pickable ? '<th class="pick"><input type="checkbox" id="pickAll" title="Select all shown"></th>' : ''}
           <th>Property</th>
           <th>Current → Proposed Owner</th>
           <th>Source</th>
@@ -404,8 +415,9 @@ async function loadQueue() {
         <tbody>${state.items.map(rowHtml).join('')}</tbody>
       </table>`;
     $('queueBody').querySelectorAll('tbody tr').forEach((tr) => {
-      tr.addEventListener('click', () => loadDetail(tr.dataset.id));
+      tr.addEventListener('click', (e) => { if (e.target.closest('td.pick')) return; loadDetail(tr.dataset.id); });
     });
+    if (pickable) wireBatchBar();
   } catch (err) {
     $('queueBody').innerHTML = `<div class="empty-state"><h2>Couldn't load queue</h2><p>${escapeHtml(err.message)}</p></div>`;
   }
@@ -414,6 +426,7 @@ async function loadQueue() {
 function rowHtml(item) {
   return `
     <tr data-id="${item.id}" class="${state.selectedId === item.id ? 'active' : ''}">
+      ${filters.status === 'pending' ? `<td class="pick"><input type="checkbox" class="pick-box" data-id="${item.id}" ${state.picked.has(item.id) ? 'checked' : ''}></td>` : ''}
       <td>
         <strong>${escapeHtml(item.street_address || '—')}${item.unit ? ' #' + escapeHtml(item.unit) : ''}</strong>
         <span class="sub">${escapeHtml(item.community_name || '')}${item.vantaca_account_id ? ' · Acct ' + escapeHtml(item.vantaca_account_id) : ''}</span>
@@ -425,7 +438,8 @@ function rowHtml(item) {
       </td>
       <td>
         ${escapeHtml(item.source || '—')}
-        <span class="sub">${item.source_filename ? escapeHtml(item.source_filename) : ''}</span>
+        <span class="sub">${item.created_by_principal ? 'Prepared by ' + escapeHtml(preparerName(item.created_by_principal)) : (item.source_filename ? escapeHtml(item.source_filename) : '')}</span>
+        ${flagsHtml(item.review_flags)}
       </td>
       <td class="num">${fmtAge(item.age_days)}</td>
       <td>
@@ -497,6 +511,17 @@ function renderDetail(p) {
         <div class="src-line">Proposed: ${fmtDate(p.created_at)}${p.age_days ? ' · ' + fmtAge(p.age_days) + ' ago' : ''}</div>
       </div>
     </section>
+${p.created_by_principal ? `
+    <section>
+      <h3>Prepared by</h3>
+      <div class="source-info">
+        <div class="src-line">${escapeHtml(preparerName(p.created_by_principal))}${p.created_authority_id ? ' under standing authority <code>' + escapeHtml(String(p.created_authority_id).slice(0, 8)) + '</code>' : ''}</div>
+        ${p.created_authority_basis ? '<div class="src-line">Authority: ' + escapeHtml(p.created_authority_basis) + '</div>' : ''}
+        ${p.evidence ? '<div class="src-line">Evidence: <code>' + escapeHtml(p.evidence.kind || '') + '</code> ' + escapeHtml([p.evidence.instrument_number && ('instrument ' + p.evidence.instrument_number), p.evidence.recording_date && ('recorded ' + fmtDay(p.evidence.recording_date)), p.evidence.grantor && ('grantor ' + p.evidence.grantor), p.evidence.grantee && ('grantee ' + p.evidence.grantee), p.evidence.title_company].filter(Boolean).join(' · ')) + '</div>' : ''}
+        ${p.preparation_notes ? '<div class="src-line" style="white-space:pre-wrap">' + escapeHtml(p.preparation_notes) + '</div>' : ''}
+        ${flagsHtml(p.review_flags)}
+      </div>
+    </section>` : ''}
 
     ${!isPending ? `
       <section>
@@ -518,8 +543,8 @@ function renderDetail(p) {
           <label>Settlement date (closing date on the deed / closing statement)</label>
           <input type="date" id="settlementDate" value="${escapeHtml((p.effective_start_date || '').slice(0, 10))}" max="${todayLocal()}">
           <div id="settlementHint" style="font-size:12px;color:var(--ink-faint);margin:-4px 0 10px;"></div>
-          <label>Your name (audit trail)</label>
-          <input type="text" id="reviewedBy" placeholder="Your name">
+          ${aiPrepared(p) ? '<div style="font-size:12px;color:var(--ink-faint);margin:6px 0 0">Prepared by an AI teammate: only the owner approves it, signed in, and the approval is recorded as you.</div><input type="hidden" id="reviewedBy" value="owner">'
+            : '<label>Your name (audit trail)</label><input type="text" id="reviewedBy" placeholder="Your name">'}
           <label>Notes (optional for approve, required for reject)</label>
           <textarea id="decisionNotes" placeholder="e.g., Verified against deed records / Mistake in Vantaca, contacted owner / etc."></textarea>
           <div class="button-row">
@@ -533,6 +558,7 @@ function renderDetail(p) {
   `;
 
   if (isPending) {
+    state.detail = p;
     $('approveBtn').addEventListener('click', () => decide(p.id, 'approve'));
     $('rejectBtn').addEventListener('click', () => decide(p.id, 'reject'));
     // Approve stays unavailable until property, seller, buyer, settlement date and reviewer are all present.
@@ -549,6 +575,7 @@ function renderDetail(p) {
   }
 }
 
+function aiPrepared(p) { return String(p.created_by_principal || '').startsWith('ai-team:'); }
 function transferReady(p) {
   return !!(p.property_id && (p.current_contact_id || p.current_owner_name) && p.proposed_owner_name);
 }
@@ -581,6 +608,7 @@ async function decide(id, action, prorationFlags) {
 
   try {
     const body = { reviewed_by, notes: notes || null };
+    if (state.detail && state.detail.id === id && state.detail.fingerprint) body.fingerprint = state.detail.fingerprint;
     if (action === 'approve') {
       body.settlement_date = $('settlementDate').value;
       if (!body.settlement_date) { toast('Enter the settlement date first.', 'error'); btn.disabled = false; btn.textContent = '✓ Approve — apply ownership transition'; return; }
@@ -588,7 +616,7 @@ async function decide(id, action, prorationFlags) {
       Object.assign(body, prorationFlags || {});
     }
     const res = await api('POST', `/api/ownership-proposals/${id}/${action}`, body);
-    const nExc = res && Array.isArray(res.transfer_exceptions) ? res.transfer_exceptions.length : 0;
+    const nExc = res && Array.isArray(res.transfer_exceptions) ? res.transfer_exceptions.length : Number((res && res.transfer_exceptions_count) || 0);
     toast(action === 'approve'
       ? 'Transfer applied. Seller ends ' + fmtDay(res.seller_end_date) + ', buyer starts ' + fmtDay(res.settlement_date) + '.' + (nExc ? ' ' + nExc + ' item(s) need accounting review.' : '')
       : 'Proposal rejected.', 'success');
@@ -617,6 +645,103 @@ async function decide(id, action, prorationFlags) {
     btn.disabled = false;
     btn.textContent = action === 'approve' ? '✓ Approve — apply ownership transition' : 'Reject';
   }
+}
+
+// ----------------------------------------------------------------------------
+// Batch approval (Ed 2026-12-01): select several pending transfers, or every one from one preparation
+// batch, see what each approval will do, and confirm ONCE. The server applies each through
+// approve_ownership_proposal with its own approval record; one failure never blocks the others.
+// The signed-in owner only (the server refuses anyone else).
+// ----------------------------------------------------------------------------
+const FLAG_TEXT = {
+  seller_not_owner_of_record: 'Seller is not the owner of record',
+  seller_not_stated: 'Evidence names no seller',
+  buyer_not_grantee: 'Buyer is not the deed grantee',
+  buyer_matches_owner_of_record: 'Buyer looks like the current owner',
+};
+function preparerName(principal) {
+  const p = String(principal || '');
+  if (p.startsWith('ai-team:')) { const n = p.slice(8); return n.charAt(0).toUpperCase() + n.slice(1) + ' (AI teammate)'; }
+  return p.startsWith('user:') ? 'staff' : p;
+}
+function flagsHtml(flags) {
+  return (Array.isArray(flags) ? flags : []).map((f) => '<span class="flag">' + escapeHtml(FLAG_TEXT[f] || f) + '</span>').join('');
+}
+// Preparation batches: pending proposals one preparer made on one day.
+function prepGroups() {
+  const groups = new Map();
+  for (const i of state.items) {
+    if (i.status !== 'pending' || !i.created_by_principal) continue;
+    const k = i.created_by_principal + '|' + String(i.created_at || '').slice(0, 10);
+    if (!groups.has(k)) groups.set(k, { principal: i.created_by_principal, day: String(i.created_at || '').slice(0, 10), ids: [] });
+    groups.get(k).ids.push(i.id);
+  }
+  return [...groups.values()].filter((g) => g.ids.length >= 2);
+}
+function batchBarHtml() {
+  const g = prepGroups().map((x, n) => '<button type="button" class="secondary-btn" data-group="' + n + '">Approve all ' + x.ids.length + ' prepared by ' + escapeHtml(preparerName(x.principal)) + ' on ' + fmtDay(x.day) + '</button>').join('');
+  return '<div class="batch-bar"><button type="button" class="primary-btn" id="batchPicked" disabled>Review selected</button>' + g
+    + '<span class="hint">You see what each approval does, then confirm once. Each transfer gets its own approval record.</span></div>';
+}
+function wireBatchBar() {
+  const sync = () => { const b = $('batchPicked'); if (b) { b.disabled = !state.picked.size; b.textContent = state.picked.size ? 'Review ' + state.picked.size + ' selected' : 'Review selected'; } };
+  $('queueBody').querySelectorAll('.pick-box').forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) state.picked.add(cb.dataset.id); else state.picked.delete(cb.dataset.id); sync(); }));
+  const all = $('pickAll');
+  if (all) all.addEventListener('change', () => { $('queueBody').querySelectorAll('.pick-box').forEach((cb) => { cb.checked = all.checked; if (all.checked) state.picked.add(cb.dataset.id); else state.picked.delete(cb.dataset.id); }); sync(); });
+  const groups = prepGroups();
+  $('queueBody').querySelectorAll('[data-group]').forEach((b) => b.addEventListener('click', () => openBatch(groups[Number(b.dataset.group)].ids)));
+  if ($('batchPicked')) $('batchPicked').addEventListener('click', () => openBatch([...state.picked]));
+  sync();
+}
+function restampText(r) {
+  const x = r.rows_restamped || {}; const n = Number(x.ledger || 0) + Number(x.ar_charges || 0) + Number(x.ar_payments || 0);
+  return n ? n + ' (ledger ' + (x.ledger || 0) + ', charges ' + (x.ar_charges || 0) + ', payments ' + (x.ar_payments || 0) + ')' : '0';
+}
+function prorationText(r) {
+  const p = r.proration || {};
+  if (!p.applies) return 'None' + (p.text ? ' (' + p.text + ')' : '');
+  if (p.blocked) return 'Held for a person: ' + (p.text || '');
+  return 'Builder ' + pkgMoney(p.builder_adjustment_cents) + ', buyer ' + pkgMoney(p.homeowner_due_cents);
+}
+async function openBatch(ids) {
+  if (!ids || !ids.length) return;
+  state.selectedId = null;
+  $('shell').classList.add('detail-open');
+  const panel = $('detailPanel');
+  panel.style.display = '';
+  panel.innerHTML = '<div class="empty-state"><div class="loader"></div> Checking ' + ids.length + ' transfer' + (ids.length === 1 ? '' : 's') + '…</div>';
+  let sum;
+  try { sum = await api('POST', '/api/ownership-proposals/batch/summary', { ids }); }
+  catch (e) { panel.innerHTML = '<button class="close-detail" onclick="window.__closeOwnershipDetail()">×</button><div class="empty-state">' + escapeHtml(e.status === 403 ? 'Only the owner approves transfers in a batch.' : e.message) + '</div>'; return; }
+  const rows = sum.rows.map((r) => '<tr class="' + (r.blocked ? 'blocked' : '') + '">'
+    + '<td><strong>' + escapeHtml(r.address || r.proposal_id) + '</strong><div class="sub" style="color:var(--ink-faint)">' + escapeHtml(r.seller || '?') + ' <span class="arrow">→</span> ' + escapeHtml(r.buyer || '?') + '</div>'
+    + (r.prepared_by ? '<div style="font-size:11px;color:var(--ink-faint)">Prepared by ' + escapeHtml(preparerName(r.prepared_by)) + ' · ' + escapeHtml(r.source || '') + '</div>' : '') + flagsHtml(r.review_flags)
+    + (r.blocked ? '<div style="color:#E48A8A;font-size:12px;margin-top:4px">Not in this approval: ' + escapeHtml(r.blocked) + '</div>' : '') + '</td>'
+    + '<td>' + (r.blocked ? '' : fmtDay(r.seller_end)) + '</td><td>' + (r.blocked ? '' : fmtDay(r.buyer_start)) + '</td>'
+    + '<td>' + (r.blocked ? '' : restampText(r)) + '</td><td>' + (r.blocked ? '' : String(r.transfer_exceptions || 0)) + '</td>'
+    + '<td>' + escapeHtml(r.blocked ? '' : r.gl) + '</td><td>' + (r.blocked ? '' : String(r.grants_affected || 0)) + '</td><td>' + escapeHtml(r.blocked ? '' : prorationText(r)) + '</td></tr>').join('');
+  panel.innerHTML = '<button class="close-detail" onclick="window.__closeOwnershipDetail()">×</button><h2>Approve ' + sum.ready + ' transfer' + (sum.ready === 1 ? '' : 's') + '</h2>'
+    + '<p style="font-size:13px;color:var(--ink-soft)">Each transfer ends the seller\'s ownership the day before settlement and starts the buyer on the settlement date with a $0 opening balance. Rows dated on or after settlement stay on the seller and are listed for accounting review; nothing is moved to the buyer.</p>'
+    + '<table class="batch"><thead><tr><th>Property</th><th>Seller ends</th><th>Buyer starts</th><th>Rows re-stamped</th><th>Exceptions</th><th>GL</th><th>Portal grants</th><th>Proration</th></tr></thead><tbody>' + rows + '</tbody></table>'
+    + (sum.ready ? '<div class="button-row"><button class="primary-btn" id="batchConfirm">✓ Approve ' + sum.ready + ' transfer' + (sum.ready === 1 ? '' : 's') + '</button><button class="secondary-btn" onclick="window.__closeOwnershipDetail()">Cancel</button></div>' : '<p>Nothing here can be approved now.</p>')
+    + '<div id="batchResult" style="margin-top:12px;font-size:13px"></div>';
+  const btn = $('batchConfirm');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    btn.disabled = true; btn.innerHTML = '<span class="loader"></span> Approving ' + sum.ready + '…';
+    try {
+      const out = await api('POST', '/api/ownership-proposals/batch/approve', { ids, batch_fingerprint: sum.batch_fingerprint });
+      $('batchResult').innerHTML = '<p><b>' + out.approved + ' approved, ' + out.failed + ' not.</b></p><ul>' + out.results.map((r) => '<li>' + escapeHtml(r.address || r.proposal_id) + ': '
+        + (r.ok ? 'transferred (seller ends ' + fmtDay(r.seller_end_date) + (r.transfer_exceptions ? ', ' + r.transfer_exceptions + ' item(s) for accounting review' : '') + (r.error ? '; follow-up: ' + escapeHtml(r.error) : '') + ')' : 'NOT transferred: ' + escapeHtml(r.error || '')) + '</li>').join('') + '</ul>';
+      btn.textContent = 'Done';
+      state.picked.clear();
+      loadQueue();
+    } catch (e) {
+      btn.disabled = false; btn.textContent = '✓ Approve ' + sum.ready + ' transfer' + (sum.ready === 1 ? '' : 's');
+      $('batchResult').innerHTML = '<p>' + escapeHtml(e.message) + '</p>';
+      if (e.body && e.body.code === 'stale_batch') openBatch(ids);
+    }
+  });
 }
 
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }

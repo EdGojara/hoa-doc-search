@@ -9,7 +9,7 @@
 //   node --env-file=.env scripts/record_owner_chat_authorization.js \
 //     --session <session-id> --message <uuid> --quote "<exact words>" \
 //     --scope <accounting_runs|check_receipt_records|check_receipt_allocations|ap_autodraft_records|
-//              closing_packages|legal_posting_reversals|bedrock_invoice_ap_postings|delegated_authority_policy> \
+//              closing_packages|legal_posting_reversals|bedrock_invoice_ap_postings|delegated_authority_policy|ownership_transfers> \
 //     --items <json array or comma list> [--summary "..."] [--transcript <path>] [--max-age-hours 24]
 //   or, for a request that ALREADY exists, however it was delivered (migration 597):
 //     --session <id> --message <uuid> --quote "<exact words>" --request <request code, e.g. C509C918>
@@ -32,6 +32,8 @@
 //   legal_posting_reversals     [{ "posting_id": "...", "reason": "...", "reversal_date"?: "YYYY-MM-DD" }]
 //   bedrock_invoice_ap_postings [one Bedrock invoice id] (recording in the association's payables only, never payment)
 //   delegated_authority_policy  [{ "op": "grant"|"revoke", "persona", "action_class", ...row spec }]
+//   ownership_transfers         pending ownership_change_proposals ids (migration 625; at most 25; each item carries
+//                               the proposal's fingerprint, so a proposal changed afterwards is not applied)
 // The authorized_by email is the owner address from the owner config (lib/auth/owner_email), never typed here.
 // ============================================================================
 const fs = require('fs');
@@ -44,7 +46,7 @@ function args(argv) {
   const out = {}; for (let i = 2; i < argv.length; i++) { const a = argv[i]; if (!a.startsWith('--')) continue; const k = a.slice(2); const v = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true; out[k] = v; }
   return out;
 }
-const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'bedrock_invoice_ap_postings', 'delegated_authority_policy'];
+const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'bedrock_invoice_ap_postings', 'delegated_authority_policy', 'ownership_transfers'];
 
 function parseItems(raw) {
   if (!raw || raw === true) return [];
@@ -55,7 +57,7 @@ function parseItems(raw) {
 /** The identifiers the owner's words (or the question they answer) must name. */
 function refsOf(scope, items) {
   if (scope === 'delegated_authority_policy') return items.map((i) => String(i.action_class || ''));
-  return items.map((i) => (typeof i === 'string' ? i : i.run_id || i.receipt_id || i.invoice_id || i.posting_id || i.community_id || '')).map(String);
+  return items.map((i) => (typeof i === 'string' ? i : i.run_id || i.receipt_id || i.invoice_id || i.posting_id || i.proposal_id || i.community_id || '')).map(String);
 }
 
 /** Locate the transcript file for a session under ~/.claude/projects. */
@@ -130,6 +132,10 @@ async function createRequest(supabase, rpc, scope, items, { subject, summary, ow
     const ids = items.map((i) => (typeof i === 'string' ? i : i.invoice_id));
     if (ids.length !== 1 || !ids[0]) throw new Error('a Bedrock invoice authorization names exactly one invoice');
     return rpc('owner_authorization_request_bedrock_invoice_ap', { p_subject: subject, p_summary: summary, p_invoice_id: ids[0], p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  }
+  if (scope === 'ownership_transfers') {
+    const ids = items.map((i) => (typeof i === 'string' ? i : i.proposal_id));
+    return rpc('owner_authorization_request_ownership_transfers', { p_subject: subject, p_summary: summary, p_proposal_ids: ids, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
   }
   if (scope === 'delegated_authority_policy') return rpc('owner_authorization_request_policy', { p_subject: subject, p_summary: summary, p_items: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
   throw new Error(`unknown scope ${scope}`);
