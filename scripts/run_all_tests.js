@@ -201,6 +201,7 @@ const CHECKS = [
   'tests/sql/606_607_rec_links_e2e.mjs',                       // opening-item links (606) and attached recognition postings (607), through the tool (2026-11-29)
   'tests/sql/616_cutoff_release_e2e.mjs',                       // a one-month cutoff deferral's release attaches as its recognition (616), through the tool (2026-11-29)
   'tests/test_interest_catchup.js',
+  'tests/test_interest_posting_pause.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
