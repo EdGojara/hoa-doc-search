@@ -580,6 +580,7 @@ const CHECKS = [
   'tests/test_bank_rec_opening_links.js',    // opening-item links: pairing, carry-forward through the stored prior (2026-11-29)
   'tests/test_ap_vendor_change.js', // a posted bill moved to the right vendor by reversal + identical replacement (2026-12-01)
   'tests/test_ap_debit_card_never_check.js', // Amazon / debit-card bills are paid electronically, never a check (2026-12-01)
+  'tests/test_payment_controls.js', // every payment names who recorded it, its date, bank account and evidence; void never approves (migration 622, 2026-12-01)
   'tests/test_amazon_marketplace_vendor.js', // Amazon-billed orders -> the existing Amazon vendor; discounts are not credits (2026-12-01)
   'tests/test_ap_fee_and_vendor_credits.js', // fee guard on structured state; vendor credits through the engine (2026-11-29)
   'tests/test_bedrock_invoice_authorization_and_credit_memos.js', // one Bedrock invoice by owner authorization; append-only Bedrock credit memos (migration 614)

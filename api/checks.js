@@ -508,6 +508,9 @@ router.get('/accounts/:id/test-print', async (req, res) => {
 router.post('/run', express.json(), async (req, res) => {
   try {
     const b = req.body || {};
+    // Who runs the checks is the signed-in staff member, never the request body (migration 622 payment controls).
+    const actor = require('../lib/ap/payment_controls').staffActor(await getAuthedUser(req));
+    if (!actor) return res.status(403).json({ error: 'sign_in_required', detail: 'Sign in as staff to run checks.' });
 
     // Do not cut checks for a community whose financials are switched off, or
     // one we have stopped managing.
@@ -529,7 +532,7 @@ router.post('/run', express.json(), async (req, res) => {
 
     const run = await createCheckRun({
       community_id: b.community_id, bank_account_id: b.bank_account_id,
-      payment_date: b.payment_date, invoice_ids: b.invoice_ids, memo: b.memo, user: b.user || null,
+      payment_date: b.payment_date, invoice_ids: b.invoice_ids, memo: b.memo, actor,
     });
     // NewFirst checks in this run become Kat's Positive Pay task now (event-driven; never throws).
     const positive_pay = await require('../lib/accounting/positive_pay_submissions').syncKatTask(supabase, { reason: 'check_run' });
