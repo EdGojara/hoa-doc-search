@@ -44,10 +44,14 @@ console.log('test_portal_launch: ok');
   assert.strictEqual((await openPropertyIds(fake(null, { message: 'down' }), ['wv-lot'])).size, 0, 'lookup failure = closed');
   const fs = require('fs');
   const portal = fs.readFileSync(require('path').join(__dirname, '..', 'api', 'portal.js'), 'utf8');
-  assert.ok(portal.includes("const props = linked.filter((p) => isOpenCommunity(p.communities, user.id));"), 'every data route via resolveScopedProperty is gated');
-  assert.ok(/\.eq\('portal_user_id', portalUserId\)\s*\n\s*\.is\('revoked_at', null\);\s*\/\/ revoked access is no access/.test(portal), 'messages ignore revoked access');
+  assert.ok(portal.includes("const openProps = linked.filter((p) => isOpenCommunity(p.communities, user.id));"), 'every data route via resolveScopedProperty is gated');
+  // Messages: unrevoked grants, open association and current ownership, one shared helper (Ed 2026-12-01).
+  assert.ok(portal.includes("propertyIds = await require('../lib/portal/owner_access').portalPropertyIds(supabase, user);"), 'messages use the shared access check');
+  const oa = fs.readFileSync(require('path').join(__dirname, '..', 'lib', 'portal', 'owner_access.js'), 'utf8');
+  assert.ok(/\.eq\('portal_user_id', u\.id\)\.is\('revoked_at', null\)/.test(oa) && oa.includes('openPropertyIds(supabase, linked, u.id)'), 'messages ignore revoked access and closed associations');
   assert.ok(portal.includes("openPropertyIds(supabase, props.map((p) => p.id), user.id)"), '/me gates with the signed-in user (pilot)');
   assert.ok(portal.includes("isPilotUser(community, user.id)"), '/me opens the portal for a pilot user only');
-  assert.ok(portal.includes("openPropertyIds(supabase, linked, portalUserId)"), 'homeowner scope gates with the signed-in user (pilot)');
+  // The homeowner (messages) scope gates in lib/portal/owner_access.js portalPropertyIds, with the signed-in user (pilot).
+  assert.ok(oa.includes('openPropertyIds(supabase, linked, u.id)'), 'homeowner scope gates with the signed-in user (pilot)');
   console.log('test_portal_launch (server gate): ok');
 })().catch((e) => { console.error(e); process.exit(1); });
