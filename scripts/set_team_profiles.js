@@ -4,6 +4,7 @@
 //   node scripts/set_team_profiles.js            (dry run)
 //   node scripts/set_team_profiles.js --apply
 require('dotenv').config();
+const { mailboxUrl } = require('../lib/email/mailbox_guard');
 const g = require('../lib/email/graph_send');
 const CO = 'Bedrock Association Management';
 const TEAM = [
@@ -26,7 +27,7 @@ const APPLY = process.argv.includes('--apply');
     if(!mailbox){ console.log(`  ${persona}: no mailbox, skip`); continue; }
     if(!APPLY){ console.log(`  would set ${persona} -> ${title} · ${dept} · ${CO}`); continue; }
     try {
-      const r = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}`, {
+      const r = await fetch(`${mailboxUrl(mailbox, 'scripts/set_team_profiles.js')}`, {
         method:'PATCH', headers:{ Authorization:`Bearer ${token}`, 'Content-Type':'application/json' },
         body: JSON.stringify({ jobTitle:title, department:dept, companyName:CO }) });
       if(r.ok || r.status===204){ console.log(`  ✓ ${persona}: ${title}`); }

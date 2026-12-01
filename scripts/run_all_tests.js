@@ -77,6 +77,10 @@ const CHECKS = [
   // Production safety first: npm test refuses a production URL, children get no secrets,
   // verify:prod is read-only (Ed 2026-12-01).
   'tests/test_prod_test_guard.js',
+  // Mailbox access guard (Ed 2026-12-01): every Graph /users/{mailbox}/ URL goes through
+  // lib/email/mailbox_guard.js; the static check fails the build on a bypass.
+  'scripts/check_mailbox_guard.js',
+  'tests/test_mailbox_guard.js',
   'scripts/check_constraint_values.js',
   // AI decision layer — all OFFLINE/deterministic (no API): the router safety
   // gate, the ACC contract semantics, the six adjudicated ACC fixtures, the

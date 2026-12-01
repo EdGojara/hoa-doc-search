@@ -487,7 +487,8 @@ check('TESSA: a mailbox already on the team list is never registered a second ti
 });
 
 check('TESSA privacy + filing (static): her mailbox is not an ingest mailbox, and every reply she acts on is filed before she moves on', async () => {
-  const gs = fs.readFileSync(path.join(__dirname, '..', 'lib/email/graph_send.js'), 'utf8').replace(/\/\/.*$/gm, '');
+  // The mailbox constants moved verbatim to lib/email/mailboxes.js (graph_send re-exports them).
+  const gs = fs.readFileSync(path.join(__dirname, '..', 'lib/email/mailboxes.js'), 'utf8').replace(/\/\/.*$/gm, '');
   const block = gs.slice(gs.indexOf('const TEAM_INGEST_MAILBOXES'), gs.indexOf('];', gs.indexOf('const TEAM_INGEST_MAILBOXES')));
   assert.ok(block.length > 30 && !/TESSA|tessa@/i.test(block), 'TESSA_MAILBOX must stay out of TEAM_INGEST_MAILBOXES');
   const ti = fs.readFileSync(path.join(__dirname, '..', 'lib/ea/tessa_inbox.js'), 'utf8');
