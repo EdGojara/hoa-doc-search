@@ -1,6 +1,9 @@
 -- ============================================================================
 -- 628_lopf_quail_ridge_native_interest.sql  (Ed 2026-12-01)
 -- ----------------------------------------------------------------------------
+-- (1) Interest policy rows for Lakes of Pine Forest and Quail Ridge; (2) the standard calculation cutoff
+-- (prior_month_end) recorded on Canyon Gate's and Still Creek's existing rows.
+--
 -- Lakes of Pine Forest and Quail Ridge: trustEd-native late interest from the 8/1/2026 cutover
 -- (no interest policy row existed for either, so no interest has been calculated since then).
 --
@@ -18,9 +21,19 @@
 -- live, these rows let Kat PREPARE interest runs; every run stays prepared for the owner's own approval.
 -- auto_post stays false (no posting path reads it).
 --
--- Quail Ridge has no bank_reconciliation automation row: its interest runs are blocked
--- (payment_history_unverified) until one is configured, so interest is never charged on an
--- unverified payment history. Lakes of Pine Forest's bank reconciliation row already exists.
+-- Every interest run stays blocked until each account that receives homeowner payments (decided from
+-- evidence, lib/banking/homeowner_receiving_accounts) is reconciled for the prior month-end. For Quail Ridge
+-- those are its Operating account and QR CAP RSV (homeowner checks are deposited there); neither is set up
+-- for Kat's reconciliation yet (it has no bank_reconciliation automation row).
+--
+-- Standard cutoff, Ed Gojara 2026-12-01: "Standardize the interest calculation methodology across all
+-- associations using eligible outstanding assessment principal as of the preceding month-end, regardless
+-- of the actual execution date. Preserve each association's authorized interest rate and grace period.
+-- For December 1 interest, the calculation cutoff is November 30." Canyon Gate and Still Creek were the
+-- only rows calculating at the run date; they get calc_cutoff prior_month_end and nothing else changes
+-- (rate, grace, due offset, income account, closing sources and authority are kept). Waterview already
+-- has it. The engine also defaults to prior_month_end (lib/ar/monthly_interest cutoffFor), so a policy
+-- without calc_cutoff cannot silently differ; this records the standard on the rows themselves.
 --
 -- Changes no journal entry, ledger row or balance. Record ownership: workpaper (Bedrock configuration).
 -- ============================================================================
@@ -33,5 +46,12 @@ SELECT p.community_id::uuid, 'interest', true, false, p.settings::jsonb, 'Migrat
     ('a0000000-0000-4000-8000-000000000005', '{"rate_bps": 1200, "grace_days": 30, "due_offset_days": 0, "income_account_number": "4030", "calc_cutoff": "prior_month_end", "effective_from": "2026-08-01", "authority": "Ed Gojara 2026-12-01: \"For Quail Ridge, prepare the interest runs at the documented 12% annual rate beginning August 1, 2026.\" Grace 30 days: First Amendment (1995) 5(h)."}')
   ) AS p(community_id, settings)
 ON CONFLICT (community_id, process) DO NOTHING;
+
+UPDATE community_accounting_automation
+   SET settings = settings || '{"calc_cutoff": "prior_month_end", "calc_cutoff_authority": "Ed Gojara 2026-12-01: standardize on eligible assessment principal as of the preceding month-end, regardless of the execution date; rate and grace unchanged"}'::jsonb,
+       updated_by = 'Migration 628 (Ed 2026-12-01)'
+ WHERE community_id IN ('a0000000-0000-4000-8000-000000000003', 'a0000000-0000-4000-8000-000000000006')
+   AND process = 'interest'
+   AND settings->>'calc_cutoff' IS DISTINCT FROM 'prior_month_end';
 
 COMMIT;
