@@ -14,6 +14,10 @@ process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'x';
 const fs = require('fs');
 const path = require('path');
 const { Scheduler, jobGate } = require('../lib/scheduler');
+// The gate decides which accounts must be reconciled from evidence (lib/banking/homeowner_receiving_accounts, Ed
+// 2026-12-01). Synthetic here: both of community c1's accounts receive homeowner payments.
+const HRA = require.resolve('../lib/banking/homeowner_receiving_accounts');
+require.cache[HRA] = { id: HRA, filename: HRA, loaded: true, exports: { receivingAccounts: async () => ({ from: '2025-11-01', required: [{ id: 'ba1', label: 'Operating', reasons: ['test'] }, { id: 'ba2', label: 'Lockbox', reasons: ['test'] }], excluded: [] }) } };
 const R = require('../lib/accounting/monthly_runs');
 const W = require('../lib/banking/positive_pay_watch');
 const src = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
@@ -100,29 +104,38 @@ const quiet = { log() {}, warn() {}, error() {} };
     check('nothing was written for any of them', !db.T.accounting_runs.length && !db.T.accounting_run_events.length);
   }
   const rec = src('api/bank_rec.js');
-  check('wired: both statement upload routes call Kat and the Positive Pay watch after the import is saved', (rec.match(/await afterStatementImported\(/g) || []).length === 2 && /onStatementImported\(supabase/.test(rec) && /positive_pay_watch'\)\.tick\(\{ supabase \}\)/.test(rec));
+  const ke = src('lib/banking/kat_events.js');
+  check('wired: both statement upload routes call Kat and the Positive Pay watch after the import is saved', (rec.match(/await afterStatementImported\(/g) || []).length === 2 && /kat_events'\)\.afterStatementImported\(supabase/.test(rec) && /onStatementImported\(supabase/.test(ke) && /positive_pay_watch'\)\.tick\(\{ supabase \}\)/.test(ke));
+  // Ed 2026-12-01: the Statement Tracker upload and smart upload wake Kat too (both go through finalizeStatementImport).
+  check('wired: the Statement Tracker uploads wake Kat through the same event', /kat_events'\)\.afterStatementImported\(supabase, \{ bank_account_id: ba\.id, statement_period_end: periodEnd \}\)/.test(src('api/checks.js')));
+  check('wired: payout contents and a recorded check wake Kat (receipts recorded)', /kat_events'\)\.afterReceiptsRecorded\(/.test(rec) && /kat_events'\)\.afterReceiptsRecorded\(/.test(src('lib/payments/check_receipts.js')));
 
   console.log('approved bank reconciliation refreshes the interest run it unblocks');
   {
     const blocked = { id: 'int1', community_id: 'c1', process: 'interest', status: 'prepared', period_month: '2026-11-01', run_date: '2026-11-01', preview: {}, exceptions: [{ code: 'bank_not_reconciled', severity: 'blocking' }] };
     const auto = { community_id: 'c1', process: 'bank_reconciliation', enabled: true, settings: { bank_account_ids: ['ba1', 'ba2'] } };
-    const db = fakeDb({ accounting_runs: [blocked], community_accounting_automation: [auto], bank_reconciliations: [{ id: 'rec1', community_id: 'c1', bank_account_id: 'ba1', period_end: '2026-10-31', status: 'reconciled', difference_cents: 0 }] });
-    const r1 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-10-31', logger: quiet });
-    check('one of two accounts reconciled: the interest run is left as it is', !r1.refreshed.length && r1.waiting_on_accounts === 1 && blocked.status === 'prepared');
-    const r2 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-09-30', logger: quiet });
+    const interestAuto = { community_id: 'c1', process: 'interest', enabled: true, settings: {} };
+    const lr = { latestReceiptDate: async () => '2026-10-30' };
+    const db = fakeDb({ accounting_runs: [blocked], community_accounting_automation: [auto, interestAuto], bank_reconciliations: [{ id: 'rec1', community_id: 'c1', bank_account_id: 'ba1', period_end: '2026-10-31', status: 'reconciled', difference_cents: 0 }] });
+    const r1 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-10-31', logger: quiet, ...lr });
+    check('one of two accounts reconciled: the interest run is left as it is (its own gate still blocks)', !r1.refreshed.length && r1.still_blocked.some((x) => (x.blocking || []).includes('bank_not_reconciled')) && blocked.status === 'prepared', JSON.stringify(r1));
+    const r2 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-09-30', logger: quiet, ...lr });
     check('a different month-end does not touch the November run', !r2.refreshed.length && blocked.status === 'prepared');
     db.T.bank_reconciliations.push({ id: 'rec2', community_id: 'c1', bank_account_id: 'ba2', period_end: '2026-10-31', status: 'reconciled', difference_cents: 0 });
-    const r3 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-10-31', logger: quiet });
+    const r3 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-10-31', logger: quiet, ...lr });
     const ev = db.T.accounting_run_events.find((e) => e.run_id === 'int1' && e.event === 'superseded');
-    check('all accounts reconciled: Kat refreshes the blocked interest run (supersede, then prepare again)', r3.refreshed.length === 1 && r3.refreshed[0].from === 'int1' && blocked.status === 'superseded' && ev && /approved bank reconciliation for 2026-10-31/.test(ev.actor));
-    const clean = fakeDb({ accounting_runs: [{ ...blocked, id: 'int2', status: 'prepared', exceptions: [{ code: 'other', severity: 'warning' }] }], community_accounting_automation: [auto] });
-    const r4 = await R.onBankReconciled(clean, { community_id: 'c1', period_end: '2026-10-31', logger: quiet });
-    check('an interest run not waiting on the bank is never refreshed', !r4.refreshed.length && clean.T.accounting_runs[0].status === 'prepared');
+    check('all accounts reconciled: Kat refreshes the blocked interest run (supersede, then prepare again)', r3.refreshed.length === 1 && r3.refreshed[0].from === 'int1' && blocked.status === 'superseded' && ev && /bank reconciliation for 2026-10-31 was posted/.test(ev.actor), JSON.stringify(r3));
+    const clean = fakeDb({ accounting_runs: [{ ...blocked, id: 'int2', status: 'prepared', exceptions: [{ code: 'period_closed', severity: 'blocking' }] }], community_accounting_automation: [auto, interestAuto] });
+    const r4 = await R.onBankReconciled(clean, { community_id: 'c1', period_end: '2026-10-31', logger: quiet, ...lr });
+    check('an interest run blocked by something other than the payment history is never refreshed', !r4.refreshed.length && clean.T.accounting_runs[0].status === 'prepared');
   }
   const runsSrc = src('lib/accounting/monthly_runs.js');
   // Keyed on the computed standing (Ed 2026-11-21): an approval is not a reconciliation.
-  check('wired: approving a bank run whose standing is Reconciled calls onBankReconciled after it is marked posted, outside the posting failure path',
-    /'posted', KAT, result\);[\s\S]{0,400}run\.process === 'bank_reconciliation' && result\.standing === 'reconciled'[\s\S]{0,200}onBankReconciled\(/.test(runsSrc));
+  // Ed 2026-12-01: every posted bank reconciliation wakes interest; the run's own gate decides (a balanced month with
+  // carried open items verifies the history even though its standing is not Reconciled).
+  check('wired: posting any bank run calls onBankReconciled after it is marked posted, outside the posting failure path',
+    /'posted', KAT, result\);[\s\S]{0,600}if \(run\.process === 'bank_reconciliation'\) \{[\s\S]{0,200}onBankReconciled\(/.test(runsSrc));
+  check('the wake uses the run gate (paymentHistoryGate), not the standing label', /async function wakeInterest[\s\S]{0,3000}paymentHistoryGate\(supabase/.test(runsSrc));
   check('the refresh path never approves or posts', !/approveAndPost\(|postInterest\(/.test(runsSrc.slice(runsSrc.indexOf('async function onBankReconciled'), runsSrc.indexOf('async function onBankReconciled') + 2500)));
 
   console.log('Positive Pay: arrival and cutoff slots');

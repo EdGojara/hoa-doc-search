@@ -1,0 +1,127 @@
+{
+  "migration": "631_routine_correspondence_and_provenance.sql",
+  "summary": "Ed Gojara 2026-12-01. (A) Standing authority for routine business correspondence: one delegated_authorities row per teammate (amanda, kat, emma, annie, reese, tessa), action_class routine_correspondence v1, role scope in conditions. Teammates send acknowledgments, status updates, information requests, follow-ups, scheduling and vendor coordination from their own mailbox without Ed's approval; financial and contractual commitments, sensitive disclosures, bank files and attachments, credentials, legal notices and anything that executes a transaction are held for approval by the deterministic screen in code. Claire, Miranda, Paige and the rest are not granted. (B) One provenance model: ENUM work_provenance (teammate_independent, teammate_with_human_approval, claude_code_assisted, claude_code_direct, unknown_external_to_pipeline); nullable provenance columns on outbound_email_drafts and audit_events (no backfill); append-only record_provenance_notes for correcting notes (originals are never edited). No email is sent; no ledger, GL, balance, payment or existing row changes.",
+  "requires": [
+    "596_delegated_authority.sql",
+    "617_ai_actor_audit_identity.sql"
+  ],
+  "preflight": [
+    {
+      "name": "596 is applied: delegated_authorities exists",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'delegated_authorities' AND relkind = 'r'",
+      "expect": 1
+    },
+    {
+      "name": "no routine_correspondence authority exists yet",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence'",
+      "expect": 0
+    },
+    {
+      "name": "the provenance type does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_type WHERE typname = 'work_provenance'",
+      "expect": 0
+    },
+    {
+      "name": "the notes table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'record_provenance_notes'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "TYPE work_provenance (5 values).",
+    "outbound_email_drafts.provenance and audit_events.provenance added (nullable, no backfill).",
+    "record_provenance_notes created: append-only (UPDATE, DELETE, TRUNCATE rejected), RLS on, service_role SELECT and INSERT only.",
+    "delegated_authorities: 6 rows added (routine_correspondence v1 for amanda, kat, emma, annie, reese, tessa)."
+  ],
+  "objects": {
+    "added": [
+      "column:audit_events.provenance",
+      "column:outbound_email_drafts.provenance",
+      "column:record_provenance_notes.author",
+      "column:record_provenance_notes.created_at",
+      "column:record_provenance_notes.evidence",
+      "column:record_provenance_notes.id",
+      "column:record_provenance_notes.mailbox",
+      "column:record_provenance_notes.note",
+      "column:record_provenance_notes.provenance",
+      "column:record_provenance_notes.recorded_provenance",
+      "column:record_provenance_notes.subject_id",
+      "column:record_provenance_notes.subject_table",
+      "constraint:record_provenance_notes.record_provenance_notes_author_check",
+      "constraint:record_provenance_notes.record_provenance_notes_evidence_check",
+      "constraint:record_provenance_notes.record_provenance_notes_mailbox_shape",
+      "constraint:record_provenance_notes.record_provenance_notes_note_check",
+      "constraint:record_provenance_notes.record_provenance_notes_pkey",
+      "constraint:record_provenance_notes.record_provenance_notes_subject_id_check",
+      "constraint:record_provenance_notes.record_provenance_notes_subject_table_check",
+      "function:record_provenance_notes_append_only",
+      "index:idx_record_provenance_notes_subject",
+      "index:record_provenance_notes_pkey",
+      "index:uq_record_provenance_notes_once",
+      "table:record_provenance_notes",
+      "trigger:record_provenance_notes.trg_record_provenance_notes_append_only",
+      "trigger:record_provenance_notes.trg_record_provenance_notes_no_truncate",
+      "type:work_provenance"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "delegated_authorities": 6
+  },
+  "protected": [
+    {
+      "table": "outbound_email_drafts",
+      "order_by": "id"
+    },
+    {
+      "table": "audit_events",
+      "order_by": "id"
+    },
+    {
+      "table": "authorization_events",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    },
+    {
+      "table": "email_messages",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "six active routine_correspondence authorities, granted by this migration",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence' AND version = 1 AND revoked_at IS NULL AND superseded_at IS NULL AND granted_via = '631_routine_correspondence_and_provenance.sql' AND persona IN ('amanda', 'kat', 'emma', 'annie', 'reese', 'tessa')",
+      "expect": 6
+    },
+    {
+      "name": "no front-office, enforcement or board teammate holds it",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence' AND persona IN ('claire', 'miranda', 'paige')",
+      "expect": 0
+    },
+    {
+      "name": "the provenance type has exactly the five values",
+      "sql": "SELECT count(*)::int FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid WHERE t.typname = 'work_provenance' AND e.enumlabel IN ('teammate_independent', 'teammate_with_human_approval', 'claude_code_assisted', 'claude_code_direct', 'unknown_external_to_pipeline')",
+      "expect": 5
+    },
+    {
+      "name": "both provenance columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND column_name = 'provenance' AND table_name IN ('outbound_email_drafts', 'audit_events')",
+      "expect": 2
+    },
+    {
+      "name": "no existing row was given a provenance",
+      "sql": "SELECT ((SELECT count(*) FROM outbound_email_drafts WHERE provenance IS NOT NULL) + (SELECT count(*) FROM audit_events WHERE provenance IS NOT NULL))::int",
+      "expect": 0
+    },
+    {
+      "name": "the notes table is append-only and server-only",
+      "sql": "SELECT ((SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_record_provenance_notes_append_only', 'trg_record_provenance_notes_no_truncate') AND tgenabled = 'O') = 2 AND has_table_privilege('service_role', 'record_provenance_notes', 'INSERT') AND NOT has_table_privilege('service_role', 'record_provenance_notes', 'UPDATE') AND NOT has_table_privilege('authenticated', 'record_provenance_notes', 'SELECT'))::int",
+      "expect": 1
+    }
+  ],
+  "reload_schema": true
+}

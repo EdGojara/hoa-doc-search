@@ -104,7 +104,7 @@ const v2Raw = (over = {}) => ({
   const g2 = billingGates({ opts: { ...base0(), 'notice-text': undefined }, community: comm(), budget: { status: 'approved' }, lockbox: { bank: 'Test', association_code: '1' }, announcementRaw: v2Raw() });
   check('v2: final gates pass without fee configuration; notice from the announcement', !g2.blockers.length && /delinquent if not paid when due/.test(g2.noticeText), g2.blockers.join('; '));
 }
-function base0() { return { year: '2027', 'rate-cents': '71900', due: '2027-01-01', 'notice-text': 'Due when due.' }; }
+function base0() { return { year: '2027', 'rate-cents': '71900', due: '2027-01-01', cutoff: '2026-12-01', 'notice-text': 'Due when due.' }; }
 
 console.log('\nPreview watermark');
 const marks = (phHtml.match(/<div class="sample">PREVIEW - NOT FOR MAILING<\/div>/g) || []).length;
@@ -112,7 +112,22 @@ check('PREVIEW watermark on every page (announcement and statement)', marks === 
 check('no watermark in a final render', !/class="sample"/.test(html));
 
 console.log('\nRun gates');
-const base = { year: '2027', 'rate-cents': '71900', due: '2027-01-01', 'notice-text': 'Due when due.' };
+const base = { year: '2027', 'rate-cents': '71900', due: '2027-01-01', cutoff: '2026-12-01', 'notice-text': 'Due when due.' };
+// Balance cutoff (Ed 2026-12-01): a final run needs one, it is carried to every statement, and a preview may omit it.
+{
+  const { cutoff, ...noCut } = base;
+  const nc = billingGates({ opts: noCut, community: comm(), budget: { status: 'approved' }, lockbox: { bank: 'Test', association_code: '1' } });
+  check('final: refused without a balance cutoff', nc.blockers.some((b) => /--cutoff/.test(b)), JSON.stringify(nc.blockers));
+  const pv = billingGates({ opts: { ...noCut, preview: true }, community: comm(), budget: { status: 'approved' }, lockbox: { bank: 'Test', association_code: '1' } });
+  check('preview: a cutoff is optional', !pv.blockers.some((b) => /--cutoff/.test(b)));
+  const bad = billingGates({ opts: { ...base, cutoff: '12/1/2026' }, community: comm(), budget: { status: 'approved' }, lockbox: { bank: 'Test', association_code: '1' } });
+  check('a malformed cutoff is refused', bad.blockers.some((b) => /--cutoff must be YYYY-MM-DD/.test(b)));
+  const ok = billingGates({ opts: base, community: comm(), budget: { status: 'approved' }, lockbox: { bank: 'Test', association_code: '1' } });
+  check('the cutoff is carried to the billing', ok.billing.balance_cutoff === '2026-12-01');
+  const html = AS.renderStatementHTML({ ...stmt(), balance_cutoff: '2026-12-01' });
+  check('the statement prints the balance cutoff date', /Balance as of 12\/1\/2026\. Later activity is not shown\./.test(html));
+  check('without a cutoff the statement prints no cutoff line', !/Balance as of/.test(AS.renderStatementHTML(stmt())));
+}
 const lb = { bank: 'Test', association_code: '1' };
 let g = billingGates({ opts: base, community: comm(), budget: { status: 'draft' }, lockbox: lb });
 check('final: no confirmed rate and a draft budget refuses', g.blockers.some((b) => /budget is draft/.test(b)), g.blockers.join('; '));

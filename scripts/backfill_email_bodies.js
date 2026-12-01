@@ -28,9 +28,13 @@
 //   node scripts/backfill_email_bodies.js --dry-run
 //   node scripts/backfill_email_bodies.js
 //   node scripts/backfill_email_bodies.js --mailbox info@bedrocktx.com
+//
+// Company archive mailboxes are read-only (owner decision 2026-12-01): rows filed under
+// one are read through lib/email/archive_reader (screened, audited) and only with
+// --actor-user-id <your user_profiles id>; other mailboxes not allowed are skipped.
 // ============================================================================
 require('dotenv').config();
-const { mailboxUrl } = require('../lib/email/mailbox_guard');
+const { mailboxUrl, isMailboxAllowed, isReadOnlyMailbox } = require('../lib/email/mailbox_guard');
 const { getToken, isConfigured } = require('../lib/email/graph_send');
 const { htmlToText } = require('../lib/email/graph_attachments');
 const { createClient } = require('@supabase/supabase-js');
@@ -47,6 +51,9 @@ function argValue(name) {
   return null;
 }
 const ONLY = argValue('mailbox');
+// Reading a company archive (read-only) needs the person running this script, by their
+// user_profiles id: the archive reader audits every read under that person.
+const ACTOR = argValue('actor-user-id');
 
 /** Same derivation as mapGraphMessage — one shape of body text, not two. */
 function bodyTextOf(m) {
@@ -85,6 +92,29 @@ async function emptyRowsByMailbox() {
     by.get(r.mailbox).push(r);
   }
   return { by, scanned: rows.length };
+}
+
+// A company archive (read-only): through lib/email/archive_reader only, so every read is
+// GET-only, screened (privileged and sensitive mail stays empty) and audited under ACTOR.
+async function backfillArchive(mailbox, rows) {
+  const { createArchiveReader } = require('../lib/email/archive_reader');
+  const reader = createArchiveReader({ supabase, actor: { userId: ACTOR }, job: 'scripts/backfill_email_bodies.js', purpose: ['follow_ups'] });
+  const wanted = new Map(rows.map((r) => [r.internet_message_id, r]));
+  const oldest = rows.map((r) => r.received_at).filter(Boolean).sort()[0];
+  const since = oldest ? new Date(new Date(oldest).getTime() - 864e5).toISOString() : null;
+  const res = await reader.list(mailbox, { sinceISO: since, top: 50, max: Math.min(5000, rows.length * 5 + 50) });
+  let filled = 0, stillEmpty = 0;
+  for (const m of res.messages) {
+    const row = wanted.get(m.internetMessageId); if (!row) continue;
+    wanted.delete(m.internetMessageId);
+    const text = bodyTextOf(m);
+    if (!text) { stillEmpty++; continue; }
+    if (DRY) { filled++; continue; }
+    const { error } = await supabase.from('email_messages').update({ body_full: text }).eq('id', row.id);
+    if (error) { console.warn(`  ! update ${row.id} failed: ${error.message}`); continue; }
+    filled++;
+  }
+  return { filled, stillEmpty, screened: res.screen.excluded, notFound: wanted.size };
 }
 
 async function backfillMailbox(mailbox, rows) {
@@ -128,13 +158,23 @@ async function backfillMailbox(mailbox, rows) {
 
 (async () => {
   if (!isConfigured()) { console.error('graph_not_configured — set GRAPH_* env vars'); process.exit(1); }
+  // Only allowed mailboxes are ever read (lib/email/mailbox_guard). The archive mailboxes
+  // were removed by owner decision 2026-12-01: naming one is refused before any Graph call.
+  if (ONLY && !isMailboxAllowed(ONLY) && !isReadOnlyMailbox(ONLY)) { console.error(`refused: ${ONLY} is not an allowed mailbox. Nothing was read.`); process.exit(1); }
   const { by, scanned } = await emptyRowsByMailbox();
   const repairable = [...by.values()].reduce((n, v) => n + v.length, 0);
   console.log(`${scanned} rows with no body; ${repairable} of them are in a Graph mailbox`
     + (ONLY ? ` (filtered to ${ONLY})` : '') + (DRY ? '  [DRY RUN]' : ''));
 
-  const totals = { filled: 0, stillEmpty: 0, notFound: 0 };
+  const totals = { filled: 0, stillEmpty: 0, notFound: 0, skipped: 0 };
   for (const [mailbox, rows] of by.entries()) {
+    if (isReadOnlyMailbox(mailbox)) {
+      if (!ACTOR) { totals.skipped += rows.length; console.log(`  ${mailbox}: SKIPPED ${rows.length} row(s), archive reads need --actor-user-id (no Graph call made)`); continue; }
+      try { const s = await backfillArchive(mailbox, rows); totals.filled += s.filled; totals.stillEmpty += s.stillEmpty; totals.notFound += s.notFound; totals.skipped += s.screened; console.log(`${s.filled} filled, ${s.screened} screened out (left empty), ${s.notFound} not found`); }
+      catch (e) { console.log(`FAILED: ${e.message}`); }
+      continue;
+    }
+    if (!isMailboxAllowed(mailbox)) { totals.skipped += rows.length; console.log(`  ${mailbox}: SKIPPED ${rows.length} row(s), mailbox not allowed (no Graph call made)`); continue; }
     process.stdout.write(`  ${mailbox}: ${rows.length} to repair ... `);
     try {
       const s = await backfillMailbox(mailbox, rows);
@@ -144,6 +184,6 @@ async function backfillMailbox(mailbox, rows) {
       console.log(`FAILED: ${e.message}`);
     }
   }
-  console.log(`\ntotal: ${totals.filled} filled, ${totals.stillEmpty} genuinely empty, ${totals.notFound} not found`);
+  console.log(`\ntotal: ${totals.filled} filled, ${totals.stillEmpty} genuinely empty, ${totals.notFound} not found, ${totals.skipped} skipped (mailbox not allowed)`);
   if (totals.notFound) console.log('  "not found" is normal for mail deleted or moved out of the mailbox since ingest.');
 })().catch((e) => { console.error('backfill failed:', e.message); process.exit(1); });

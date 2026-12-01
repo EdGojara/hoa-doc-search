@@ -355,6 +355,8 @@ async function finalizeStatementImport(ba, ex, file, monthHint) {
     }
   } catch (e) { console.warn('[stmt-tracker] rec upsert skipped:', e.message); }
 
+  // Kat wakes on every statement upload path (Ed 2026-12-01), not only the Bank Rec one.
+  if (periodEnd) extra.kat = await require('../lib/banking/kat_events').afterStatementImported(supabase, { bank_account_id: ba.id, statement_period_end: periodEnd });
   return { month: monthKey, ...extra };
 }
 

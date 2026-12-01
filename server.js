@@ -1191,6 +1191,8 @@ app.use('/api/community-photos', communityPhotosRouter);
 
 const newslettersRouter = require('./api/newsletters');
 app.use('/api/newsletters', newslettersRouter);
+// Company archive, READ-ONLY for staff (Ed 2026-12-01): screened, purpose-bound, audited.
+app.use('/api/archive', require('./api/archive'));
 
 const masterPlanSubmissionsRouter = require('./api/master_plan_submissions');
 app.use('/api/master-plan-submissions', masterPlanSubmissionsRouter);
@@ -1373,6 +1375,9 @@ app.get('/admin/lockbox', (req, res) => {
 app.get('/admin/journal-register', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'journal-register.html'));
 });
+app.get('/admin/statement-runs', (req, res) => {
+  res.sendFile(require('path').join(__dirname, 'public', 'statement-runs.html'));
+});
 app.get('/admin/statements', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'statements.html'));
 });
@@ -1518,6 +1523,8 @@ app.use('/api/welcome', welcomePacketsRouter);
 const checksRouter = require('./api/checks');
 app.use('/api/checks', checksRouter);
 app.use('/api/statements', require('./api/statements'));
+// Statement runs (Ed 2026-12-01, migration 629): mailing holds, builds, the owner's approval package, release record.
+app.use('/api/statement-runs', require('./api/statement_runs'));
 
 const assessmentProrationRouter = require('./api/assessment_proration');
 app.use('/api/assessment-proration', assessmentProrationRouter);

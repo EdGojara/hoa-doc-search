@@ -81,6 +81,7 @@ const CHECKS = [
   // lib/email/mailbox_guard.js; the static check fails the build on a bypass.
   'scripts/check_mailbox_guard.js',
   'tests/test_mailbox_guard.js',
+  'tests/test_archive_read_only.js',
   'scripts/check_constraint_values.js',
   // AI decision layer — all OFFLINE/deterministic (no API): the router safety
   // gate, the ACC contract semantics, the six adjudicated ACC fixtures, the
@@ -151,7 +152,9 @@ const CHECKS = [
   'tests/test_owner_display_name.js',
   'tests/test_owner_name_parse.js',        // the one Vantaca owner-name parser + every importer that uses it
   'tests/test_homeowner_descriptions.js',   // homeowner-facing ledger labels (display only), statement + portal
+  'tests/test_run_provenance.js',        // every accounting run names who prepared it; Kat prepares missed-month interest (Ed 2026-12-01)
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
+  'tests/test_statement_runs.js',          // statement runs in trustEd: holds, cutoff, owner-only approval, release after approval (Ed 2026-12-01)
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',
   'tests/test_legal_review_data.js',
@@ -207,8 +210,13 @@ const CHECKS = [
   'tests/sql/616_cutoff_release_e2e.mjs',                       // a one-month cutoff deferral's release attaches as its recognition (616), through the tool (2026-11-29)
   'tests/sql/627_reese_pending_transfers_e2e.mjs',              // Reese prepares pending transfers (617 + 627, 625 superseded); a person approves, in app or verified chat (2026-12-01)
   'tests/sql/626_owner_of_record_corrections_e2e.mjs',            // owner-of-record corrections: propose, owner authorization, apply, invariants (2026-12-01)
+  'tests/sql/628_interest_policy_rows_e2e.mjs',                  // 628 interest policy rows through the apply tool: net +2 rows (2 inserts, 2 updates in place) (2026-12-01)
+  'tests/sql/630_owner_of_record_correction_sets_e2e.mjs',          // owner-of-record correction sets: a swap applied atomically under one owner authorization (2026-12-01)
+  'tests/sql/632_qr_interest_ten_percent_e2e.mjs',               // 632 Quail Ridge interest 12% -> 10% through the apply tool: net 0 rows, other rows unchanged (2026-12-01)
   'tests/test_interest_catchup.js',
   'tests/test_interest_posting_pause.js',
+  'tests/test_interest_unidentified_receipts.js',
+  'tests/test_receipt_accounts_scope.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
@@ -359,6 +367,7 @@ const CHECKS = [
   'tests/test_tessa_bounced_address.js',
   'tests/test_transfer_proration.js',
   'tests/test_transfer_package.js',
+  'tests/test_transfer_batch.js',                                // batch approval of pending transfers + Reese prepares (625, 2026-12-01)
   'tests/test_transfer_sale_sync.js',
   'tests/test_resale_closing_package.js',
   'tests/test_closing_completion.js',
@@ -417,6 +426,7 @@ const CHECKS = [
   'tests/sql/469_payment_rehearsal.mjs',
   'tests/test_migrations_superseded.js',   // Superseded migrations are never pending or applied (2026-11-28)
   'tests/sql/469_apply_one_e2e.mjs',
+  'tests/sql/631_apply_one_e2e.mjs',
   'tests/sql/473_apply_one_e2e.mjs',
   'tests/sql/474_apply_one_e2e.mjs',
   'tests/sql/475_apply_one_e2e.mjs',
@@ -488,6 +498,7 @@ const CHECKS = [
   'scripts/check_migration_immutability.js',
   'scripts/check_migration_checks.js',
   'tests/sql/apply_one_rehearsal.mjs',
+  'tests/test_apply_one_snapshot.js',   // the apply runs in one REPEATABLE READ snapshot (630 attempt 3726d48a, 2026-12-01)
   'tests/test_tb_drilldown.js',
   'tests/sql/tb_drilldown_rehearsal.mjs',
   'tests/test_je_transaction_summary.js',

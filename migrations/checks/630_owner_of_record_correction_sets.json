@@ -1,0 +1,131 @@
+{
+  "migration": "630_owner_of_record_correction_sets.sql",
+  "summary": "Extends migration 626 to corrections that must happen together on several lots (e.g. two households recorded on each other's lots). A correction SET of 2 to 10 member corrections on distinct lots of one association is proposed (each member through the 626 propose function, then dry-run together in order and rolled back), put to the owner as ONE owner_authorizations request (scope owner_of_record_corrections, one fingerprint over every member), and applied by owner_of_record_correction_set_apply only with the owner's in-app or verified-chat authorization of exactly that set: every member through the 626 execute function in one transaction, all or nothing; a re-run is a no-op. Ledger rows are never moved between lots or owners. 626's single-correction request function is replaced (changed) only to refuse a member of a live set. One new append-only table, owner_of_record_correction_sets. No rows change.",
+  "requires": [
+    "626_owner_of_record_corrections.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the sets table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'owner_of_record_correction_sets' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "626 is applied (its apply and execute functions exist)",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_of_record_correction_apply', 'owner_of_record_correction_execute')",
+      "expect": 2
+    }
+  ],
+  "expected_changes": [
+    "Adds table owner_of_record_correction_sets (RLS on, service_role SELECT only; written only by its functions; no delete) and its guard trigger.",
+    "Adds functions: set propose, set dry run, set request, set apply, set withdraw and the set fingerprint (service_role); the set preview is internal.",
+    "owner_authorization_request_owner_of_record_correction is REPLACED (changed, not added): unchanged except that it refuses a correction that belongs to a live set.",
+    "No rows are added, removed or changed."
+  ],
+  "objects": {
+    "added": [
+      "column:owner_of_record_correction_sets.applied_at",
+      "column:owner_of_record_correction_sets.applied_by",
+      "column:owner_of_record_correction_sets.authorization_id",
+      "column:owner_of_record_correction_sets.community_id",
+      "column:owner_of_record_correction_sets.correction_ids",
+      "column:owner_of_record_correction_sets.id",
+      "column:owner_of_record_correction_sets.idempotency_key",
+      "column:owner_of_record_correction_sets.planned",
+      "column:owner_of_record_correction_sets.proposed_at",
+      "column:owner_of_record_correction_sets.proposed_by",
+      "column:owner_of_record_correction_sets.proposed_by_kind",
+      "column:owner_of_record_correction_sets.proposed_by_name",
+      "column:owner_of_record_correction_sets.reason",
+      "column:owner_of_record_correction_sets.status",
+      "column:owner_of_record_correction_sets.withdrawn_at",
+      "column:owner_of_record_correction_sets.withdrawn_by",
+      "column:owner_of_record_correction_sets.withdrawn_reason",
+      "constraint:owner_of_record_correction_sets.oor_sets_applied_shape",
+      "constraint:owner_of_record_correction_sets.oor_sets_idempotency",
+      "constraint:owner_of_record_correction_sets.oor_sets_members_check",
+      "constraint:owner_of_record_correction_sets.oor_sets_proposed_by_kind_check",
+      "constraint:owner_of_record_correction_sets.oor_sets_reason_check",
+      "constraint:owner_of_record_correction_sets.oor_sets_status_check",
+      "constraint:owner_of_record_correction_sets.oor_sets_withdrawn_shape",
+      "constraint:owner_of_record_correction_sets.owner_of_record_correction_sets_authorization_id_fkey",
+      "constraint:owner_of_record_correction_sets.owner_of_record_correction_sets_community_id_fkey",
+      "constraint:owner_of_record_correction_sets.owner_of_record_correction_sets_pkey",
+      "function:owner_authorization_request_owner_of_record_correction_set",
+      "function:owner_of_record_correction_set_apply",
+      "function:owner_of_record_correction_set_dry_run",
+      "function:owner_of_record_correction_set_preview",
+      "function:owner_of_record_correction_set_propose",
+      "function:owner_of_record_correction_set_sha256",
+      "function:owner_of_record_correction_set_withdraw",
+      "function:owner_of_record_correction_sets_guard",
+      "index:idx_oor_sets_members",
+      "index:oor_sets_idempotency",
+      "index:owner_of_record_correction_sets_pkey",
+      "table:owner_of_record_correction_sets",
+      "trigger:owner_of_record_correction_sets.trg_owner_of_record_correction_sets_guard"
+    ],
+    "changed": [
+      "function:owner_authorization_request_owner_of_record_correction"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "ownership_tenures": 0,
+    "property_ownerships": 0,
+    "contacts": 0,
+    "homeowner_transactions": 0,
+    "owner_authorizations": 0,
+    "owner_of_record_corrections": 0,
+    "owner_of_record_correction_applications": 0,
+    "owner_of_record_correction_sets": 0
+  },
+  "protected": [
+    {
+      "table": "ownership_tenures",
+      "order_by": "id"
+    },
+    {
+      "table": "property_ownerships",
+      "order_by": "id"
+    },
+    {
+      "table": "contacts",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_transactions",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_of_record_corrections",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the single request refuses set members",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'owner_authorization_request_owner_of_record_correction' AND prosrc LIKE '%belongs to a correction set%'",
+      "expect": 1
+    },
+    {
+      "name": "service_role cannot call the set preview; signed-in users cannot apply a set",
+      "sql": "SELECT (has_function_privilege('service_role', 'owner_of_record_correction_set_preview(uuid[])', 'EXECUTE')::int + has_function_privilege('authenticated', 'owner_of_record_correction_set_apply(uuid, uuid, text)', 'EXECUTE')::int)",
+      "expect": 0
+    },
+    {
+      "name": "the sets guard trigger exists",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_owner_of_record_correction_sets_guard'",
+      "expect": 1
+    },
+    {
+      "name": "no set exists yet",
+      "sql": "SELECT count(*)::int FROM owner_of_record_correction_sets",
+      "expect": 0
+    }
+  ]
+}

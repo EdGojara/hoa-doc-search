@@ -170,7 +170,11 @@ check('every path that posts under standing authority goes through afterPrepared
   assert.ok(/standing'\)\.afterPrepared\(/.test(t) && !/approveAndPost\(/.test(t), 'the scheduler tick');
   assert.ok(/standing'\)\.afterPrepared\(/.test(read('api/accounting_runs.js')), 'the staff prepare API');
   const ic = read('lib/accounting/interest_corrections.js'); assert.ok(/standing'\)\.afterPrepared\(/.test(ic) && !/approveAndPost\(/.test(ic), 'interest corrections');
-  const cu = read('scripts/prepare_interest_catchup.js'); assert.ok(/standing'\)\.afterPrepared\(/.test(cu) && !/approveAndPost\(/.test(cu), 'the catch-up script');
+  // Ed 2026-12-01: the catch-up (the script and Kat's own prepareInterestCatchUp) is preparation only: it never hands the
+  // run to standing authority or the executor; the owner approves it.
+  const cu = read('scripts/prepare_interest_catchup.js'); assert.ok(!/afterPrepared\(/.test(cu) && !/approveAndPost\(/.test(cu), 'the catch-up script');
+  const mr = read('lib/accounting/monthly_runs.js'); const at = mr.indexOf('async function prepareInterestCatchUp'); const kc = mr.slice(at, at + 4000);
+  assert.ok(at > 0 && !/afterPrepared\(|approveAndPost\(/.test(kc), 'Kat catch-up');
   assert.ok(/approval: \{ channel: 'standing_authority'/.test(read('lib/authorization/standing.js')), 'the one standing executor');
 });
 check('the bank reconciliation and receipt guards are untouched (paymentHistoryGate still blocks an interest run)', () => {
@@ -223,15 +227,26 @@ check('WV receipts: a payment dated on the cutoff (1/31) counts; one dated 2/1 d
   assert.strictEqual(run([asmt('2027-01-01'), pay('2027-01-31', 42500)], WV, '2027-02-01').principal, 100000);
   assert.strictEqual(run([asmt('2027-01-01'), pay('2027-02-01', 142500)], WV, '2027-02-01').principal, 142500);
 });
-check('CG (cutoff = run date, 30 days): Sections 1-7 due 1/15 (recorded due date) are first charged 3/1; Section 8 due 1/1 on 2/1', () => {
+check('CG (standard prior-month-end cutoff, 30 days): Sections 1-7 due 1/15 (recorded due date) are first charged 3/1; Section 8 due 1/1 on 2/1', () => {
   assert.strictEqual(run([asmt('2027-01-01', { due_date: '2027-01-15' })], CG, '2027-02-01').principal, 0, 'grace ends 2/14');
   assert.strictEqual(run([asmt('2027-01-01', { due_date: '2027-01-15' })], CG, '2027-03-01').principal, 142500);
   assert.strictEqual(run([asmt('2027-01-01')], CG, '2027-02-01').principal, 142500, 'Section 8: grace ends 1/31, before the 2/1 run');
   assert.strictEqual(run([asmt('2027-01-15')], { ...CG, due_offset_days: 0 }, '2027-02-01').principal, 0, 'billed on 1/15 with no due date: the same answer');
 });
-check('run-date mode is unchanged: grace ending ON the run date is not yet charged (the existing rule)', () => {
-  assert.strictEqual(run([asmt('2027-01-02')], CG, '2027-02-01').principal, 0);
-  assert.strictEqual(run([asmt('2027-01-01')], CG, '2027-01-31').principal, 0);
+check('explicit run_date mode (no association uses it): grace ending ON the run date is not yet charged', () => {
+  const RD = { ...CG, calc_cutoff: 'run_date' };
+  assert.strictEqual(run([asmt('2027-01-02')], RD, '2027-02-01').principal, 0);
+  assert.strictEqual(run([asmt('2027-01-01')], RD, '2027-01-31').principal, 0);
+  assert.strictEqual(run([asmt('2027-01-01')], RD, '2027-02-01').principal, 142500);
+});
+check('the standard (Ed 2026-12-01): a policy without calc_cutoff uses the prior month-end; 12/1 interest is calculated at 11/30', () => {
+  assert.strictEqual(I.cutoffFor({ rate_bps: 1000, grace_days: 30 }, '2026-12-01'), '2026-11-30');
+  assert.strictEqual(I.cutoffFor({}, '2026-12-01'), '2026-11-30');
+  assert.strictEqual(I.cutoffFor(WV, '2026-12-01'), '2026-11-30');
+  assert.strictEqual(I.cutoffFor(CG, '2026-12-15'), '2026-11-30', 'regardless of the execution date');
+  assert.strictEqual(I.cutoffFor({ calc_cutoff: 'run_date' }, '2026-12-01'), null);
+  const r = run([asmt('2026-11-15'), pay('2026-12-01', 142500)], CG, '2026-12-01');
+  assert.strictEqual(r.cutoff, '2026-11-30'); assert.strictEqual(r.principal, 0, 'a 11/15 charge is not past due at 11/30; a 12/1 receipt is after the cutoff');
 });
 
 (async () => {

@@ -15,6 +15,7 @@
 //   2. a bare Graph version root (graph.microsoft.com/v1.0 or /beta followed by a
 //      quote, backtick or "${"), which is how a URL gets assembled piecemeal
 //   3. a subscription resource built by hand: resource: `users/...` or 'users/...'
+//   4. a read of a read-only (archive) mailbox outside lib/email/archive_reader.js
 //
 // Scans server.js, root *.js, api/, lib/, scripts/ (not tests/, node_modules/).
 // Uses only Node built-ins so CI runs it without npm install.
@@ -36,6 +37,10 @@ const RULES = [
     why: 'a bare Graph version root lets a /users/ URL be assembled without the guard; use mailboxUrl()' },
   { id: 'subscription-resource', re: /resource\s*:\s*['"`]\/?users\//i,
     why: 'builds a subscription resource by hand; use mailboxResource() from lib/email/mailbox_guard' },
+  // Archive mailboxes are read-only (Ed 2026-12-01): only the archive reader may build their
+  // URLs, so every read is screened and audited.
+  { id: 'archive-read-outside-reader', re: /\breadOnlyUrl\s*\(/, only: 'lib/email/archive_reader.js',
+    why: 'archive mailboxes are read only through lib/email/archive_reader.js (screened + audited); do not call readOnlyUrl elsewhere' },
 ];
 
 function listFiles(root = ROOT) {
@@ -66,6 +71,7 @@ function scan(files, root = ROOT) {
     const lines = src.split(/\r?\n/);
     lines.forEach((text, i) => {
       for (const r of RULES) {
+        if (r.only && rel.split(path.sep).join('/') === r.only) continue;
         if (r.re.test(text)) hits.push({ file: rel.split(path.sep).join('/'), line: i + 1, rule: r.id, why: r.why, text: text.trim().slice(0, 160) });
       }
     });
