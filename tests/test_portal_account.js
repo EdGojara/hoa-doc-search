@@ -58,6 +58,9 @@ const db = {
   // A confirmed future rate (a synthetic year far ahead so the test never ages out): upcoming only.
   community_assessment_rate_history: [C_ON, C_OFF].map((cid) => ({ community_id: cid, owner_class: 'homeowner', fiscal_year: 2099, annual_amount_cents: 61500, effective_date: '2099-01-01' })),
   journal_entries: [],
+  // A stale snapshot on a lot with ledger rows: the ledger balance wins (resolve_current_ar),
+  // the same figure the portal home shows.
+  owner_ar_snapshots: [{ id: 'snap-a', property_id: P_A, snapshot_date: '2026-06-02', balance_total: 4321.00 }],
   homeowner_transactions: [],
   identity_verifications: [],
   ownership_tenures: [
