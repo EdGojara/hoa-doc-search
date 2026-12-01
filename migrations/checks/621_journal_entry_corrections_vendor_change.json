@@ -1,0 +1,68 @@
+{
+  "migration": "621_journal_entry_corrections_vendor_change.sql",
+  "summary": "Adds the correction kind 'ap_vendor_change' to journal_entry_corrections_kind_check (keeping 601's five kinds), so a posted AP bill moved to the right vendor by reversal and replacement with the same lines is recorded as data. Constraint change only; no rows change.",
+  "requires": [
+    "503_journal_entry_corrections.sql",
+    "601_bank_rec_completion_standard.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the correction log exists",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'journal_entry_corrections' AND relkind = 'r'",
+      "expect": 1
+    },
+    {
+      "name": "601's kind constraint is in place",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%recorded_correction_link%'",
+      "expect": 1
+    },
+    {
+      "name": "the new kind is not allowed yet",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%ap_vendor_change%'",
+      "expect": 0
+    },
+    {
+      "name": "every existing row is one of the kinds the new constraint allows",
+      "sql": "SELECT count(*)::int FROM journal_entry_corrections WHERE kind NOT IN ('ap_recode', 'ap_line_recode', 'ap_hold_prior_periods', 'run_correction', 'recorded_correction_link', 'ap_vendor_change')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "journal_entry_corrections_kind_check allows ap_vendor_change in addition to the five existing kinds.",
+    "No table, function, trigger or row changes."
+  ],
+  "objects": {
+    "added": [
+      "constraint:journal_entry_corrections.journal_entry_corrections_kind_check"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entry_corrections",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the constraint allows the new kind",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%ap_vendor_change%'",
+      "expect": 1
+    },
+    {
+      "name": "the constraint keeps the five existing kinds",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%ap_recode%' AND pg_get_constraintdef(oid) LIKE '%ap_line_recode%' AND pg_get_constraintdef(oid) LIKE '%ap_hold_prior_periods%' AND pg_get_constraintdef(oid) LIKE '%run_correction%' AND pg_get_constraintdef(oid) LIKE '%recorded_correction_link%'",
+      "expect": 1
+    }
+  ]
+}
