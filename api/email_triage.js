@@ -895,7 +895,10 @@ router.post('/ingest', express.json(), async (req, res) => {
     if (!(await isOwner(req))) return res.status(403).json({ error: 'owner_only', detail: 'Only the account owner can run a single-mailbox ingest.' });
     if (!graphIngest.isConfigured()) return res.status(400).json({ error: 'graph_not_connected', detail: 'Outlook ingest needs the Azure app (Mail.Read, scoped to include the mailbox) + GRAPH_TENANT_ID / GRAPH_CLIENT_ID / GRAPH_CLIENT_SECRET.' });
     const b = req.body || {};
-    const mailbox = b.mailbox || 'archive1emails@bedrocktx.com';
+    // No default mailbox (it used to be the archive, removed by owner decision 2026-12-01):
+    // the caller names an allowed mailbox explicitly.
+    const mailbox = String(b.mailbox || '').trim();
+    if (!mailbox) return res.status(400).json({ error: 'mailbox_required', detail: 'Name the mailbox to ingest; there is no default.' });
     // Mailbox access guard (lib/email/mailbox_guard): a mailbox off the allow-list is refused
     // here with a clear 403 (and logged), before any Graph call.
     try { require('../lib/email/mailbox_guard').assertMailboxAllowed(mailbox, 'api/email_triage.js POST /ingest'); }
