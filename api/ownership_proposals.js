@@ -163,6 +163,8 @@ router.post('/:id/approve', express.json({ limit: '16kb' }), async (req, res) =>
       if (error.code === 'P0001') return res.status(409).json({ error: error.message });
       throw error;
     }
+    // Ownership ended: the seller's portal grants on this lot are revoked (Ed 2026-12-01).
+    const portalAccess = await require('../lib/portal/owner_access').revokeAfterTransfer(supabase, req.params.id, 'ownership-proposals approve');
     const proration = await TP.afterTransfer(supabase, prorationGate, { proposalId: req.params.id, postedBy: String(reviewed_by).trim() });
     // Recorded in Home Sales: a closing approved here had no sale row for the transfer to close, so it
     // never reached the Sales list (Ed 2026-11-30). The transfer stands even if this write fails; the
@@ -172,7 +174,7 @@ router.post('/:id/approve', express.json({ limit: '16kb' }), async (req, res) =>
       try { homeSale = await SALE.ensureSaleForTransfer(supabase, { proposalId: req.params.id, recordedBy: String(reviewed_by).trim(), origin: 'Recorded from the transfer approved in Ownership Review' }); }
       catch (e) { console.error('[ownership-proposals] sale row not recorded (transfer stands):', e.message); homeSale = { action: 'pending', error: safeErrorMessage(e) }; }
     }
-    res.json({ ...data, proration, home_sale: homeSale });
+    res.json({ ...data, proration, home_sale: homeSale, portal_access: { revoked: portalAccess.revoked.length, error: portalAccess.error || null } });
     require('../lib/onboarding/resume').resumeAfter({ reason: 'ownership change approved' });
   } catch (err) {
     console.error('[ownership-proposals] approve failed:', err.message);

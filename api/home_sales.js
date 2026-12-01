@@ -633,6 +633,9 @@ router.post('/record-closing', express.json({ limit: '256kb' }), async (req, res
       throw tErr;
     }
 
+    // Ownership ended: the seller's portal grants on this lot are revoked (Ed 2026-12-01).
+    await require('../lib/portal/owner_access').revokeAfterTransfer(supabase, prop.id, 'home-sales record-closing');
+
     // Buyer contact: fill phone/email the transfer did not set (never overwrite).
     if (t.new_contact_id && (b.buyer_phone || b.buyer_email)) {
       const { data: bc, error: bcErr } = await supabase.from('contacts').select('primary_phone, primary_email').eq('id', t.new_contact_id).maybeSingle();
