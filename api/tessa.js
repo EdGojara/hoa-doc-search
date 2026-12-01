@@ -248,6 +248,9 @@ router.get('/mail-search', async (req, res) => {
     // it must not read as "no results" — which is exactly how it would look if
     // this returned an empty list. (Ed 2026-08-18: egojara@ is blocked while
     // info@ and tessa@ are allowed.)
+    if (err && err.code === 'mailbox_not_allowed') {
+      return res.status(403).json({ error: 'mailbox_not_allowed', detail: "This mailbox is not on the app's mailbox allow-list (GRAPH_ALLOWED_MAILBOXES)." });
+    }
     if (/AppOnly AccessPolicy|Access to OData is disabled|RAOP/i.test(String(err.message))) {
       return res.status(403).json({
         error: 'mailbox_not_permitted',

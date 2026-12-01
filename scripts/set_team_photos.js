@@ -7,6 +7,7 @@
 //   node scripts/set_team_photos.js --only=amanda   (probe one)
 //   node scripts/set_team_photos.js --apply         (set all)
 require('dotenv').config();
+const { mailboxUrl } = require('../lib/email/mailbox_guard');
 const fs = require('fs');
 const path = require('path');
 const g = require('../lib/email/graph_send');
@@ -29,7 +30,7 @@ const only = (process.argv.find(a=>a.startsWith('--only='))||'').split('=')[1];
     if(!APPLY){ console.log(`  would set ${persona} -> ${mailbox} (${(fs.statSync(file).size/1024|0)}KB)`); continue; }
     try {
       const buf = fs.readFileSync(file);
-      const r = await fetch(`https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/photo/$value`, {
+      const r = await fetch(`${mailboxUrl(mailbox, 'scripts/set_team_photos.js')}/photo/$value`, {
         method:'PUT', headers:{ Authorization:`Bearer ${token}`, 'Content-Type':'image/jpeg' }, body: buf });
       if(r.ok || r.status===200 || r.status===204){ console.log(`  ✓ ${persona} -> ${mailbox}`); }
       else { const t = await r.text(); console.log(`  ✗ ${persona} (${r.status}): ${t.slice(0,160)}`); }

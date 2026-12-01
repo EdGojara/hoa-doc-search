@@ -38,6 +38,7 @@
 //   node scripts/build_contacts_from_email.js --no-ai     (skip signature parse)
 // ============================================================================
 require('dotenv').config();
+const { mailboxUrl } = require('../lib/email/mailbox_guard');
 const Anthropic = require('@anthropic-ai/sdk');
 const { getToken, isConfigured } = require('../lib/email/graph_send');
 const { htmlToText } = require('../lib/email/graph_attachments');
@@ -155,7 +156,7 @@ async function harvest(mailbox, months) {
   const since = new Date(Date.now() - months * 30 * 864e5).toISOString();
   const token = await getToken();
   const sel = 'internetMessageId,subject,from,toRecipients,ccRecipients,receivedDateTime,body,bodyPreview';
-  let url = 'https://graph.microsoft.com/v1.0/users/' + encodeURIComponent(mailbox) + '/messages'
+  let url = mailboxUrl(mailbox, 'scripts/build_contacts_from_email.js') + '/messages'
     + '?$select=' + sel + '&$top=50&$orderby=receivedDateTime desc&$filter=receivedDateTime ge ' + since;
 
   const people = new Map();

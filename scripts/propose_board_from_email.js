@@ -38,6 +38,7 @@
 //   node scripts/propose_board_from_email.js --apply
 // ============================================================================
 require('dotenv').config();
+const { mailboxUrl } = require('../lib/email/mailbox_guard');
 const { getToken, isConfigured } = require('../lib/email/graph_send');
 const { htmlToText } = require('../lib/email/graph_attachments');
 const { createClient } = require('@supabase/supabase-js');
@@ -128,7 +129,7 @@ async function harvest(keys, owners) {
   const since = new Date(Date.now() - MONTHS * 30 * 864e5).toISOString();
   const token = await getToken();
   const sel = 'subject,from,toRecipients,ccRecipients,receivedDateTime,body,bodyPreview';
-  let url = 'https://graph.microsoft.com/v1.0/users/' + encodeURIComponent(MAILBOX) + '/messages'
+  let url = mailboxUrl(MAILBOX, 'scripts/propose_board_from_email.js') + '/messages'
     + '?$select=' + sel + '&$top=50&$orderby=receivedDateTime desc&$filter=receivedDateTime ge ' + since;
 
   // community_id -> email -> evidence

@@ -1,0 +1,26 @@
+# Mailbox access guard (Ed 2026-12-01). The app registration's application Mail permission can
+# reach every mailbox in the tenant, so every Microsoft Graph /users/{mailbox}/ URL is built by
+# lib/email/mailbox_guard.js, which refuses mailboxes off the allow-list. This check fails any
+# pull request that builds such a URL without the guard, and runs the guard's unit tests.
+name: mailbox-guard
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  mailbox-guard:
+    name: mailbox-guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      # The static check uses only Node built-ins.
+      - run: node scripts/check_mailbox_guard.js
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node tests/test_mailbox_guard.js

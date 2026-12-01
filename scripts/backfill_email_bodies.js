@@ -30,6 +30,7 @@
 //   node scripts/backfill_email_bodies.js --mailbox info@bedrocktx.com
 // ============================================================================
 require('dotenv').config();
+const { mailboxUrl } = require('../lib/email/mailbox_guard');
 const { getToken, isConfigured } = require('../lib/email/graph_send');
 const { htmlToText } = require('../lib/email/graph_attachments');
 const { createClient } = require('@supabase/supabase-js');
@@ -94,7 +95,7 @@ async function backfillMailbox(mailbox, rows) {
 
   const token = await getToken();
   const sel = 'internetMessageId,bodyPreview,body';
-  let url = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages`
+  let url = `${mailboxUrl(mailbox, 'scripts/backfill_email_bodies.js')}/messages`
     + `?$select=${sel}&$top=50&$orderby=receivedDateTime desc`
     + (since ? `&$filter=receivedDateTime ge ${since}` : '');
 

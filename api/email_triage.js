@@ -896,6 +896,10 @@ router.post('/ingest', express.json(), async (req, res) => {
     if (!graphIngest.isConfigured()) return res.status(400).json({ error: 'graph_not_connected', detail: 'Outlook ingest needs the Azure app (Mail.Read, scoped to include the mailbox) + GRAPH_TENANT_ID / GRAPH_CLIENT_ID / GRAPH_CLIENT_SECRET.' });
     const b = req.body || {};
     const mailbox = b.mailbox || 'archive1emails@bedrocktx.com';
+    // Mailbox access guard (lib/email/mailbox_guard): a mailbox off the allow-list is refused
+    // here with a clear 403 (and logged), before any Graph call.
+    try { require('../lib/email/mailbox_guard').assertMailboxAllowed(mailbox, 'api/email_triage.js POST /ingest'); }
+    catch (e) { return res.status(403).json({ error: 'mailbox_not_allowed', detail: 'That mailbox is not on the app\'s mailbox allow-list.' }); }
     const sinceDays = Math.min(2000, parseInt(b.since_days, 10) || 365);
     const sinceISO = new Date(Date.now() - sinceDays * 864e5).toISOString();
     const light = b.light !== false;               // default light (cheap backfill)
