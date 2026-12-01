@@ -1191,6 +1191,8 @@ app.use('/api/community-photos', communityPhotosRouter);
 
 const newslettersRouter = require('./api/newsletters');
 app.use('/api/newsletters', newslettersRouter);
+// Company archive, READ-ONLY for staff (Ed 2026-12-01): screened, purpose-bound, audited.
+app.use('/api/archive', require('./api/archive'));
 
 const masterPlanSubmissionsRouter = require('./api/master_plan_submissions');
 app.use('/api/master-plan-submissions', masterPlanSubmissionsRouter);

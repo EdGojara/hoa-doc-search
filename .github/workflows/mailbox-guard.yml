@@ -24,3 +24,4 @@ jobs:
       - run: node scripts/check_mailbox_guard.js
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node tests/test_mailbox_guard.js
+      - run: node tests/test_archive_read_only.js

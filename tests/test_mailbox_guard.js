@@ -63,15 +63,16 @@ check('a personal mailbox is refused, and the refusal is logged with the caller'
   assert.strictEqual(G.isMailboxAllowed(PERSONAL), false);
 });
 
-check('the archive journal mailboxes are refused (owner decision 2026-12-01), even when configured', async () => {
+check('archive mailboxes are READ-ONLY: never full access, even when configured', async () => {
   assert.deepStrictEqual(G.ARCHIVE_MAILBOXES, ['archive1emails@bedrocktx.com', 'archive2@bedrocktx.com']);
   const check1 = async () => {
     for (const a of [...G.ARCHIVE_MAILBOXES, 'Archive1Emails@bedrocktx.com', ' ARCHIVE2@bedrocktx.com ']) {
       assert.strictEqual(G.isMailboxAllowed(a), false, a);
-      let err; await quiet(() => { try { G.mailboxUrl(a, 'tests/archive', '/messages'); } catch (e) { err = e; } });
-      assert.ok(err && err.code === 'mailbox_not_allowed', 'refused ' + a);
-      assert.match(err.reason, /owner decision 2026-12-01/);
-      assert.throws(() => G.mailboxResource(a, 't'), /mailbox_not_allowed/);
+      assert.strictEqual(G.isReadOnlyMailbox(a), true, a);
+      let err; await quiet(() => { try { G.mailboxUrl(a, 'tests/archive', '/sendMail'); } catch (e) { err = e; } });
+      assert.ok(err && err.code === 'mailbox_not_allowed', 'full-access URL refused ' + a);
+      assert.match(err.reason, /read-only mailbox/);
+      await quiet(() => assert.throws(() => G.mailboxResource(a, 't', "/mailFolders('inbox')/messages"), /mailbox_not_allowed/, 'no subscription on an archive'));
     }
   };
   await check1();
@@ -81,31 +82,43 @@ check('the archive journal mailboxes are refused (owner decision 2026-12-01), ev
   });
 });
 
-check('project-decision scan is disabled visibly and reads no mailbox (owner decision 12/1)', async () => {
-  const seen = []; const realFetch = global.fetch;
-  global.fetch = async (url) => { seen.push(String(url)); throw new Error('no network in this test'); };
-  try {
-    const PD = require('../lib/events/project_decisions');
-    let r; await quiet(async () => { r = await PD.scanProjectDecisions({ communityName: 'Example Community' }); });
-    assert.strictEqual(r.source_disabled, true);
-    assert.strictEqual(r.disabled_reason, 'archive source disabled by owner decision 12/1');
-    assert.deepStrictEqual(r.decisions, []);
-    assert.strictEqual(seen.length, 0, 'no request of any kind: ' + seen.join(', '));
-  } finally { global.fetch = realFetch; }
-  const root = path.join(__dirname, '..');
-  const pd = fs.readFileSync(path.join(root, 'lib', 'events', 'project_decisions.js'), 'utf8').replace(/\/\/.*$/gm, '');
-  assert.ok(!/mailboxUrl|graph_send|getToken|archive1emails|archive2@/.test(pd), 'no mailbox source left in project_decisions');
-  const nl = fs.readFileSync(path.join(root, 'api', 'newsletters.js'), 'utf8');
-  assert.match(nl, /if \(scan\.source_disabled\) return res\.status\(409\)/, 'the scan endpoint reports the disabled state, never "0 found"');
+check('archive reads: GET on read paths only; every modifying verb and path is refused before any request', async () => {
+  const A = 'archive1emails@bedrocktx.com';
+  const ok = ['/messages?$top=5', '/messages?$search=%22irrigation%22&$top=8', '/messages/AAMkAD-x_y%3D', '/messages/AAMk/attachments?$select=id,name',
+    '/messages/AAMk/attachments/AAMkAtt', '/messages/AAMk/attachments/AAMkAtt/$value', '/mailFolders', '/mailFolders/inbox/messages'];
+  for (const p of ok) assert.ok(G.readOnlyUrl(A, 't', 'GET', p).startsWith('https://graph.microsoft.com/v1.0/users/archive1emails%40bedrocktx.com/'), p);
+  const refused = [
+    ['POST', '/sendMail'], ['POST', '/messages'], ['POST', '/messages/X/send'], ['POST', '/messages/X/reply'], ['POST', '/messages/X/replyAll'],
+    ['POST', '/messages/X/createReply'], ['POST', '/messages/X/createReplyAll'], ['POST', '/messages/X/forward'], ['POST', '/messages/X/createForward'],
+    ['POST', '/messages/X/move'], ['POST', '/messages/X/copy'], ['PATCH', '/messages/X'], ['PATCH', '/messages/X?flag'], ['PUT', '/messages/X'],
+    ['DELETE', '/messages/X'], ['POST', '/messages/X/permanentDelete'], ['POST', '/mailFolders'], ['DELETE', '/mailFolders/F'],
+    ['GET', '/messages/X/move'], ['GET', '/events'], ['GET', '/calendar/events'], ['GET', '/contacts'], ['GET', '/mailboxSettings'],
+    ['POST', '/messages/X/attachments'], ['DELETE', '/messages/X/attachments/Y'], ['HEAD', '/messages'], ['', '/messages'],
+    ['GET', '/messages/X?x=/../move'], ['GET', '/messages/X/extensions'],
+  ];
+  await quiet(() => {
+    for (const [m, p] of refused) assert.throws(() => G.readOnlyUrl(A, 't', m, p), /mailbox_not_allowed/, `${m} ${p} must be refused`);
+    assert.throws(() => G.readOnlyUrl('info@bedrocktx.com', 't', 'GET', '/messages'), /not a read-only mailbox/, 'readOnlyUrl is for archives only');
+    assert.throws(() => G.readOnlyUrl(PERSONAL, 't', 'GET', '/messages'), /not a read-only mailbox/, 'a personal mailbox is never readable');
+  });
+  const flagged = G.recentRefusals().filter((r) => /PATCH refused/.test(r.reason));
+  assert.ok(flagged.length >= 1 && flagged.every((r) => r.caller === 't'), 'refusals are logged with the caller');
 });
 
-check('no code path defaults to, or names, an archive mailbox as a source', () => {
+check('archive code paths: reads only through the reader; /ingest and backfill route archives to it', () => {
   const root = path.join(__dirname, '..');
   const tri = fs.readFileSync(path.join(root, 'api', 'email_triage.js'), 'utf8');
   assert.ok(!/b\.mailbox \|\| 'archive/i.test(tri), 'POST /ingest has no archive default');
   assert.match(tri, /error: 'mailbox_required'/, 'POST /ingest needs an explicit mailbox');
+  assert.match(tri, /isReadOnlyMailbox\(mailbox\)[\s\S]{0,600}archive_review'\)\.run\(/, 'an archive "ingest" runs the read-only archive review, never email_messages ingest');
   const bf = fs.readFileSync(path.join(root, 'scripts', 'backfill_email_bodies.js'), 'utf8');
-  assert.match(bf, /if \(!isMailboxAllowed\(mailbox\)\) \{ totals\.skipped/, 'backfill skips mailboxes that are not allowed before any Graph call');
+  assert.match(bf, /isReadOnlyMailbox\(mailbox\)[\s\S]{0,400}backfillArchive/, 'backfill reads archives only through the reader');
+  assert.match(bf, /createArchiveReader\(/);
+  const pd = fs.readFileSync(path.join(root, 'lib', 'events', 'project_decisions.js'), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.ok(/createArchiveReader\(/.test(pd) && !/mailboxUrl|readOnlyUrl|graph_send/.test(pd), 'the project-decision scan reads through the reader only');
+  const nl = fs.readFileSync(path.join(root, 'api', 'newsletters.js'), 'utf8');
+  assert.match(nl, /scanProjectDecisions\(\{ communityName: comm\.name, supabase, actor: \{ userId: staff\.user\.id/, 'the scan is audited under the staff member who ran it');
+  assert.ok(!/summary: row\.quote/.test(nl), 'an archive quote never goes to the resident-facing key-events ledger');
   // Outside the guard, an archive address may appear only as a mail RECIPIENT (the builder-letter
   // BCC that archives our own sent mail) or in reply-all recipient filtering; never as a mailbox read.
   const hits = checker.listFiles().filter((f) => !/mailbox_guard\.js$/.test(f)).flatMap((f) => {
@@ -114,9 +127,9 @@ check('no code path defaults to, or names, an archive mailbox as a source', () =
       .filter((x) => /archive1emails@|archive2@/i.test(x.l) && !/^\s*\/\//.test(x.l));
   });
   const allowed = (h) => (h.f === 'api/builder_applications.js' && /ARCHIVE_BCC/.test(h.l)) || (h.f === 'api/email_triage.js' && /'scans@bedrocktx\.com'/.test(h.l))
-    || h.f === 'scripts/seed_platform_knowledge.js';   // the platform's own explanation of this decision
+    || h.f === 'scripts/seed_platform_knowledge.js';   // the platform's own explanation of the archive policy
   const bad = hits.filter((h) => !allowed(h));
-  assert.deepStrictEqual(bad.map((h) => `${h.f}:${h.i}`), [], 'archive address used outside recipient handling');
+  assert.deepStrictEqual(bad.map((h) => `${h.f}:${h.i}`), [], 'archive address used outside the guard, recipients or the platform explanation');
 });
 
 check('the list cannot be side-stepped by another spelling of a mailbox', async () => {
@@ -179,13 +192,14 @@ check('CI check: a planted violation of each kind is caught', () => {
       "const root = 'https://graph.microsoft.com/v1.0'; const v = `${root}/users/${box}`;",
       "const sub = { resource: `users/${box}/mailFolders('inbox')/messages` };",
       "const fine = mailboxUrl(box, 'scripts/planted.js', '/messages');",
+      "const sneaky = guard.readOnlyUrl('archive1emails@bedrocktx.com', 'x', 'GET', '/messages');",
     ].join('\n'));
     // The guard file itself is the one sanctioned place.
     fs.writeFileSync(path.join(dir, 'lib', 'email', 'mailbox_guard.js'), "const GRAPH_ROOT = 'https://graph.microsoft.com/v1.0'; const x = `${GRAPH_ROOT}/users/`;");
     const files = checker.listFiles(dir);
     const hits = checker.scan(files, dir);
     const rules = hits.map((h) => `${h.line}:${h.rule}`).sort();
-    assert.deepStrictEqual(rules, ['1:graph-users-url', '2:graph-users-url', '3:graph-root', '4:subscription-resource'].sort());
+    assert.deepStrictEqual(rules, ['1:graph-users-url', '2:graph-users-url', '3:graph-root', '4:subscription-resource', '6:archive-read-outside-reader'].sort());
     assert.ok(hits.every((h) => h.file === 'scripts/planted.js'), 'guard file exempt, only the planted file flagged');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
