@@ -1,0 +1,98 @@
+{
+  "migration": "635_owner_of_record_proposal_provenance.sql",
+  "summary": "Owner-of-record proposals record who actually prepared them (Ed 2026-12-01: never represent Claude Code preparation as a teammate's). owner_of_record_corrections and owner_of_record_correction_sets gain provenance (work_provenance, migration 631; existing rows stay NULL, their correcting notes are in record_provenance_notes). The propose functions are replaced by versions with a REQUIRED p_provenance argument (old signatures dropped, no default): an AI principal must state teammate_independent, teammate_with_human_approval, claude_code_assisted or claude_code_direct; an employee cannot claim a teammate provenance. The 626 / 630 guards are replaced to refuse an AI principal's row without provenance and keep provenance fixed. No rows change.",
+  "requires": [
+    "626_owner_of_record_corrections.sql",
+    "630_owner_of_record_correction_sets.sql",
+    "631_routine_correspondence_and_provenance.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the work_provenance type exists (631)",
+      "sql": "SELECT count(*)::int FROM pg_type WHERE typname = 'work_provenance'",
+      "expect": 1
+    },
+    {
+      "name": "the corrections and sets have no provenance column yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name IN ('owner_of_record_corrections', 'owner_of_record_correction_sets') AND column_name = 'provenance'",
+      "expect": 0
+    },
+    {
+      "name": "the 626 and 630 propose functions exist",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_of_record_correction_propose', 'owner_of_record_correction_set_propose')",
+      "expect": 2
+    }
+  ],
+  "expected_changes": [
+    "Adds column provenance (work_provenance, nullable, no default) to owner_of_record_corrections and owner_of_record_correction_sets; existing rows stay NULL.",
+    "owner_of_record_correction_propose and owner_of_record_correction_set_propose are REPLACED (changed): the old signatures are dropped and the new ones require p_provenance.",
+    "owner_of_record_corrections_guard and owner_of_record_correction_sets_guard are REPLACED (changed): unchanged except that an AI principal's new row needs a provenance and provenance is fixed once written.",
+    "No rows are added, removed or changed."
+  ],
+  "objects": {
+    "added": [
+      "column:owner_of_record_correction_sets.provenance",
+      "column:owner_of_record_corrections.provenance"
+    ],
+    "changed": [
+      "function:owner_of_record_correction_propose",
+      "function:owner_of_record_correction_set_propose",
+      "function:owner_of_record_correction_sets_guard",
+      "function:owner_of_record_corrections_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "owner_of_record_corrections": 0,
+    "owner_of_record_correction_sets": 0,
+    "owner_of_record_correction_applications": 0,
+    "property_ownerships": 0,
+    "ownership_tenures": 0,
+    "contacts": 0,
+    "owner_authorizations": 0
+  },
+  "protected": [
+    {
+      "table": "owner_of_record_corrections",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_of_record_correction_sets",
+      "order_by": "id"
+    },
+    {
+      "table": "property_ownerships",
+      "order_by": "id"
+    },
+    {
+      "table": "ownership_tenures",
+      "order_by": "id"
+    },
+    {
+      "table": "owner_authorizations",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "only the provenance signatures exist",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_of_record_correction_propose', 'owner_of_record_correction_set_propose') AND pg_get_function_identity_arguments(oid) LIKE '%work_provenance%'",
+      "expect": 2
+    },
+    {
+      "name": "no signature without provenance remains",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_of_record_correction_propose', 'owner_of_record_correction_set_propose') AND pg_get_function_identity_arguments(oid) NOT LIKE '%work_provenance%'",
+      "expect": 0
+    },
+    {
+      "name": "signed-in users cannot propose",
+      "sql": "SELECT has_function_privilege('authenticated', 'owner_of_record_correction_propose(uuid, text, jsonb, uuid[], jsonb, text, text, work_provenance)', 'EXECUTE')::int",
+      "expect": 0
+    },
+    {
+      "name": "the guards check provenance",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_of_record_corrections_guard', 'owner_of_record_correction_sets_guard') AND prosrc LIKE '%must state its provenance%'",
+      "expect": 2
+    }
+  ]
+}
