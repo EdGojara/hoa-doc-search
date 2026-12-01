@@ -29,6 +29,7 @@ const express = require('express');
 const multer = require('multer');
 const { createClient } = require('@supabase/supabase-js');
 const LedgerLine = require('../lib/ar/ledger_line');
+const Lots = require('../lib/homeowner/lots');
 const { safeErrorMessage } = require('./_safe_error');
 const { evaluateAmenityAccess } = require('../lib/ar/amenity_access');
 const Anthropic = require('../lib/ai/anthropic');
@@ -123,17 +124,20 @@ function stageLabel(s) { return s ? (STAGE_LABELS[s] || String(s).replace(/_/g, 
 // degrades gracefully instead of 500-ing on one weak source.
 async function safe(fn) { try { const { data, error } = await fn(); if (error) return []; return data || []; } catch (_) { return []; } }
 
-// contact -> their current properties (+ community)
+// A contact's lots, from the ownership records: current lots and lots they used
+// to own (ended tenures), one entry per lot (lib/homeowner/lots). The homeowner
+// is the relationship; each lot is its own account (Ed 2026-12-01).
+async function contactLots(contactId) {
+  const rows = await safe(() => supabase.from('property_ownerships')
+    .select('property_id, is_primary, start_date, end_date, tenure_id, source, properties(id, street_address, unit, community_id, communities(name))')
+    .eq('contact_id', contactId));
+  return Lots.lotsOfContact(rows);
+}
+
+// contact -> their current properties (+ community). Same records as contactLots.
 async function ownedProperties(contactId) {
-  const owns = await safe(() => supabase.from('property_ownerships')
-    .select('property_id, is_primary, end_date, properties(id, street_address, unit, community_id, communities(name))')
-    .eq('contact_id', contactId).is('end_date', null));
-  return owns.filter((o) => o.properties).map((o) => ({
-    property_id: o.property_id,
-    address: o.properties.street_address + (o.properties.unit ? ' #' + o.properties.unit : ''),
-    community_id: o.properties.community_id,
-    community: o.properties.communities ? o.properties.communities.name : null,
-    is_primary: o.is_primary,
+  return (await contactLots(contactId)).filter((l) => l.current).map((l) => ({
+    property_id: l.property_id, address: l.address, community_id: l.community_id, community: l.community, is_primary: l.is_primary,
   }));
 }
 
@@ -284,315 +288,409 @@ router.post('/verify-identity', express.json(), async (req, res) => {
   }
 });
 
-// Assemble the full 360 (shared by /profile and /recap).
-async function assemble(contactId) {
+// ============================================================================
+// THE HOMEOWNER IS THE RELATIONSHIP; THE LOT IS THE ACCOUNT (Ed 2026-12-01).
+// The 360 used to assemble every lot a contact owns into one record: one summed
+// balance, one activity list, one violation list, one AI recap. A credit on one
+// lot read as offsetting a delinquency on another, and a person who owns two
+// homes read as one account. Now:
+//   assembleHomeowner(contactId)        contact + relationship: the lots (each with
+//                                       its OWN balance, never a total), how the lots
+//                                       are tied to this person, possible matches on
+//                                       other records (never merged), and correspondence
+//                                       not tied to any lot.
+//   assembleLot(contactId, propertyId)  one lot, this owner's period on it: balance
+//                                       and complete activity, assessments / payments /
+//                                       credits / collections, violations + photos +
+//                                       notices, ACC, the lot's correspondence and
+//                                       requests, ownership and closing history.
+// Every property-specific read takes the lot id and filters on it.
+// ============================================================================
+
+// Throw-through reader for sources where an error must not read as "nothing".
+async function must(fn, what) {
+  const { data, error } = await fn();
+  if (error) throw new Error(`${what}: ${error.message}`);
+  return data || [];
+}
+
+// Correspondence not tied to any lot: the relationship record.
+async function homeownerCorrespondence(contactId) {
+  const interactions = await safe(() => supabase.from('interactions')
+    .select('id, type, direction, subject, content, delivery_method, status, sent_at, mailed_at, printed_at, postmark_date, created_at, updated_at, violation_id, sent_by_user_id, property_id')
+    .eq('contact_id', contactId).is('property_id', null)
+    .order('created_at', { ascending: false }).limit(60));
+  const emails = await safe(() => supabase.from('email_messages')
+    .select('direction, sender_email, subject, ai_summary, classification, received_at, resolved_property_id')
+    .eq('resolved_contact_id', contactId).is('resolved_property_id', null)
+    .order('received_at', { ascending: false }).limit(40));
+  // Phone calls are logged by caller, not by lot.
+  const calls = await safe(() => supabase.from('homeowner_calls')
+    .select('started_at, ended_at, duration_seconds, status, brief, caller_phone')
+    .eq('caller_homeowner_id', contactId).order('started_at', { ascending: false }).limit(30));
+  const emailAttachments = await safe(() => supabase.from('email_attachments')
+    .select('id, filename, mime, size_bytes, storage_path, is_image, sender_email, created_at, email_message_id, resolved_property_id')
+    .eq('resolved_contact_id', contactId).is('resolved_property_id', null)
+    .order('created_at', { ascending: false }).limit(60));
+  await signAttachmentUrls(emailAttachments);
+  return { interactions: await withAuthors(interactions), emails, calls, emailAttachments };
+}
+
+async function signAttachmentUrls(rows) {
+  await Promise.all((rows || []).map(async (a) => {
+    try { const { data: su } = await supabase.storage.from('documents').createSignedUrl(a.storage_path, 3600); a.url = su ? su.signedUrl : null; }
+    catch (_) { a.url = null; }
+  }));
+}
+
+// Interaction rows -> + author name, letter availability, mail state.
+const BAD_LETTER_STATUS = new Set(['rejected', 'failed', 'draft', 'pending', 'cancelled', 'error', 'superseded', 'unreviewed']);
+function letterWentOut(it) {
+  if (it.status && BAD_LETTER_STATUS.has(String(it.status))) return false;
+  return !!(it.sent_at || it.mailed_at || it.printed_at);
+}
+async function withAuthors(interactions) {
+  const { letterMailState } = require('../lib/enforcement/letter_stage');
+  const ids = [...new Set((interactions || []).filter((it) => it.sent_by_user_id).map((it) => it.sent_by_user_id))];
+  const names = {};
+  if (ids.length) (await safe(() => supabase.from('user_profiles').select('id, full_name, email').in('id', ids))).forEach((u) => { names[u.id] = u.full_name || u.email || null; });
+  return (interactions || []).map((it) => ({
+    ...it,
+    author_name: it.sent_by_user_id ? (names[it.sent_by_user_id] || null) : null,
+    letter_available: !!(it.content && /\.pdf$/i.test(it.content) && /letter/i.test(it.type || '') && letterWentOut(it)),
+    mail_state: /^letter/.test(it.type || '') ? letterMailState(it) : null,
+  }));
+}
+
+// Other contacts that may be this person (same name, email or phone). Shown as a
+// separate, unconfirmed group: their lots only, never their balances or history,
+// never merged. A staff same/different decision (identity_verifications) is shown.
+async function possibleMatches(contact) {
+  const name = String(contact.full_name || '').trim();
+  const emails = [contact.primary_email, contact.secondary_email].map((e) => String(e || '').trim()).filter((e) => /@/.test(e));
+  const d = String(contact.primary_phone || '').replace(/\D+/g, '').slice(-10);
+  const ors = [];
+  if (name.length >= 3) ors.push(`full_name.ilike.${name.replace(/[%_,()]/g, ' ')}`);
+  for (const e of emails) { const x = e.replace(/[%,()]/g, ''); ors.push(`primary_email.ilike.${x}`, `secondary_email.ilike.${x}`); }
+  if (d.length === 10) ors.push(`primary_phone.ilike.%${d.slice(0, 3)}%${d.slice(3, 6)}%${d.slice(6)}%`);
+  if (!ors.length) return [];
+  const others = (await safe(() => supabase.from('contacts')
+    .select('id, full_name, primary_email, secondary_email, primary_phone, secondary_phone')
+    .or(ors.join(',')).neq('id', contact.id).limit(15))).filter((o) => o.id !== contact.id);
+  if (!others.length) return [];
+  const ids = others.map((o) => o.id);
+  const vs = await safe(() => supabase.from('identity_verifications').select('contact_id_1, contact_id_2, result')
+    .or(`contact_id_1.eq.${contact.id},contact_id_2.eq.${contact.id}`));
+  const out = [];
+  for (const o of others) {
+    const reasons = Lots.possibleMatchReasons(contact, o);
+    if (!reasons.length) continue;
+    const v = vs.find((x) => (x.contact_id_1 === o.id || x.contact_id_2 === o.id) && ids.includes(o.id)) || null;
+    // eslint-disable-next-line no-await-in-loop
+    const theirLots = (await contactLots(o.id)).filter((l) => l.current);
+    out.push({
+      contact_id: o.id, name: o.full_name, matched_on: reasons,
+      staff_decision: v ? v.result : null,
+      lots: theirLots.map((l) => ({ property_id: l.property_id, address: l.address, community: l.community })),
+    });
+  }
+  return out;
+}
+
+// The homeowner record: contact + relationship. No property-specific detail and
+// no combined balance; each lot carries its own balance and counts.
+async function assembleHomeowner(contactId) {
   const contactRows = await safe(() => supabase.from('contacts')
-    .select('id, full_name, preferred_name, primary_email, secondary_email, primary_phone, mailing_address, preferred_language, vantaca_account_id')
+    .select('id, full_name, preferred_name, primary_email, secondary_email, primary_phone, secondary_phone, mailing_address, preferred_language, vantaca_account_id, data_verified_at, verified_source')
     .eq('id', contactId).limit(1));
   const contact = contactRows[0];
   if (!contact) return null;
-  const properties = await ownedProperties(contactId);
-  const propIds = properties.map((p) => p.property_id);
+  const lots = await contactLots(contactId);
+  const current = lots.filter((l) => l.current);
+  const curIds = current.map((l) => l.property_id);
 
-  // AR: this person's CURRENT tenures only (sum across the lots they own now)
-  // + their recent transactions, newest first, deterministic tiebreak. A prior
-  // owner's rows and legacy accounts on these lots are never counted here.
-  const balRows = propIds.length ? await safe(() => supabase.from('v_current_owner_balance').select('balance_cents, property_id, most_recent_txn_date').in('property_id', propIds)) : [];
-  const balance_cents = balRows.reduce((s, r) => s + (Number(r.balance_cents) || 0), 0);
-  const txns = propIds.length ? await safe(() => supabase.from('v_current_owner_ledger')
-    .select('transaction_date, description, amount_cents, txn_type, charge_category, running_balance_cents')
-    .in('property_id', propIds)
-    .order('transaction_date', { ascending: false }).order('created_at', { ascending: false }).order('id', { ascending: false })
-    .limit(25)) : [];
-  // Former-owner context: balances left on tenures this person USED to hold
-  // (lots they sold). Shown separately; never part of the current balance.
-  const endedTenures = await safe(() => supabase.from('property_ownerships')
-    .select('tenure_id').eq('contact_id', contactId).not('end_date', 'is', null).not('tenure_id', 'is', null));
-  const endedIds = [...new Set(endedTenures.map((r) => r.tenure_id))];
-  const former_tenures = endedIds.length ? (await safe(() => supabase.from('v_former_owner_ledger_balances')
-    .select('tenure_id, property_id, vantaca_account_id, balance_cents, most_recent_txn_date')
-    .in('tenure_id', endedIds))).filter((r) => Number(r.balance_cents) !== 0) : [];
+  // Each current lot's own balance (the lot's current-owner ledger). A read that
+  // fails is reported as unavailable, never as $0.
+  let balances = {}; let balanceError = null;
+  if (curIds.length) {
+    try { balances = await require('../lib/ar/current_owner_ledger').currentOwnerBalances(supabase, curIds); }
+    catch (e) { balanceError = 'Balances could not be read right now.'; console.warn('[homeowner360] lot balances not read:', e.message); }
+  }
+  const openV = curIds.length ? await safe(() => supabase.from('violations')
+    .select('property_id, current_stage, resolved_at, quality_status').in('property_id', curIds).is('resolved_at', null)) : [];
+  const colls = curIds.length ? await safe(() => supabase.from('ar_account_collections')
+    .select('property_id, collection_status').in('property_id', curIds).neq('collection_status', 'none')) : [];
+  const flags = curIds.length ? await safe(() => supabase.from('property_enforcement_states')
+    .select('property_id, state').in('property_id', curIds).is('ended_at', null)) : [];
+  const isOpen = (v) => !v.resolved_at && !['cured', 'closed', 'voided'].includes(v.current_stage) && v.quality_status !== 'superseded';
 
-  // Enforcement flags (SSOT) — open states
-  const flags = propIds.length ? await safe(() => supabase.from('property_enforcement_states')
-    .select('state, started_at, ended_at, property_id').in('property_id', propIds).is('ended_at', null)) : [];
-
-  // Collection / legal status (ar_account_collections SSOT). STAFF-ONLY — this
-  // is never returned by the homeowner portal (portal.js does not read this
-  // table), and must not be. Surfaces where an account sits in the escalation
-  // ladder (with_attorney / lien_filed / foreclosure / bankruptcy), the date
-  // that status began, bankruptcy petition data, and the Winstead notes (which
-  // carry the latest action + the date it was mailed).
-  const collections = propIds.length ? await safe(() => supabase.from('ar_account_collections')
-    .select('property_id, collection_status, status_since, bankruptcy_petition_date, bankruptcy_chapter, bankruptcy_case_number, bankruptcy_dismissed_date, bankruptcy_discharge_date, notes, updated_at')
-    .in('property_id', propIds).neq('collection_status', 'none')) : [];
-
-  // Violations (+ category label), newest first
-  let violations = propIds.length ? await safe(() => supabase.from('violations')
-    .select('id, current_stage, opened_at, resolved_at, resolved_via, resolved_notes, quality_status, primary_category_id, property_id, opened_from_observation_id, sent_to_attorney_at, attorney_firm')
-    .in('property_id', propIds).order('opened_at', { ascending: false }).limit(50)) : [];
-  const catIds = [...new Set(violations.map((v) => v.primary_category_id).filter(Boolean))];
-  const cats = catIds.length ? await safe(() => supabase.from('enforcement_categories').select('id, label').in('id', catIds)) : [];
-  const catLabel = Object.fromEntries(cats.map((c) => [c.id, c.label]));
-
-  // Pull the observation behind each violation → the specific detail (what was
-  // actually seen) + the inspection photo. This is what staff need on a call:
-  // not "Lawn maintenance" but "brown/dead patches in the front & side lawn"
-  // plus the photo the inspector took.
-  const obsIds = [...new Set(violations.map((v) => v.opened_from_observation_id).filter(Boolean))];
-  const obs = obsIds.length ? await safe(() => supabase.from('property_observations')
-    .select('id, ai_description, inspection_photo_id').in('id', obsIds)) : [];
-  const obsById = Object.fromEntries(obs.map((o) => [o.id, o]));
-  const photoIds = [...new Set(obs.map((o) => o.inspection_photo_id).filter(Boolean))];
-  const photos = photoIds.length ? await safe(() => supabase.from('inspection_photos')
-    .select('id, storage_path, captured_at').in('id', photoIds)) : [];
-  const photoById = Object.fromEntries(photos.map((p) => [p.id, p]));
-
-  violations = violations.map((v) => {
-    const o = obsById[v.opened_from_observation_id];
-    const ph = o && o.inspection_photo_id ? photoById[o.inspection_photo_id] : null;
-    // A superseded record (deduped) or a terminal stage is NOT open — it just
-    // never got a resolved_at stamp. Counting it as open made a caught duplicate
-    // show as a second live "certified 209" case. (Ed 2026-07-23, 4710 Lakes of
-    // Pine Forest — the double RV/trailer.)
-    const terminal = ['cured', 'closed', 'voided'].includes(v.current_stage);
-    const superseded = v.quality_status === 'superseded';
-    const open = !v.resolved_at && !terminal && !superseded;
-    const status_label = open ? null
-      : superseded ? 'duplicate'
-      : v.current_stage === 'voided' ? 'voided'
-      : 'resolved';
+  const lotsOut = current.map((l) => {
+    const b = balances[l.property_id];
     return {
-      ...v,
-      category: catLabel[v.primary_category_id] || 'Violation',
-      open,
-      status_label,
-      detail: o ? o.ai_description : null,
-      photo_path: ph ? ph.storage_path : null,
-      photo_captured_at: ph ? ph.captured_at : null,
+      property_id: l.property_id, address: l.address, community_id: l.community_id, community: l.community,
+      is_primary: l.is_primary, start_date: l.start_date, tenure_id: l.tenure_id, ownership_source: l.source,
+      balance_cents: balanceError ? null : (b ? b.balance_cents : null),
+      balance_as_of: b ? String(b.most_recent_txn_date || '').slice(0, 10) || null : null,
+      balance_error: balanceError,
+      open_violations: openV.filter((v) => v.property_id === l.property_id && isOpen(v)).length,
+      collection_status: (colls.find((c) => c.property_id === l.property_id) || {}).collection_status || null,
+      flags: flags.filter((f) => f.property_id === l.property_id).map((f) => f.state),
     };
   });
 
-  // ARC / ACC decisions for THIS owner's properties. The canonical record is
-  // acc_decisions (Annie's queue). It has no property_id, so a case belongs to a
-  // lot by community + canonical street address (lib/acc/address_cases), read per
-  // owned property so an older case is never cut off by a community-wide window.
-  // Portal applications are on acc_decisions too (community_application_id links
-  // them back to the portal intake row), so they appear here without a second
-  // read. (community_applications.property_address_id points at
-  // community_addresses, not properties, so it can never match a property id.)
-  // Conditions ride along so enforcement can check compliance against what was
-  // approved. Withdrawn duplicates and archived records are excluded; the
-  // decision shown is the one in effect (a revised decision, when there is one).
-  const { accCasesForAddress } = require('../lib/acc/address_cases');
+  // Lots they used to own: each former period with its own balance (never part of a current lot).
+  const formerLots = lots.filter((l) => !l.current);
+  const formerTenureIds = formerLots.map((l) => l.tenure_id).filter(Boolean);
+  const formerBal = formerTenureIds.length ? await safe(() => supabase.from('v_former_owner_ledger_balances')
+    .select('tenure_id, property_id, vantaca_account_id, balance_cents, most_recent_txn_date').in('tenure_id', formerTenureIds)) : [];
+  const formerOut = formerLots.map((l) => {
+    const rows = formerBal.filter((r) => r.tenure_id === l.tenure_id);
+    return {
+      property_id: l.property_id, address: l.address, community_id: l.community_id, community: l.community,
+      start_date: l.start_date, end_date: l.end_date, tenure_id: l.tenure_id,
+      balance_cents: rows.length ? rows.reduce((s, r) => s + (Number(r.balance_cents) || 0), 0) : null,
+    };
+  });
+
+  // How the lots are tied to this person, and who else might be them.
+  const tenures = current.length ? await safe(() => supabase.from('ownership_tenures')
+    .select('id, created_by_proposal_id, origin').in('id', current.map((l) => l.tenure_id).filter(Boolean))) : [];
+  const verifications = await safe(() => supabase.from('identity_verifications').select('contact_id_1, contact_id_2, result')
+    .or(`contact_id_1.eq.${contactId},contact_id_2.eq.${contactId}`));
+  const portalUsers = await safe(() => supabase.from('portal_users').select('id, status').eq('contact_id', contactId).neq('status', 'revoked'));
+  const portalLinks = portalUsers.length ? await safe(() => supabase.from('portal_user_properties')
+    .select('portal_user_id, property_id').in('portal_user_id', portalUsers.map((p) => p.id)).is('revoked_at', null)) : [];
+  const grouping = Lots.ownerRecordGrouping({ contact, lots, tenures, verifications, portalLinks });
+  const possible_matches = await possibleMatches(contact);
+
+  const correspondence = await homeownerCorrespondence(contactId);
+  return {
+    contact,
+    lots: lotsOut,
+    former_lots: formerOut,
+    grouping,
+    possible_matches,
+    homeowner_correspondence: correspondence,
+    note: 'Each property is its own account. Balances are listed per property and never added together; a credit on one property does not offset a balance on another.',
+  };
+}
+
+// One lot, for this owner's period on it.
+async function assembleLot(contactId, propertyId) {
+  const lots = await contactLots(contactId);
+  const lot = lots.find((l) => l.property_id === propertyId);
+  if (!lot) return null;
+  const pid = lot.property_id;
+  const period = { start_date: lot.start_date, end_date: lot.end_date };
+  const L = require('../lib/ar/current_owner_ledger');
+
+  // ── Account: balance + COMPLETE activity, this owner's tenure only ──────────
+  const ar = { kind: lot.current ? 'current_owner' : 'former_owner', tenure_id: lot.tenure_id, balance_cents: null, as_of: null, transactions: [], error: null };
+  try {
+    if (lot.current) {
+      const bal = await L.currentOwnerBalance(supabase, pid);
+      ar.balance_cents = bal ? bal.balance_cents : null;
+      ar.as_of = bal ? String(bal.most_recent_txn_date || '').slice(0, 10) || null : null;
+      ar.tenure_id = bal && bal.tenure_id ? bal.tenure_id : lot.tenure_id;
+      ar.transactions = await L.currentOwnerActivity(supabase, pid, { ascending: false });
+    } else if (lot.tenure_id) {
+      // A lot they sold: the ledger of THEIR period (committed rows on their tenure).
+      const { fetchAllQuery } = require('../lib/db/fetch_all');
+      const rows = await fetchAllQuery(() => supabase.from('homeowner_transactions')
+        .select('id, source_batch_id, transaction_date, description, txn_type, charge_category, amount_cents, created_at, tenure_id')
+        .eq('tenure_id', lot.tenure_id), { orderBy: 'id' });
+      const batchIds = [...new Set(rows.map((r) => r.source_batch_id).filter(Boolean))];
+      const batches = batchIds.length ? await must(() => supabase.from('transaction_upload_batches').select('id, status').in('id', batchIds), 'batches') : [];
+      const committed = new Set(batches.filter((b) => b.status === 'committed').map((b) => b.id));
+      ar.transactions = rows.filter((r) => committed.has(r.source_batch_id))
+        .sort((a, b) => String(b.transaction_date).localeCompare(String(a.transaction_date)) || String(b.created_at).localeCompare(String(a.created_at)) || String(b.id).localeCompare(String(a.id)));
+      const fb = await must(() => supabase.from('v_former_owner_ledger_balances').select('balance_cents, most_recent_txn_date').eq('tenure_id', lot.tenure_id), 'former balance');
+      ar.balance_cents = fb.length ? fb.reduce((s, r) => s + (Number(r.balance_cents) || 0), 0) : null;
+      ar.as_of = fb.length ? fb.map((r) => String(r.most_recent_txn_date || '').slice(0, 10)).sort().pop() : null;
+    }
+  } catch (e) {
+    ar.error = 'This property\'s account could not be read right now.';
+    console.warn('[homeowner360] lot ledger not read:', e.message);
+  }
+  ar.buckets = Object.fromEntries(Object.entries(Lots.activityBuckets(ar.transactions)).map(([k, v]) => [k, { count: v.count, total_cents: v.total_cents }]));
+
+  // ── Collections, payment plans, enforcement flags (this lot) ───────────────
+  const collections = lot.current ? await safe(() => supabase.from('ar_account_collections')
+    .select('property_id, collection_status, status_since, bankruptcy_petition_date, bankruptcy_chapter, bankruptcy_case_number, bankruptcy_dismissed_date, bankruptcy_discharge_date, notes, updated_at')
+    .eq('property_id', pid).neq('collection_status', 'none')) : [];
+  const paymentPlans = (await safe(() => supabase.from('payment_plans')
+    .select('id, status, total_amount_cents, down_payment_cents, installment_amount_cents, num_installments, frequency, start_date, next_due_date, end_date, balance_remaining_cents, terms_summary, source_document_path, updated_at')
+    .eq('property_id', pid).order('status', { ascending: true }).order('updated_at', { ascending: false }).limit(20)))
+    .filter((p) => Lots.inTenure(p.start_date || p.updated_at, period));
+  const flags = lot.current ? await safe(() => supabase.from('property_enforcement_states')
+    .select('state, started_at, ended_at, property_id').eq('property_id', pid).is('ended_at', null)) : [];
+  let amenity = null;
+  if (lot.current) { try { amenity = await evaluateAmenityAccess(supabase, { propertyId: pid, communityId: lot.community_id }); } catch (_) { amenity = null; } }
+
+  // ── Violations (+ observation detail, inspection photo, letters) ───────────
+  let violations = (await safe(() => supabase.from('violations')
+    .select('id, current_stage, opened_at, resolved_at, resolved_via, resolved_notes, quality_status, primary_category_id, property_id, opened_from_observation_id, sent_to_attorney_at, attorney_firm')
+    .eq('property_id', pid).order('opened_at', { ascending: false }).limit(100)));
+  const catIds = [...new Set(violations.map((v) => v.primary_category_id).filter(Boolean))];
+  const cats = catIds.length ? await safe(() => supabase.from('enforcement_categories').select('id, label').in('id', catIds)) : [];
+  const catLabel = Object.fromEntries(cats.map((c) => [c.id, c.label]));
+  const obsIds = [...new Set(violations.map((v) => v.opened_from_observation_id).filter(Boolean))];
+  const obs = obsIds.length ? await safe(() => supabase.from('property_observations').select('id, ai_description, inspection_photo_id').in('id', obsIds)) : [];
+  const obsById = Object.fromEntries(obs.map((o) => [o.id, o]));
+  const photoIds = [...new Set(obs.map((o) => o.inspection_photo_id).filter(Boolean))];
+  const photos = photoIds.length ? await safe(() => supabase.from('inspection_photos').select('id, storage_path, captured_at').in('id', photoIds)) : [];
+  const photoById = Object.fromEntries(photos.map((p) => [p.id, p]));
+  violations = violations.map((v) => {
+    const o = obsById[v.opened_from_observation_id];
+    const ph = o && o.inspection_photo_id ? photoById[o.inspection_photo_id] : null;
+    // A superseded record (deduped) or a terminal stage is NOT open (Ed 2026-07-23).
+    const terminal = ['cured', 'closed', 'voided'].includes(v.current_stage);
+    const superseded = v.quality_status === 'superseded';
+    const open = !v.resolved_at && !terminal && !superseded;
+    return {
+      ...v, category: catLabel[v.primary_category_id] || 'Violation', open,
+      status_label: open ? null : superseded ? 'duplicate' : v.current_stage === 'voided' ? 'voided' : 'resolved',
+      detail: o ? o.ai_description : null, photo_path: ph ? ph.storage_path : null, photo_captured_at: ph ? ph.captured_at : null,
+    };
+  })
+    // This owner's period: a case opened before they owned the lot stays with the
+    // prior owner's history, unless it is still open (it runs with the lot).
+    .filter((v) => Lots.inTenure(v.opened_at, period) || (lot.current && v.open));
+
+  // ── The lot's correspondence and requests (this owner's period) ────────────
+  const interactionsRaw = (await safe(() => supabase.from('interactions')
+    .select('id, type, direction, subject, content, delivery_method, status, sent_at, mailed_at, printed_at, postmark_date, certified_tracking_number, created_at, updated_at, violation_id, sent_by_user_id, property_id, contact_id')
+    .eq('property_id', pid).order('created_at', { ascending: false }).limit(100)))
+    .filter((it) => Lots.inTenure(it.sent_at || it.created_at, period));
+  const emails = (await safe(() => supabase.from('email_messages')
+    .select('direction, sender_email, subject, ai_summary, classification, received_at, resolved_property_id')
+    .eq('resolved_property_id', pid).order('received_at', { ascending: false }).limit(60)))
+    .filter((e) => Lots.inTenure(e.received_at, period));
+  const emailAttachments = (await safe(() => supabase.from('email_attachments')
+    .select('id, filename, mime, size_bytes, storage_path, is_image, sender_email, created_at, email_message_id, resolved_property_id')
+    .eq('resolved_property_id', pid).order('created_at', { ascending: false }).limit(60)))
+    .filter((a) => Lots.inTenure(a.created_at, period));
+  await signAttachmentUrls(emailAttachments);
+
+  // Letters per violation (only letters that actually went out), certified letter per violation.
+  const { letterMailState, letterStageOf, mustGoCertified } = require('../lib/enforcement/letter_stage');
+  const lettersByViolation = {};
+  for (const it of interactionsRaw) {
+    if (it.violation_id && it.content && /\.pdf$/i.test(it.content) && /letter/i.test(it.type || '') && letterWentOut(it)) {
+      (lettersByViolation[it.violation_id] = lettersByViolation[it.violation_id] || []).push({
+        path: it.content, sent_at: it.sent_at || it.mailed_at || it.printed_at || it.created_at || null, mail_state: letterMailState(it),
+      });
+    }
+  }
+  for (const vid of Object.keys(lettersByViolation)) lettersByViolation[vid].sort((a, b) => String(b.sent_at || '').localeCompare(String(a.sent_at || '')));
+  const CERT_SKIP_STATUS = new Set(['rejected', 'failed', 'cancelled', 'error', 'superseded']);
+  const certifiedByViolation = {};
+  for (const it of interactionsRaw) {
+    if (!it.violation_id) continue;
+    if (!(mustGoCertified(letterStageOf(it)) || it.delivery_method === 'certified_mail')) continue;
+    if (it.status && CERT_SKIP_STATUS.has(String(it.status))) continue;
+    const cur = certifiedByViolation[it.violation_id]; const ts = it.created_at || it.sent_at || '';
+    if (!cur || String(ts) > String(cur._ts)) {
+      certifiedByViolation[it.violation_id] = { interaction_id: it.id, status: it.status || null, certified_tracking_number: it.certified_tracking_number || null, mailed_at: it.mailed_at || null, postmark_date: it.postmark_date || null, _ts: ts };
+    }
+  }
+  violations = violations.map((v) => {
+    const cl = certifiedByViolation[v.id]; if (cl) delete cl._ts;
+    const letters = lettersByViolation[v.id] || [];
+    return { ...v, letters, letter_path: (letters[0] && letters[0].path) || null, certified_letter: cl || null };
+  });
+  const interactions = await withAuthors(interactionsRaw);
+
+  // ── ACC (canonical acc_decisions, matched to this lot by community + address) ─
   const arc = [];
-  const seenAcc = new Set();
-  for (const p of properties) {
-    if (!p.community_id || !p.address) continue;
+  if (lot.community_id && lot.address) {
     let rows = [];
-    try {
-      // eslint-disable-next-line no-await-in-loop
-      rows = await accCasesForAddress(supabase, { communityId: p.community_id, address: p.address, select: 'letter_body' });
-    } catch (e) { console.warn('[homeowner360] ACC cases not read:', e.message); }
-    rows.forEach((d) => {
-      if (seenAcc.has(d.id)) return;
-      seenAcc.add(d.id);
+    try { rows = await require('../lib/acc/address_cases').accCasesForAddress(supabase, { communityId: lot.community_id, address: lot.address, select: 'letter_body' }); }
+    catch (e) { console.warn('[homeowner360] ACC cases not read:', e.message); }
+    for (const d of rows) {
       const decided = d.status === 'decided';
       arc.push({
         source: d.community_application_id ? 'portal' : 'acc', id: d.id, reference: d.reference_number, project: d.project_summary || null,
         status: decided ? 'decided' : 'pending', decision: d.decision_type || null,
         submitted_at: d.created_at, decided_at: (d.effective && d.effective.finalized_at) || d.decided_at || (decided ? d.created_at : null),
         original_decision: d.original_decision_type || null, original_decided_at: d.effective ? d.decided_at : null,
-        // For a conditional approval the conditions live in the sent letter body —
-        // carry it so enforcement can see exactly what was approved.
         conditions: (decided && /condition/i.test(String(d.decision_type || ''))) ? ((d.effective ? d.effective.letter_text : d.letter_body) || null) : null,
+        // An approval runs with the lot; one made before this owner is labeled, not hidden.
+        before_this_owner: !!(lot.start_date && d.created_at && String(d.created_at).slice(0, 10) < lot.start_date),
       });
-    });
+    }
   }
   arc.sort((a, b) => String(b.submitted_at || '').localeCompare(String(a.submitted_at || '')));
 
-  // Correspondence: interactions (letters/calls/notes) + emails from the hub
-  const interactions = await safe(() => supabase.from('interactions')
-    .select('id, type, direction, subject, content, delivery_method, status, sent_at, mailed_at, printed_at, postmark_date, certified_tracking_number, created_at, updated_at, violation_id, sent_by_user_id')
-    .or(`contact_id.eq.${contactId}${propIds.length ? ',property_id.in.(' + propIds.join(',') + ')' : ''}`)
-    .order('created_at', { ascending: false }).limit(60));
-  // Match emails by resolved contact OR by any owned property — mirrors the
-  // interactions query above so property-linked correspondence (unknown sender,
-  // or an email about this property) surfaces on the owner's history, not just
-  // mail from a known contact. (Was contact-only, which dropped property-linked
-  // emails onto nobody's 360.)
-  const emails = await safe(() => supabase.from('email_messages')
-    .select('direction, sender_email, subject, ai_summary, classification, received_at')
-    .or(`resolved_contact_id.eq.${contactId}${propIds.length ? ',resolved_property_id.in.(' + propIds.join(',') + ')' : ''}`)
-    .order('received_at', { ascending: false }).limit(40));
-
-  // Phone calls Claire / the team handled (voice log), linked by caller.
-  const calls = await safe(() => supabase.from('homeowner_calls')
-    .select('started_at, ended_at, duration_seconds, status, brief, caller_phone')
-    .eq('caller_homeowner_id', contactId).order('started_at', { ascending: false }).limit(30));
-
-  // Pool access — fob (key-tag) registrations + extended-hours approvals
-  const poolAccess = propIds.length ? await safe(() => supabase.from('pool_access')
-    .select('form_type, fob_tag_number, season_year, extended_hours_detail, authorized_persons, status, form_signed_date')
-    .in('property_id', propIds).order('status', { ascending: true }).limit(50)) : [];
-
-  // Payment plans (payment_plans, mig 273) — the arrangement to pay a balance
-  // down in installments. Active first so the current plan is on top.
-  const paymentPlans = propIds.length ? await safe(() => supabase.from('payment_plans')
-    .select('id, status, total_amount_cents, down_payment_cents, installment_amount_cents, num_installments, frequency, start_date, next_due_date, end_date, balance_remaining_cents, terms_summary, source_document_path, updated_at')
-    .in('property_id', propIds).order('status', { ascending: true }).order('updated_at', { ascending: false }).limit(20)) : [];
-
-  // Staff-captured photos + PDFs filed against the account (e.g. an attorney-
-  // requested current photo of a property at legal). Date-stamped, with who + note.
-  const attachments = propIds.length ? await safe(() => supabase.from('account_attachments')
+  // ── Files, photos, pool access (this lot) ──────────────────────────────────
+  const attachments = await safe(() => supabase.from('account_attachments')
     .select('id, kind, file_path, mime_type, original_name, caption, captured_by, captured_at, property_id')
-    .in('property_id', propIds).order('captured_at', { ascending: false }).limit(100)) : [];
-
-  // Recent inspection photos of these properties: the evidence a staffer can point
-  // at when closing a case as "Cured, verified" (migration 545). Newest first.
-  const inspectionPhotosRaw = propIds.length ? await safe(() => supabase.from('inspection_photos')
+    .eq('property_id', pid).order('captured_at', { ascending: false }).limit(100));
+  const inspectionPhotos = (await safe(() => supabase.from('inspection_photos')
     .select('id, inspection_id, captured_at, reviewer_confirmed_property_id, polygon_match_property_id')
-    .or(`reviewer_confirmed_property_id.in.(${propIds.join(',')}),polygon_match_property_id.in.(${propIds.join(',')})`)
-    .order('captured_at', { ascending: false }).limit(30)) : [];
-  // A reviewer's confirmed property wins over the polygon match (same rule as loadClosureEvidence).
-  const inspectionPhotos = inspectionPhotosRaw
+    .or(`reviewer_confirmed_property_id.eq.${pid},polygon_match_property_id.eq.${pid}`)
+    .order('captured_at', { ascending: false }).limit(30)))
+    // A reviewer's confirmed property wins over the polygon match (same rule as loadClosureEvidence).
     .map((p) => ({ ...p, property_id: p.reviewer_confirmed_property_id || p.polygon_match_property_id || null }))
-    .filter((p) => propIds.includes(p.property_id));
+    .filter((p) => p.property_id === pid);
+  const poolAccess = lot.current ? await safe(() => supabase.from('pool_access')
+    .select('form_type, fob_tag_number, season_year, extended_hours_detail, authorized_persons, status, form_signed_date')
+    .eq('property_id', pid).order('status', { ascending: true }).limit(50)) : [];
 
-  // What the homeowner has SENT US by email — the photos, sketches, PDFs they
-  // attached (migration 328). Matched by resolved contact OR any owned property
-  // (mirrors the emails query), so a boundary photo emailed in shows on their
-  // 360 even when the email resolved by property. Signed URLs (1h) so the
-  // browser can render them. Degrades to [] before migration 328.
-  const emailAttachments = (await safe(() => supabase.from('email_attachments')
-    .select('id, filename, mime, size_bytes, storage_path, is_image, sender_email, created_at, email_message_id')
-    .or(`resolved_contact_id.eq.${contactId}${propIds.length ? ',resolved_property_id.in.(' + propIds.join(',') + ')' : ''}`)
-    .order('created_at', { ascending: false }).limit(60))) || [];
-  await Promise.all(emailAttachments.map(async (a) => {
-    try { const { data: su } = await supabase.storage.from('documents').createSignedUrl(a.storage_path, 3600); a.url = su ? su.signedUrl : null; }
-    catch (_) { a.url = null; }
-  }));
-
-  // Map each violation to the letter PDF that was actually sent for it (from the
-  // interactions ledger), so the 360 can link the real letter right on the
-  // violation row — next to the photo. ONLY letters that actually went out: a
-  // rejected/draft/never-sent letter has no stored PDF, so linking it 404s
-  // (file_not_found) — Ed hit exactly that on 5506 Hickory Harvest's RV letter,
-  // which was status=rejected, sent_at=null. Require a dispatched state.
-  const { letterMailState, letterStageOf, mustGoCertified } = require('../lib/enforcement/letter_stage');
-  const BAD_LETTER_STATUS = new Set(['rejected', 'failed', 'draft', 'pending', 'cancelled', 'error', 'superseded', 'unreviewed']);
-  const letterWentOut = (it) => {
-    if (it.status && BAD_LETTER_STATUS.has(String(it.status))) return false;
-    return !!(it.sent_at || it.mailed_at || it.printed_at);
+  // ── Ownership and closing history of the lot ───────────────────────────────
+  const tenures = await safe(() => supabase.from('ownership_tenures')
+    .select('id, kind, start_date, end_date, vantaca_account_id, origin, start_date_basis').eq('property_id', pid).order('start_date', { ascending: false }));
+  const owners = await safe(() => supabase.from('property_ownerships')
+    .select('tenure_id, contact_id, is_primary, start_date, end_date, source, contacts(full_name)').eq('property_id', pid));
+  const sales = await safe(() => supabase.from('home_sales')
+    .select('id, status, closing_date, seller_name, buyer_name, request_received_at, seller_final_balance_cents').eq('property_id', pid).order('created_at', { ascending: false }).limit(10));
+  const ownership_history = {
+    periods: tenures.map((t) => ({
+      tenure_id: t.id, kind: t.kind, start_date: t.start_date, end_date: t.end_date, account: t.vantaca_account_id || null, start_basis: t.start_date_basis || null,
+      owners: owners.filter((o) => o.tenure_id === t.id).map((o) => ({ contact_id: o.contact_id, name: o.contacts ? o.contacts.full_name : null, is_primary: !!o.is_primary })),
+      this_owner: t.id === lot.tenure_id,
+    })),
+    sales: sales.map((s) => ({ status: s.status, closing_date: s.closing_date, requested: s.request_received_at, seller: s.seller_name, buyer: s.buyer_name, seller_final_balance_cents: s.seller_final_balance_cents })),
   };
-  const lettersByViolation = {};
-  for (const it of (interactions || [])) {
-    if (it.violation_id && it.content && /\.pdf$/i.test(it.content) && /letter/i.test(it.type || '') && letterWentOut(it)) {
-      (lettersByViolation[it.violation_id] || (lettersByViolation[it.violation_id] = [])).push({
-        path: it.content,
-        sent_at: it.sent_at || it.mailed_at || it.printed_at || it.created_at || null,
-        // Queued, printed and mailed are different facts (Ed 2026-10-23).
-        mail_state: letterMailState(it),
-      });
-    }
-  }
-  // Newest sent first, so the most recent letter reads first on the violation row.
-  for (const vid of Object.keys(lettersByViolation)) {
-    lettersByViolation[vid].sort((a, b) => String(b.sent_at || '').localeCompare(String(a.sent_at || '')));
-  }
-  // Certified letter per violation — the §209 certified notice (or any letter
-  // mailed certified). Surfaced so staff can record the USPS certified-mail
-  // number on the 360 once the letter is printed and taken to the post office
-  // (Ed 2026-09-18: "add a certified number once we print those out so we can
-  // track it"). Unlike lettersByViolation this does NOT require the letter to
-  // have gone out — a printed-but-not-yet-mailed §209 letter is exactly when the
-  // tracking number gets entered — so we include any status and pick the latest.
-  const CERT_SKIP_STATUS = new Set(['rejected', 'failed', 'cancelled', 'error', 'superseded']);
-  const certifiedByViolation = {};
-  for (const it of (interactions || [])) {
-    if (!it.violation_id) continue;
-    const isCertified = mustGoCertified(letterStageOf(it)) || it.delivery_method === 'certified_mail'; // the letter's actual stage, not its type
-    if (!isCertified) continue;
-    if (it.status && CERT_SKIP_STATUS.has(String(it.status))) continue; // a rejected/superseded letter isn't going out — nothing to track
-    const cur = certifiedByViolation[it.violation_id];
-    const ts = it.created_at || it.sent_at || '';
-    if (!cur || String(ts) > String(cur._ts)) {
-      certifiedByViolation[it.violation_id] = {
-        interaction_id: it.id,
-        status: it.status || null,
-        certified_tracking_number: it.certified_tracking_number || null,
-        mailed_at: it.mailed_at || null,
-        postmark_date: it.postmark_date || null,
-        _ts: ts,
-      };
-    }
-  }
-  violations = violations.map((v) => {
-    const cl = certifiedByViolation[v.id];
-    if (cl) delete cl._ts;
-    return {
-      ...v,
-      letters: lettersByViolation[v.id] || [],
-      letter_path: (lettersByViolation[v.id] && lettersByViolation[v.id][0] && lettersByViolation[v.id][0].path) || null, // back-compat
-      certified_letter: cl || null,
-    };
-  });
 
-  // Assessment-delinquency / amenity-access status — the SAME engine the pool
-  // gate uses, so 360 shows exactly what would block a fob. Assessments only
-  // (not fines/late/interest), never in bankruptcy or on a plan.
-  let amenity = null;
-  const primaryProp = properties.find((p) => p.is_primary) || properties[0];
-  if (primaryProp) {
-    try { amenity = await evaluateAmenityAccess(supabase, { propertyId: primaryProp.property_id, communityId: primaryProp.community_id }); } catch (_) {}
-  }
-
-  // Stamp whether each interaction is a REAL, retrievable letter — it actually
-  // went out (not a rejected/failed/draft) AND has a PDF path. The 360 timeline
-  // offers View / Download / Email only when this is true, so a caught letter
-  // whose PDF was never written no longer shows a dead "View letter" link.
-  // (Ed 2026-08-01 — the rejected wrong-homeowner courtesy_1 at 4731 Autumn Pine.)
-  // Resolve note authors → names (so the 360 shows WHO wrote each staff note).
-  const noteAuthorIds = [...new Set((interactions || []).filter((it) => it.sent_by_user_id).map((it) => it.sent_by_user_id))];
-  const authorNames = {};
-  if (noteAuthorIds.length) {
-    const us = await safe(() => supabase.from('user_profiles').select('id, full_name, email').in('id', noteAuthorIds));
-    (us || []).forEach((u) => { authorNames[u.id] = u.full_name || u.email || null; });
-  }
-  const interactionsOut = (interactions || []).map((it) => ({
-    ...it,
-    author_name: it.sent_by_user_id ? (authorNames[it.sent_by_user_id] || null) : null,
-    letter_available: !!(it.content && /\.pdf$/i.test(it.content) && /letter/i.test(it.type || '') && letterWentOut(it)),
-    mail_state: /^letter/.test(it.type || '') ? letterMailState(it) : null,
-  }));
-
-  // At-attorney summary — spans BOTH tracks so no surface misses one:
-  //   • account/collections at legal → property_enforcement_states + ar_account_collections
-  //   • deed-restriction (DRV) at attorney → an open violation with sent_to_attorney_at
-  const drvAtAttorney = (violations || []).filter((v) => v.sent_to_attorney_at && !v.resolved_at && !['cured', 'closed', 'voided'].includes(v.current_stage));
-  const accountAtLegal = (flags || []).some((f) => ['at_legal', 'lien_filed', 'judgment'].includes(f.state))
-    || (collections || []).some((c) => ['with_attorney', 'lien_filed', 'foreclosure', 'bankruptcy'].includes(c.collection_status));
+  // At-attorney summary for this lot (collections track + DRV track).
+  const drvAtAttorney = violations.filter((v) => v.sent_to_attorney_at && v.open);
+  const accountAtLegal = flags.some((f) => ['at_legal', 'lien_filed', 'judgment'].includes(f.state))
+    || collections.some((c) => ['with_attorney', 'lien_filed', 'foreclosure', 'bankruptcy'].includes(c.collection_status));
   const at_attorney = {
-    any: drvAtAttorney.length > 0 || accountAtLegal,
-    collections: accountAtLegal,
-    drv: drvAtAttorney.length > 0,
-    drv_count: drvAtAttorney.length,
-    firm: (drvAtAttorney.find((v) => v.attorney_firm) || {}).attorney_firm
-      || ((collections || []).find((c) => c.collection_status === 'with_attorney') ? null : null),
-    drv_categories: drvAtAttorney.map((v) => catLabel[v.primary_category_id] || 'violation'),
+    any: drvAtAttorney.length > 0 || accountAtLegal, collections: accountAtLegal, drv: drvAtAttorney.length > 0, drv_count: drvAtAttorney.length,
+    firm: (drvAtAttorney.find((v) => v.attorney_firm) || {}).attorney_firm || null,
+    drv_categories: drvAtAttorney.map((v) => v.category),
   };
 
-  return { contact, properties, ar: { balance_cents, transactions: txns, former_tenures }, amenity, flags, collections, violations, arc, interactions: interactionsOut, emails, calls, poolAccess, paymentPlans, attachments, emailAttachments, inspectionPhotos, at_attorney };
+  return {
+    lot: { property_id: pid, address: lot.address, community_id: lot.community_id, community: lot.community, current: lot.current, start_date: lot.start_date, end_date: lot.end_date, tenure_id: lot.tenure_id, ownership_source: lot.source, is_primary: lot.is_primary },
+    ar, amenity, flags, collections, paymentPlans, violations, arc, interactions, emails, emailAttachments, attachments, inspectionPhotos, poolAccess, ownership_history, at_attorney,
+  };
 }
 
-// GET /profile/:contactId — the assembled 360 (fast, no AI)
+// GET /profile/:contactId — the homeowner (contact + relationship). No combined
+// balance and no property-specific detail: each lot is opened on its own.
 router.get('/profile/:contactId', async (req, res) => {
   try {
-    const data = await assemble(req.params.contactId);
+    const data = await assembleHomeowner(req.params.contactId);
     if (!data) return res.status(404).json({ error: 'not_found' });
     res.json(data);
   } catch (err) {
     console.error('[homeowner360] profile failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// GET /profile/:contactId/lot/:propertyId — one of this homeowner's lots (current
+// or one they used to own). A lot that is not theirs is refused, never shown.
+router.get('/profile/:contactId/lot/:propertyId', async (req, res) => {
+  try {
+    const data = await assembleLot(req.params.contactId, req.params.propertyId);
+    if (!data) return res.status(404).json({ error: 'not_this_homeowners_property', detail: 'That property is not on this homeowner\'s ownership records.' });
+    res.json(data);
+  } catch (err) {
+    console.error('[homeowner360] lot profile failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });
@@ -703,18 +801,18 @@ router.post('/email-letter', express.json(), async (req, res) => {
   }
 });
 
-// GET /recap/:contactId — AI briefing: who they are + what to know before you
-// talk to them. Grounded strictly in the assembled data (never invents).
-router.get('/recap/:contactId', async (req, res) => {
-  try {
-    const d = await assemble(req.params.contactId);
-    if (!d) return res.status(404).json({ error: 'not_found' });
-    const money = (c) => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const openV = d.violations.filter((v) => v.open);
-    const facts = `Today's date: ${new Date().toISOString().slice(0, 10)} (use for any recency judgment; do not guess relative dates)
-HOMEOWNER: ${d.contact.full_name}
-Properties: ${d.properties.map((p) => p.address + (p.community ? ` (${p.community})` : '')).join('; ') || 'none on file'}
-Current balance: ${money(d.ar.balance_cents)} ${d.ar.balance_cents > 0 ? '(owes)' : d.ar.balance_cents < 0 ? '(credit)' : ''}
+// AI recap for ONE lot: what to know before you talk to this owner about this
+// property. Grounded strictly in that lot's facts (never another lot's balance,
+// violations or letters). Other lots are named only so nobody assumes there are none.
+function lotRecapFacts(d, { contact, otherLots = [], today = new Date().toISOString().slice(0, 10) } = {}) {
+  const money = (c) => (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const openV = d.violations.filter((v) => v.open);
+  const bal = d.ar.error ? 'not available (the account could not be read)' : d.ar.balance_cents == null ? 'no ledger on file for this owner' : `${money(d.ar.balance_cents)} ${d.ar.balance_cents > 0 ? '(owes)' : d.ar.balance_cents < 0 ? '(credit)' : ''}`;
+  return `Today's date: ${today} (use for any recency judgment; do not guess relative dates)
+HOMEOWNER: ${contact.full_name}
+THIS PROPERTY: ${d.lot.address}${d.lot.community ? ` (${d.lot.community})` : ''}; ${d.lot.current ? `owner since ${d.lot.start_date || 'unknown'}` : `FORMER owner, ${d.lot.start_date || '?'} to ${d.lot.end_date || '?'}`}
+Other properties on this owner's record (separate accounts, NOT part of these facts): ${otherLots.map((l) => l.address).join('; ') || 'none'}
+This property's balance: ${bal}
 Enforcement flags: ${d.flags.map((f) => f.state).join(', ') || 'none'}
 Legal / collection status (STAFF-ONLY, at attorney): ${(d.collections || []).map((c) => `${c.collection_status}${c.status_since ? ' since ' + String(c.status_since).slice(0, 10) : ''}${c.collection_status === 'bankruptcy' ? ' — AUTOMATIC STAY, do not attempt to collect or send notices' : ''}${c.notes ? ' — ' + String(c.notes).slice(0, 160) : ''}`).join(' | ') || 'none'}
 Deed-restriction cases at attorney (STAFF-ONLY): ${d.at_attorney && d.at_attorney.drv ? `${d.at_attorney.drv_count} case(s) with counsel — ${d.at_attorney.drv_categories.join(', ')}. Do NOT contact the homeowner directly on these; route through the attorney.` : 'none'}
@@ -726,36 +824,67 @@ ARC/ACC (${d.arc.length} on file): ${(() => {
   const pend = (d.arc || []).filter((a) => a.status === 'pending');
   const cond = (d.arc || []).filter((a) => a.status === 'decided' && a.conditions);
   const parts = [];
-  if (pend.length) parts.push('PENDING — ' + pend.map((a) => `${a.project || 'application'} submitted ${(a.submitted_at || '').slice(0, 10)} (${Math.max(0, Math.round((Date.parse(new Date().toISOString().slice(0, 10)) - Date.parse(String(a.submitted_at || '').slice(0, 10))) / 864e5))} days, no decision yet)`).join('; '));
+  if (pend.length) parts.push('PENDING — ' + pend.map((a) => `${a.project || 'application'} submitted ${(a.submitted_at || '').slice(0, 10)} (${Math.max(0, Math.round((Date.parse(today) - Date.parse(String(a.submitted_at || '').slice(0, 10))) / 864e5))} days, no decision yet)`).join('; '));
   if (cond.length) parts.push('APPROVED WITH CONDITIONS on file (check compliance if a violation relates to it) — ' + cond.map((a) => a.project || a.reference || 'application').join(', '));
   return parts.join(' | ') || 'none';
 })()}
-Phone calls (${d.calls.length}): ${d.calls.slice(0, 6).map((c) => `${(c.started_at || '').slice(0, 10)} ${c.status || ''}${c.brief ? ' — ' + String(c.brief).slice(0, 80) : ''}`).join('; ') || 'none'}
-Recent correspondence: ${[...d.interactions.slice(0, 10).map((i) => `${(i.created_at || '').slice(0, 10)} ${i.type} ${i.direction}${i.subject ? ' — ' + i.subject : ''}`), ...d.emails.slice(0, 8).map((e) => `${(e.received_at || '').slice(0, 10)} email ${e.direction} — ${e.ai_summary || e.subject || ''}`)].join(' | ') || 'none'}`;
+Recent correspondence about this property: ${[...d.interactions.slice(0, 10).map((i) => `${(i.created_at || '').slice(0, 10)} ${i.type} ${i.direction}${i.subject ? ' — ' + i.subject : ''}`), ...d.emails.slice(0, 8).map((e) => `${(e.received_at || '').slice(0, 10)} email ${e.direction} — ${e.ai_summary || e.subject || ''}`)].join(' | ') || 'none'}`;
+}
 
-    const sys = `IDENTITY SAFETY — READ FIRST (Ed 2026-07-25):
-- This briefing is for ONE homeowner record. If the "Properties" line below lists MORE THAN ONE property, do NOT assume they belong to the same person — same-name records are sometimes two different owners merged in error. Do not combine their balances, violations, or correspondence as one owner's history unless the facts explicitly state the identity was STAFF-VERIFIED as the same person.
-- Never attribute a contact detail (email or phone) or any history from one property to another as if it were confirmed the same owner.
-- If the record spans multiple properties and nothing below states the identity was staff-verified as the same person, END the briefing with exactly this line: "⚠️ Multiple properties on this record — ownership not staff-verified as the same person. Do not assume combined history."
-- If you cannot confirm the record is a single person, scope the briefing to the primary/first property only.
+const LOT_RECAP_SYSTEM = `You are briefing a Bedrock Association Management team member who is about to talk to this homeowner about ONE property. Write a SHORT internal briefing — direct, factual, no fluff. Ground EVERYTHING strictly in the facts provided; never invent history, amounts, or temperament that isn't in the data. If something isn't in the data, don't mention it.
 
-You are briefing a Bedrock Association Management team member who is about to talk to this homeowner (they just called or emailed). Write a SHORT internal briefing — direct, factual, no fluff. Ground EVERYTHING strictly in the facts provided; never invent history, amounts, or temperament that isn't in the data. If something isn't in the data, don't mention it.
+PROPERTY SCOPE — READ FIRST:
+- Every fact below is about THIS PROPERTY only. Each property is its own account.
+- Never combine, add or net balances across properties, and never say a credit on another property offsets anything here. Do not guess at the other properties' balances, violations or history; they are not in these facts.
+- If the owner has other properties, you may say so in one short clause ("also owns <address>, a separate account").
 
 Cover, in a few tight sentences (not a list unless it helps):
-- Who they are (property, community, how long if known).
-- Money: do they owe, are they current, any collections/legal flag.
-- Enforcement: any open violations and what they're for; whether there's a pattern (repeat categories) or they resolve quickly.
-- Anything they've raised themselves (complaints/requests in the correspondence).
+- Who they are for this property (property, community, how long if known).
+- Money on this property: do they owe, are they current, any collections/legal flag.
+- Enforcement on this property: any open violations and what they're for; whether there's a pattern (repeat categories) or they resolve quickly.
+- Anything they've raised about this property (complaints/requests in the correspondence).
 - The single most important thing to know before this conversation.
 
 If the record is thin, say so plainly ("Not much history on file"). No greeting, no sign-off — just the briefing.`;
 
-    const resp = await anthropic.messages.create({
-      model: aiRoute('homeowner_360.summary'), max_tokens: 500,
-      system: sys,
-      messages: [{ role: 'user', content: [{ type: 'text', text: facts }] }],
-    });
-    res.json({ recap: (resp.content[0] && resp.content[0].text || '').trim() });
+async function lotRecap(contactId, propertyId) {
+  const contactRows = await safe(() => supabase.from('contacts').select('id, full_name').eq('id', contactId).limit(1));
+  if (!contactRows[0]) return null;
+  const d = await assembleLot(contactId, propertyId);
+  if (!d) return null;
+  const otherLots = (await contactLots(contactId)).filter((l) => l.current && l.property_id !== propertyId);
+  const facts = lotRecapFacts(d, { contact: contactRows[0], otherLots });
+  const resp = await anthropic.messages.create({
+    model: aiRoute('homeowner_360.summary'), max_tokens: 500,
+    system: LOT_RECAP_SYSTEM,
+    messages: [{ role: 'user', content: [{ type: 'text', text: facts }] }],
+  });
+  return { recap: (resp.content[0] && resp.content[0].text || '').trim(), property_id: propertyId, address: d.lot.address };
+}
+
+// GET /recap/:contactId/lot/:propertyId — the per-lot AI briefing.
+router.get('/recap/:contactId/lot/:propertyId', async (req, res) => {
+  try {
+    const r = await lotRecap(req.params.contactId, req.params.propertyId);
+    if (!r) return res.status(404).json({ error: 'not_this_homeowners_property' });
+    res.json(r);
+  } catch (err) {
+    console.error('[homeowner360] recap failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// GET /recap/:contactId — kept for old links: a one-property owner gets that
+// property's recap; an owner of several must name the property (never a merged recap).
+router.get('/recap/:contactId', async (req, res) => {
+  try {
+    const current = (await contactLots(req.params.contactId)).filter((l) => l.current);
+    if (current.length !== 1) {
+      return res.status(400).json({ error: 'property_required', detail: 'Pick a property: each property has its own recap.', lots: current.map((l) => ({ property_id: l.property_id, address: l.address })) });
+    }
+    const r = await lotRecap(req.params.contactId, current[0].property_id);
+    if (!r) return res.status(404).json({ error: 'not_found' });
+    res.json(r);
   } catch (err) {
     console.error('[homeowner360] recap failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
@@ -764,20 +893,25 @@ If the record is thin, say so plainly ("Not much history on file"). No greeting,
 
 // POST /:contactId/note — add a staff note. Writes to the canonical interactions
 // ledger (type internal_note) so it shows on the 360 AND anywhere else that
-// reads the ledger — one source of truth, no Vantaca-style silo. Linked to the
-// homeowner's primary property + community for consistent scoping.
+// reads the ledger — one source of truth, no Vantaca-style silo. A note is filed
+// to the property it was written on (body.property_id, one of this homeowner's
+// lots); with no property named it is a homeowner-level note, unless they own
+// exactly one lot. Never silently filed to "the primary" of several lots.
 router.post('/:contactId/note', express.json(), async (req, res) => {
   try {
     const actor = await requireStaffWrite(req, res); if (!actor) return;
     const body = (req.body && req.body.content ? String(req.body.content) : '').trim();
     if (!body) return res.status(400).json({ error: 'content_required' });
     const props = await ownedProperties(req.params.contactId);
-    const primary = props.find((p) => p.is_primary) || props[0] || null;
+    const askedFor = req.body && req.body.property_id ? String(req.body.property_id) : null;
+    const lot = askedFor ? props.find((p) => p.property_id === askedFor) : (props.length === 1 ? props[0] : null);
+    if (askedFor && !lot) return res.status(400).json({ error: 'not_this_homeowners_property', detail: 'That property is not one of this homeowner\'s current properties.' });
+    const communities = [...new Set(props.map((p) => p.community_id).filter(Boolean))];
     const { data, error } = await supabase.from('interactions').insert({
       type: 'internal_note', direction: 'internal',
       contact_id: req.params.contactId,
-      property_id: primary ? primary.property_id : null,
-      community_id: primary ? primary.community_id : null,
+      property_id: lot ? lot.property_id : null,
+      community_id: lot ? lot.community_id : (communities.length === 1 ? communities[0] : null),
       subject: (req.body && req.body.subject) ? String(req.body.subject).slice(0, 200) : 'Note',
       content: body,
       source: 'manual',
@@ -939,10 +1073,11 @@ router.post('/:contactId/attachment', upload.single('file'), async (req, res) =>
     const isPdf = mime === 'application/pdf' || /\.pdf$/i.test(req.file.originalname || '');
     if (!isImg && !isPdf) return res.status(400).json({ error: 'unsupported_type', detail: 'Only photos (JPG/PNG/HEIC) or PDFs.' });
     const props = await ownedProperties(req.params.contactId);
-    const primary = props.find((p) => p.is_primary) || props[0] || null;
-    if (!primary) return res.status(400).json({ error: 'no_property', detail: 'This homeowner has no linked property to file the photo/PDF to.' });
+    if (!props.length) return res.status(400).json({ error: 'no_property', detail: 'This homeowner has no linked property to file the photo/PDF to.' });
     const b = req.body || {};
-    const chosen = props.find((p) => p.property_id === b.property_id) || primary;
+    // A file belongs to one property: the one named, or the only one. Never a guess among several.
+    const chosen = b.property_id ? props.find((p) => p.property_id === b.property_id) : (props.length === 1 ? props[0] : null);
+    if (!chosen) return res.status(400).json({ error: 'property_required', detail: 'Open the property this file belongs to, then add it there.' });
     const safeName = String(req.file.originalname || 'file').replace(/[^a-zA-Z0-9._-]/g, '_').slice(-60);
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
     const path = `account-attachments/${chosen.community_id}/${chosen.property_id}/${stamp}-${safeName}`;
@@ -1369,4 +1504,4 @@ router.post('/interactions/:id/certified-number', express.json(), async (req, re
   }
 });
 
-module.exports = { router, requireStaffWrite, assemble, searchHomeowners, ownedProperties, _test: { assemble, requireStaffWrite, h360AuthMode } };
+module.exports = { router, requireStaffWrite, assembleHomeowner, assembleLot, contactLots, searchHomeowners, ownedProperties, lotRecapFacts, _test: { assembleHomeowner, assembleLot, requireStaffWrite, h360AuthMode, lotRecapFacts, LOT_RECAP_SYSTEM } };
