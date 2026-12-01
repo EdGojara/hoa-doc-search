@@ -452,6 +452,7 @@ const CHECKS = [
   'tests/test_team_answer_engine.js',     // The AI team's shared questions + work requests (2026-11-28): search_ledger, engine, ask_teammate, request ledger, send gate. Offline
   'tests/test_evidence_reconciliation.js', // Evidence reconciliation (2026-11-28): a reader misread the account number and the request correct is matched without asking; money-order dates; no-date = received date; a true conflict asks one question; resume uses the existing receipt. Offline, synthetic
   'tests/test_requests_waiting_on_sender.js', // Missing information, every teammate (2026-11-28): ask once in the thread, waiting_on_sender, resume on reply or record, business-day follow-ups, Amanda flag; check intake batch id, earlier attachments, address lookup, unposted interest, focused replies. Offline
+  'tests/test_emma_bill_lookup_by_number.js', // Emma finds a bill by its number in its association (letters and dashes, voided included); no ask or follow-up for a bill the records hold (2026-12-01). Offline
   'tests/test_amanda_email_door.js',
   'tests/test_amanda_auto_reply.js',
   'tests/test_amanda_status_intent.js',
