@@ -34,7 +34,7 @@
 //
 //   node scripts/build_contacts_from_email.js --dry-run
 //   node scripts/build_contacts_from_email.js --months 24
-//   node scripts/build_contacts_from_email.js --mailbox archive1emails@bedrocktx.com
+//   node scripts/build_contacts_from_email.js --mailbox info@bedrocktx.com   (archive mailboxes are refused: owner decision 2026-12-01)
 //   node scripts/build_contacts_from_email.js --no-ai     (skip signature parse)
 // ============================================================================
 require('dotenv').config();

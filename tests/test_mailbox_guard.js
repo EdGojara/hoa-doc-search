@@ -26,7 +26,7 @@ check('default allow-list covers every platform mailbox the code uses', () => {
   for (const m of [...roles, ...gs.TEAM_INGEST_MAILBOXES.map((x) => x.toLowerCase())]) assert.ok(list.has(m), 'missing ' + m);
   assert.ok(list.has(String(process.env.BOARD_VOTE_INBOX || 'vote@bedrocktx.com').toLowerCase()), 'board vote inbox');
   assert.ok(list.has(require('../lib/email/website_inquiry').INTAKE_MAILBOX), 'website intake');
-  for (const a of G.ARCHIVE_MAILBOXES) assert.ok(list.has(a), 'archive ' + a);
+  for (const a of G.ARCHIVE_MAILBOXES) assert.ok(!list.has(a), 'archive must NOT be allowed: ' + a);
   assert.ok(list.has(gs.ED_MAILBOX.toLowerCase()), 'owner mailbox (owner-only EA surfaces)');
 });
 
@@ -35,7 +35,7 @@ check('default allow-list holds nothing but those platform mailboxes', () => {
     ...Object.entries(gs).filter(([k, v]) => /_MAILBOX$/.test(k) && typeof v === 'string').map(([, v]) => v.toLowerCase()),
     ...gs.TEAM_INGEST_MAILBOXES.map((x) => x.toLowerCase()),
     String(process.env.BOARD_VOTE_INBOX || 'vote@bedrocktx.com').toLowerCase(),
-    require('../lib/email/website_inquiry').INTAKE_MAILBOX, ...G.ARCHIVE_MAILBOXES,
+    require('../lib/email/website_inquiry').INTAKE_MAILBOX,
   ]);
   for (const m of G.defaultAllowList()) assert.ok(known.has(m), 'unexpected default entry ' + m);
   assert.ok(!G.defaultAllowList().has(PERSONAL));
@@ -61,6 +61,62 @@ check('a personal mailbox is refused, and the refusal is logged with the caller'
   assert.ok(r[0].site && r[0].site !== 'unknown', 'records the calling stack frame');
   assert.throws(() => G.mailboxResource(PERSONAL, 'x'), /mailbox_not_allowed/);
   assert.strictEqual(G.isMailboxAllowed(PERSONAL), false);
+});
+
+check('the archive journal mailboxes are refused (owner decision 2026-12-01), even when configured', async () => {
+  assert.deepStrictEqual(G.ARCHIVE_MAILBOXES, ['archive1emails@bedrocktx.com', 'archive2@bedrocktx.com']);
+  const check1 = async () => {
+    for (const a of [...G.ARCHIVE_MAILBOXES, 'Archive1Emails@bedrocktx.com', ' ARCHIVE2@bedrocktx.com ']) {
+      assert.strictEqual(G.isMailboxAllowed(a), false, a);
+      let err; await quiet(() => { try { G.mailboxUrl(a, 'tests/archive', '/messages'); } catch (e) { err = e; } });
+      assert.ok(err && err.code === 'mailbox_not_allowed', 'refused ' + a);
+      assert.match(err.reason, /owner decision 2026-12-01/);
+      assert.throws(() => G.mailboxResource(a, 't'), /mailbox_not_allowed/);
+    }
+  };
+  await check1();
+  await withEnv('GRAPH_ALLOWED_MAILBOXES', 'info@bedrocktx.com,archive1emails@bedrocktx.com,archive2@bedrocktx.com', async () => {
+    assert.ok(G.isMailboxAllowed('info@bedrocktx.com'));
+    await check1();
+  });
+});
+
+check('project-decision scan is disabled visibly and reads no mailbox (owner decision 12/1)', async () => {
+  const seen = []; const realFetch = global.fetch;
+  global.fetch = async (url) => { seen.push(String(url)); throw new Error('no network in this test'); };
+  try {
+    const PD = require('../lib/events/project_decisions');
+    let r; await quiet(async () => { r = await PD.scanProjectDecisions({ communityName: 'Example Community' }); });
+    assert.strictEqual(r.source_disabled, true);
+    assert.strictEqual(r.disabled_reason, 'archive source disabled by owner decision 12/1');
+    assert.deepStrictEqual(r.decisions, []);
+    assert.strictEqual(seen.length, 0, 'no request of any kind: ' + seen.join(', '));
+  } finally { global.fetch = realFetch; }
+  const root = path.join(__dirname, '..');
+  const pd = fs.readFileSync(path.join(root, 'lib', 'events', 'project_decisions.js'), 'utf8').replace(/\/\/.*$/gm, '');
+  assert.ok(!/mailboxUrl|graph_send|getToken|archive1emails|archive2@/.test(pd), 'no mailbox source left in project_decisions');
+  const nl = fs.readFileSync(path.join(root, 'api', 'newsletters.js'), 'utf8');
+  assert.match(nl, /if \(scan\.source_disabled\) return res\.status\(409\)/, 'the scan endpoint reports the disabled state, never "0 found"');
+});
+
+check('no code path defaults to, or names, an archive mailbox as a source', () => {
+  const root = path.join(__dirname, '..');
+  const tri = fs.readFileSync(path.join(root, 'api', 'email_triage.js'), 'utf8');
+  assert.ok(!/b\.mailbox \|\| 'archive/i.test(tri), 'POST /ingest has no archive default');
+  assert.match(tri, /error: 'mailbox_required'/, 'POST /ingest needs an explicit mailbox');
+  const bf = fs.readFileSync(path.join(root, 'scripts', 'backfill_email_bodies.js'), 'utf8');
+  assert.match(bf, /if \(!isMailboxAllowed\(mailbox\)\) \{ totals\.skipped/, 'backfill skips mailboxes that are not allowed before any Graph call');
+  // Outside the guard, an archive address may appear only as a mail RECIPIENT (the builder-letter
+  // BCC that archives our own sent mail) or in reply-all recipient filtering; never as a mailbox read.
+  const hits = checker.listFiles().filter((f) => !/mailbox_guard\.js$/.test(f)).flatMap((f) => {
+    const lines = fs.readFileSync(f, 'utf8').split(/\r?\n/);
+    return lines.map((l, i) => ({ f: path.relative(root, f).split(path.sep).join('/'), i: i + 1, l }))
+      .filter((x) => /archive1emails@|archive2@/i.test(x.l) && !/^\s*\/\//.test(x.l));
+  });
+  const allowed = (h) => (h.f === 'api/builder_applications.js' && /ARCHIVE_BCC/.test(h.l)) || (h.f === 'api/email_triage.js' && /'scans@bedrocktx\.com'/.test(h.l))
+    || h.f === 'scripts/seed_platform_knowledge.js';   // the platform's own explanation of this decision
+  const bad = hits.filter((h) => !allowed(h));
+  assert.deepStrictEqual(bad.map((h) => `${h.f}:${h.i}`), [], 'archive address used outside recipient handling');
 });
 
 check('the list cannot be side-stepped by another spelling of a mailbox', async () => {

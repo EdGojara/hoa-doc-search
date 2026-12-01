@@ -28,9 +28,12 @@
 //   node scripts/backfill_email_bodies.js --dry-run
 //   node scripts/backfill_email_bodies.js
 //   node scripts/backfill_email_bodies.js --mailbox info@bedrocktx.com
+//
+// Archive mailboxes are never read (owner decision 2026-12-01): rows filed under a
+// mailbox that is not allowed are skipped and counted, never fetched.
 // ============================================================================
 require('dotenv').config();
-const { mailboxUrl } = require('../lib/email/mailbox_guard');
+const { mailboxUrl, isMailboxAllowed } = require('../lib/email/mailbox_guard');
 const { getToken, isConfigured } = require('../lib/email/graph_send');
 const { htmlToText } = require('../lib/email/graph_attachments');
 const { createClient } = require('@supabase/supabase-js');
@@ -128,13 +131,17 @@ async function backfillMailbox(mailbox, rows) {
 
 (async () => {
   if (!isConfigured()) { console.error('graph_not_configured — set GRAPH_* env vars'); process.exit(1); }
+  // Only allowed mailboxes are ever read (lib/email/mailbox_guard). The archive mailboxes
+  // were removed by owner decision 2026-12-01: naming one is refused before any Graph call.
+  if (ONLY && !isMailboxAllowed(ONLY)) { console.error(`refused: ${ONLY} is not an allowed mailbox (the archive mailboxes were removed by owner decision 12/1). Nothing was read.`); process.exit(1); }
   const { by, scanned } = await emptyRowsByMailbox();
   const repairable = [...by.values()].reduce((n, v) => n + v.length, 0);
   console.log(`${scanned} rows with no body; ${repairable} of them are in a Graph mailbox`
     + (ONLY ? ` (filtered to ${ONLY})` : '') + (DRY ? '  [DRY RUN]' : ''));
 
-  const totals = { filled: 0, stillEmpty: 0, notFound: 0 };
+  const totals = { filled: 0, stillEmpty: 0, notFound: 0, skipped: 0 };
   for (const [mailbox, rows] of by.entries()) {
+    if (!isMailboxAllowed(mailbox)) { totals.skipped += rows.length; console.log(`  ${mailbox}: SKIPPED ${rows.length} row(s), mailbox not allowed (no Graph call made)`); continue; }
     process.stdout.write(`  ${mailbox}: ${rows.length} to repair ... `);
     try {
       const s = await backfillMailbox(mailbox, rows);
@@ -144,6 +151,6 @@ async function backfillMailbox(mailbox, rows) {
       console.log(`FAILED: ${e.message}`);
     }
   }
-  console.log(`\ntotal: ${totals.filled} filled, ${totals.stillEmpty} genuinely empty, ${totals.notFound} not found`);
+  console.log(`\ntotal: ${totals.filled} filled, ${totals.stillEmpty} genuinely empty, ${totals.notFound} not found, ${totals.skipped} skipped (mailbox not allowed)`);
   if (totals.notFound) console.log('  "not found" is normal for mail deleted or moved out of the mailbox since ingest.');
 })().catch((e) => { console.error('backfill failed:', e.message); process.exit(1); });

@@ -14,6 +14,10 @@ process.env.OPENAI_API_KEY = process.env.OPENAI_API_KEY || 'x';
 const fs = require('fs');
 const path = require('path');
 const { Scheduler, jobGate } = require('../lib/scheduler');
+// The gate decides which accounts must be reconciled from evidence (lib/banking/homeowner_receiving_accounts, Ed
+// 2026-12-01). Synthetic here: both of community c1's accounts receive homeowner payments.
+const HRA = require.resolve('../lib/banking/homeowner_receiving_accounts');
+require.cache[HRA] = { id: HRA, filename: HRA, loaded: true, exports: { receivingAccounts: async () => ({ from: '2025-11-01', required: [{ id: 'ba1', label: 'Operating', reasons: ['test'] }, { id: 'ba2', label: 'Lockbox', reasons: ['test'] }], excluded: [] }) } };
 const R = require('../lib/accounting/monthly_runs');
 const W = require('../lib/banking/positive_pay_watch');
 const src = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');

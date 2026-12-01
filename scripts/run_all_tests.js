@@ -211,6 +211,8 @@ const CHECKS = [
   'tests/sql/630_owner_of_record_correction_sets_e2e.mjs',          // owner-of-record correction sets: a swap applied atomically under one owner authorization (2026-12-01)
   'tests/test_interest_catchup.js',
   'tests/test_interest_posting_pause.js',
+  'tests/test_interest_unidentified_receipts.js',
+  'tests/test_receipt_accounts_scope.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
@@ -490,6 +492,7 @@ const CHECKS = [
   'scripts/check_migration_immutability.js',
   'scripts/check_migration_checks.js',
   'tests/sql/apply_one_rehearsal.mjs',
+  'tests/test_apply_one_snapshot.js',   // the apply runs in one REPEATABLE READ snapshot (630 attempt 3726d48a, 2026-12-01)
   'tests/test_tb_drilldown.js',
   'tests/sql/tb_drilldown_rehearsal.mjs',
   'tests/test_je_transaction_summary.js',
