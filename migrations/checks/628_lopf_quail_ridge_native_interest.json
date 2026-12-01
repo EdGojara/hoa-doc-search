@@ -23,8 +23,8 @@
     }
   ],
   "expected_changes": [
-    "Two community_accounting_automation rows (interest) for Lakes of Pine Forest and Quail Ridge, enabled, auto_post false.",
-    "Canyon Gate and Still Creek interest rows: settings gain calc_cutoff prior_month_end (and calc_cutoff_authority); rate, grace and every other setting unchanged.",
+    "Two NEW community_accounting_automation rows (interest) for Lakes of Pine Forest and Quail Ridge, enabled, auto_post false (net +2 rows).",
+    "Canyon Gate and Still Creek interest rows UPDATED in place (no net row change): settings gain calc_cutoff prior_month_end (and calc_cutoff_authority); rate, grace and every other setting unchanged.",
     "No journal entry, ledger row or balance changes."
   ],
   "objects": {
@@ -33,7 +33,7 @@
     "removed": []
   },
   "row_changes": {
-    "community_accounting_automation": 4,
+    "community_accounting_automation": 2,
     "accounting_runs": 0,
     "journal_entries": 0,
     "homeowner_transactions": 0
