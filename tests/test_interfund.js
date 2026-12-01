@@ -127,7 +127,7 @@ check('cross-fund transfer with no Operating side is rejected', () => {
   assert.throws(() => buildTransferLines({ from: RES_CASH, to: ADO_CASH, amountCents: 100, resolved }), /operating/i);
 });
 
-// Statement elimination pairs (presentation only): Waterview's legacy Reserve set.
+// Statement elimination pairs (presentation only): a legacy Reserve account set.
 // 2805 "Due to Operating from Reserve" is tagged Operating, so the posting resolver
 // cannot bridge Reserve, but the well-formed 1800/2800 pair is still a pair.
 {
