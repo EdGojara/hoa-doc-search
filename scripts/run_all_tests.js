@@ -151,7 +151,8 @@ const CHECKS = [
   'tests/test_owner_display_name.js',
   'tests/test_owner_name_parse.js',        // the one Vantaca owner-name parser + every importer that uses it
   'tests/test_homeowner_descriptions.js',   // homeowner-facing ledger labels (display only), statement + portal
-  'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
+  'tests/test_annual_statement_run.js',
+  'tests/test_statement_runs.js',          // statement runs in trustEd: holds, cutoff, owner-only approval, release after approval (Ed 2026-12-01)     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',
   'tests/test_legal_review_data.js',

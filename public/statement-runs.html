@@ -1,0 +1,144 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Statement Runs - Bedrock</title>
+<link rel="stylesheet" href="/brand.css">
+<style>
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 22px 16px 70px; }
+  .back { display:inline-flex; gap:6px; color:#5a7390; text-decoration:none; font-size:13px; font-weight:600; margin-bottom:12px; }
+  h1 { font-size:26px; color:var(--navy,#0B1D34); margin:6px 0 4px; }
+  h2 { font-size:17px; color:var(--navy,#0B1D34); margin:26px 0 8px; }
+  .sub { color:#5a7390; font-size:14px; max-width:820px; margin-bottom:16px; line-height:1.55; }
+  .bar { display:flex; gap:12px; flex-wrap:wrap; align-items:flex-end; margin-bottom:14px; }
+  label { display:block; font-size:11px; font-weight:700; color:#475569; text-transform:uppercase; letter-spacing:.04em; margin-bottom:4px; }
+  select, input, textarea { padding:9px 11px; border:1px solid #cbd5e1; border-radius:8px; font-size:13px; background:#fff; font-family:inherit; }
+  .btn { background:var(--navy,#0B1D34); color:var(--gold,#C6A15B); border:0; border-radius:8px; padding:9px 14px; font-weight:700; font-size:13px; cursor:pointer; }
+  .btn.ghost { background:#fff; border:1px solid #cbd5e1; color:#475569; }
+  .btn[disabled] { opacity:.45; cursor:not-allowed; }
+  .card { background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:14px 16px; margin-bottom:12px; }
+  .row { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; align-items:baseline; }
+  .k { font-size:12px; color:#64748b; } .v { font-weight:700; color:#0f172a; }
+  .pill { display:inline-block; font-size:11px; font-weight:700; padding:2px 9px; border-radius:20px; background:#eef2f7; color:#334155; }
+  .pill.ok { background:#dcfce7; color:#166534; } .pill.warn { background:#fef3c7; color:#92400e; } .pill.bad { background:#fee2e2; color:#991b1b; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid #f1f5f9; vertical-align:top; }
+  th { color:#475569; font-size:11px; text-transform:uppercase; letter-spacing:.04em; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  .msg { font-size:13px; margin:8px 0; }
+  details summary { cursor:pointer; font-size:12.5px; color:#334155; margin-top:8px; }
+  .scroll { overflow-x:auto; }
+</style>
+
+<div class="wrap">
+  <a class="back" href="/">&larr; Back to trustEd</a>
+  <h1>Statement Runs</h1>
+  <div class="sub">The annual assessment statement mailing, association by association. Each run states its balance cutoff on every statement and includes only posted entries. Lots on the mailing hold list stay out of the print file until their hold is released. Only the owner approves a run, and a run is released for mailing only after his approval. Nothing on this page mails anything.</div>
+
+  <div class="bar">
+    <div><label for="year">Year</label><select id="year"></select></div>
+    <button class="btn ghost" id="reload">Refresh</button>
+  </div>
+  <div id="msg" class="msg" role="status" aria-live="polite"></div>
+
+  <h2>Approval package</h2>
+  <div id="pkg"><div class="k">Loading...</div></div>
+
+  <h2>Mailing holds</h2>
+  <div class="bar">
+    <div><label for="community">Association</label><select id="community"><option value="">Select...</option></select></div>
+  </div>
+  <div id="holds"></div>
+  <div class="card" id="addHold" hidden>
+    <div class="bar">
+      <div><label for="hAcct">Account</label><input id="hAcct" placeholder="Account number"></div>
+      <div><label for="hCat">Category</label><select id="hCat"><option value="ownership">Ownership</option><option value="address">Address</option><option value="legal">Legal</option><option value="counsel_review">Counsel review</option><option value="owner_decision">Owner decision</option><option value="data_correction">Data correction</option><option value="other">Other</option></select></div>
+      <div><label for="hOwner">Resolves it</label><input id="hOwner" placeholder="Name"></div>
+      <div style="flex:1;min-width:220px;"><label for="hReason">Reason</label><input id="hReason" style="width:100%;" placeholder="Why this lot is held"></div>
+      <button class="btn" id="hAdd">Hold this lot</button>
+    </div>
+  </div>
+
+  <h2>Request a run</h2>
+  <div class="card">
+    <div class="bar">
+      <div><label for="rComm">Association</label><select id="rComm"><option value="">Select...</option></select></div>
+      <div><label for="rCut">Balance cutoff</label><input id="rCut" type="date"></div>
+      <div><label for="rMode">Kind</label><select id="rMode"><option value="final">Final (for approval)</option><option value="preview">Preview</option></select></div>
+      <button class="btn" id="rGo">Build</button>
+    </div>
+    <div class="k">Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A new build replaces an unapproved one.</div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const usd=v=>v==null?'':'$'+Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+let _supa=null, _comms=[];
+async function af(url,opts){ opts=opts||{}; const h=Object.assign({},opts.headers||{});
+  try{ if(_supa){ const s=(await _supa.auth.getSession()).data.session; if(s&&s.access_token) h.Authorization='Bearer '+s.access_token; } }catch(_){}
+  return fetch(url,Object.assign({},opts,{headers:h,credentials:'same-origin'})); }
+async function jpost(url,body){ const r=await af(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||('HTTP '+r.status)); return d; }
+function say(t,bad){ $('msg').textContent=t||''; $('msg').style.color=bad?'#991b1b':'#166534'; }
+const STATUS={requested:['Requested','warn'],building:['Building','warn'],built:['Built, waiting for approval','warn'],blocked:['Blocked','bad'],failed:['Failed','bad'],approved:['Approved by the owner','ok'],released:['Released for mailing','ok']};
+
+async function loadPackage(){
+  const y=$('year').value;
+  const r=await af('/api/statement-runs/package?year='+encodeURIComponent(y)); const d=await r.json().catch(()=>({}));
+  if(!r.ok){ $('pkg').innerHTML='<div class="card" style="color:#991b1b;">'+esc(d.error||'Could not load the package')+'</div>'; return; }
+  if(!d.associations.length){ $('pkg').innerHTML='<div class="card k">No final run yet for '+esc(y)+'.</div>'; return; }
+  $('pkg').innerHTML='<div class="card"><div class="row"><span class="k">All associations</span><span class="v">'+esc(d.totals.statements)+' statements, '+usd(d.totals.total_pay_this_amount)+'</span></div><div class="k" style="margin-top:6px;">'+esc(d.mailing)+'</div></div>'
+    + d.associations.map(a=>{
+      const st=STATUS[a.status]||[a.status,'']; const v=a.verification||{};
+      const cats=Object.entries(a.held.holds_by_category||{}).map(([k,n])=>esc(k.replace(/_/g,' '))+' '+n).join(', ')||'none';
+      const unposted=(v.unposted_interest_runs_not_included||[]).filter(x=>!x.error);
+      const approve=a.can_approve?'<button class="btn" onclick="approveRun(\''+a.run_id+'\',\''+esc(a.community)+'\')">Approve '+esc(a.community)+'</button>':'';
+      const release=a.status==='approved'?'<button class="btn ghost" onclick="releaseRun(\''+a.run_id+'\')">Record mailing release</button>':'';
+      const files=(a.files||[]).map(f=>'<a href="#" onclick="event.preventDefault();openFile(\''+a.run_id+'\',\''+esc(f)+'\')">'+esc(f)+'</a>').join(' · ');
+      return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.community)+'</span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
+        +'<div class="scroll"><table><tr><th>Balance cutoff</th><th class="num">Statements</th><th class="num">Total due</th><th class="num">Mailing holds</th><th class="num">Counsel holds</th><th class="num">Exceptions</th><th class="num">Held amount</th></tr>'
+        +'<tr><td>'+esc(a.balance_cutoff)+'</td><td class="num">'+esc(a.release.statements)+'</td><td class="num">'+usd(a.release.total_pay_this_amount)+'</td><td class="num">'+esc(a.held.mailing_holds)+'</td><td class="num">'+esc(a.held.counsel_hold)+'</td><td class="num">'+esc(a.held.exceptions)+'</td><td class="num">'+usd(a.held.held_pay_this_amount)+'</td></tr></table></div>'
+        +'<div class="k" style="margin-top:6px;">Holds by category: '+cats+'. Built '+esc(a.built_at||'')+' at the request of '+esc(a.requested_by)+(a.provenance?' ('+esc(a.provenance.replace(/_/g,' '))+')':'')+'.</div>'
+        +(a.error?'<div class="msg" style="color:#991b1b;">'+esc(a.error)+'</div>':'')
+        +(a.holds_changed_since_build?'<div class="msg" style="color:#92400e;">'+a.holds_changed_since_build+' mailing hold(s) changed after this build. Rebuild before approving.</div>':'')
+        +'<details><summary>Verification</summary><div class="k">Cutoff printed on every statement: <b>'+(v.every_statement_states_the_cutoff?'yes':'no')+'</b>. Reconciles to owners on file: <b>'+(v.reconciles?'yes':'no')+'</b>. Scanlines present: <b>'+(v.scanlines_present?'yes':'no')+'</b>. Activity after the cutoff, not shown: '+esc((v.activity_after_cutoff_not_shown||{}).statements||0)+' statements. Interest: '+esc(v.interest_included||'')+'.</div>'
+        +(unposted.length?'<div class="k" style="margin-top:6px;">Interest prepared but not posted, so NOT on these statements: '+unposted.map(x=>esc(x.process)+' '+esc(x.run_date)+' ('+esc(x.status)+', '+esc(x.owners)+' owners, '+usd(x.interest_cents/100)+')').join('; ')+'</div>':'')+'</details>'
+        +'<details><summary>Held and exception accounts</summary><div class="scroll"><table><tr><th>Account</th><th>Why</th><th class="num">Amount</th></tr>'
+        +[...(a.detail.deferred||[]).map(x=>[x.account,x.reason,x.pay_this_amount]),...(a.detail.counsel||[]).map(x=>[x.account,x.reason,x.pay_this_amount]),...(a.detail.exceptions||[]).map(x=>[x.account,(x.reasons||[]).join('; '),x.pay_this_amount])]
+          .map(r=>'<tr><td>'+esc(r[0])+'</td><td>'+esc(r[1])+'</td><td class="num">'+usd(r[2])+'</td></tr>').join('')+'</table></div></details>'
+        +(files?'<details><summary>Files</summary><div class="k">'+files+'</div></details>':'')
+        +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;">'+release+approve+'</div></div>';
+    }).join('');
+}
+async function approveRun(id,name){
+  if(!confirm('Approve the '+name+' statement run for mailing? This approves exactly this build.')) return;
+  try{ await jpost('/api/statement-runs/runs/'+id+'/approve',{}); say('Approved.'); loadPackage(); }catch(e){ say(e.message,true); }
+}
+async function releaseRun(id){
+  const note=prompt('Mailing release note (print vendor, date handed off):'); if(note===null) return;
+  try{ await jpost('/api/statement-runs/runs/'+id+'/release',{note}); say('Mailing release recorded.'); loadPackage(); }catch(e){ say(e.message,true); }
+}
+async function openFile(id,name){ const r=await af('/api/statement-runs/runs/'+id+'/file?name='+encodeURIComponent(name)); const d=await r.json().catch(()=>({})); if(d.url) window.open(d.url,'_blank','noopener'); else say(d.error||'Could not open the file',true); }
+
+async function loadHolds(){
+  const c=$('community').value; $('addHold').hidden=!c; if(!c){ $('holds').innerHTML=''; return; }
+  const r=await af('/api/statement-runs/holds?community_id='+encodeURIComponent(c)+'&year='+encodeURIComponent($('year').value)); const d=await r.json().catch(()=>({}));
+  if(!r.ok){ $('holds').innerHTML='<div class="card" style="color:#991b1b;">'+esc(d.error||'Could not load holds')+'</div>'; return; }
+  $('holds').innerHTML='<div class="card scroll"><table><tr><th>Account</th><th>Category</th><th>Reason</th><th>Resolves it</th><th>Recorded by</th><th></th></tr>'
+    +(d.holds.length?d.holds.map(h=>'<tr><td>'+esc(h.account_number)+'</td><td>'+esc(h.reason_category.replace(/_/g,' '))+'</td><td>'+esc(h.reason)+'</td><td>'+esc(h.resolution_owner)+'</td><td>'+esc(h.created_by)+(h.source==='import'?' (import of '+esc(h.source_file)+')':'')+'</td><td><button class="btn ghost" onclick="releaseHold(\''+h.id+'\')">Release</button></td></tr>').join(''):'<tr><td colspan="6" class="k">No active holds.</td></tr>')+'</table></div>';
+}
+async function releaseHold(id){ const reason=prompt('Why is this lot released for mailing?'); if(!reason) return; try{ await jpost('/api/statement-runs/holds/'+id+'/release',{reason}); say('Hold released.'); loadHolds(); }catch(e){ say(e.message,true); } }
+$('hAdd').onclick=async()=>{ try{ await jpost('/api/statement-runs/holds',{ community_id:$('community').value, account_number:$('hAcct').value.trim(), fiscal_year:Number($('year').value), reason_category:$('hCat').value, reason:$('hReason').value.trim(), resolution_owner:$('hOwner').value.trim() }); say('Hold recorded.'); $('hAcct').value=''; $('hReason').value=''; loadHolds(); }catch(e){ say(e.message,true); } };
+$('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
+$('reload').onclick=()=>{ loadPackage(); loadHolds(); };
+$('year').onchange=()=>{ loadPackage(); loadHolds(); };
+$('community').onchange=loadHolds;
+(async()=>{
+  const y=new Date().getFullYear(); $('year').innerHTML=[y+1,y].map(v=>'<option>'+v+'</option>').join('');
+  try{ const cfg=await (await fetch('/api/auth/config')).json(); if(cfg&&cfg.enabled&&window.supabase){ _supa=window.supabase.createClient(cfg.supabase_url,cfg.supabase_anon_key); } }catch(_){}
+  try{ const r=await af('/api/communities'); const j=await r.json(); _comms=(j.communities||j||[]).filter(Boolean).sort((a,b)=>String(a.name).localeCompare(b.name));
+    const opts='<option value="">Select...</option>'+_comms.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''); $('community').innerHTML=opts; $('rComm').innerHTML=opts; }catch(_){}
+  loadPackage();
+})();
+</script>
