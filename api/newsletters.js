@@ -813,6 +813,9 @@ router.post('/project-decisions/scan', express.json(), async (req, res) => {
     const { data: comm } = await supabase.from('communities').select('name').eq('id', community_id).maybeSingle();
     if (!comm) return res.status(404).json({ error: 'community_not_found' });
     const scan = await scanProjectDecisions({ communityName: comm.name });
+    // Disabled by owner decision 2026-12-01 (its only source was the archive mailboxes):
+    // say so plainly, never "0 found", and write nothing.
+    if (scan.source_disabled) return res.status(409).json({ ok: false, error: 'source_disabled', detail: scan.disabled_reason });
     const persisted = await persistProposals(supabase, community_id, scan.decisions);
     res.json({ ok: true, scanned: scan.scanned, found: scan.decisions.length, ...persisted, note: persisted.error ? 'run migration 413 to store proposals' : undefined });
   } catch (err) { console.error('[newsletters.project-decisions.scan]', err); res.status(500).json({ error: err.message }); }
