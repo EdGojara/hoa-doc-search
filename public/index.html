@@ -48185,6 +48185,7 @@ ${questionsPage}
       const pol = payload.policy || null;   // 'release' (consistent + recurring) vs 'manager_review'
       const credits = payload.open_credits || [];   // credits this vendor OWES us
       const applied = payload.applied_credit || null;   // ...and whether the bill already carries one
+      const discount = payload.purchase_discount || null;   // a discount on the order (free shipping, promotion): part of the price, not a credit
       const body = document.getElementById('ap-detail-body');
       const vendorName = inv.vendors?.name || '(unknown vendor)';
       const pdfUrl = inv.source_storage_path ? '/api/ap-intake/' + encodeURIComponent(inv.id) + '/invoice-file' : null;
@@ -48351,6 +48352,11 @@ ${questionsPage}
                         <strong>✅ ${apEsc(applied.amount_matches === true ? 'The credit appears to be applied in full.' : 'A credit appears to be applied on this bill.')}</strong>
                         <div style="color:#334155; margin-top:2px;">${apEsc(applied.note || '')}</div>
                       </div>` : ''}
+                  </div>` : ''}
+                ${discount && discount.note ? `
+                  <div style="margin-top:8px; padding:8px 10px; border-radius:6px; background:#f5f8fc; border:1px solid #d6e0ec;">
+                    <div style="font-weight:700; color:#0B1D34;">Purchase discount</div>
+                    <div style="color:#334155; margin-top:2px;">${apEsc(discount.note)}</div>
                   </div>` : ''}
                 ${!credits.length && applied && applied.applied ? `
                   <div style="margin-top:8px; padding:8px 10px; border-radius:6px; background:#f0fdf4; border:1px solid #bbf7d0;">

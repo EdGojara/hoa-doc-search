@@ -55,7 +55,7 @@ async function dryRun(m, opts) {
     if (x) {
       const { resolveInvoiceVendor, staffDirectivesFor } = require('../lib/ap/intake');
       const directives = await staffDirectivesFor({ staffNote: m.body_full || m.body_preview || '', staffSenderEmail: m.sender_email || '' });
-      const vr = await resolveInvoiceVendor({ extracted: x, vendorIdHint: m.resolved_vendor_id || null, directives, dryRun: true });
+      const vr = await resolveInvoiceVendor({ extracted: x, vendorIdHint: m.resolved_vendor_id || null, directives, dryRun: true, context: { filename: f.name, subject: m.subject || '', senderEmail: m.sender_email || '', text: `${m.subject || ''} ${m.body_full || m.body_preview || ''}` } });
       if (vr.vendor) vendor = { id: vr.vendor.id, name: vr.vendor.name, via: vr.method || 'match' };
       else if (vr.would_create) {
         const key = String(vr.would_create.name || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
