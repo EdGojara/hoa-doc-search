@@ -366,13 +366,38 @@ check('held items: the sweep closes what was answered and alerts once for what i
   const send = async (m) => { sent.push(m); return { ok: true }; };
   const later = new Date('2026-12-03T15:00:00Z');
   const r = await HR.sweep(db, { now: later, send });
-  assert.strictEqual(r.settled, 1); assert.strictEqual(r.overdue, 1); assert.strictEqual(r.alerted, 1);
-  assert.strictEqual(sent.length, 1); assert.ok(/1 held item\(s\) past due/.test(sent[0].subject) && /Emma/.test(sent[0].text));
+  assert.strictEqual(r.settled, 1); assert.strictEqual(r.overdue, 1); assert.strictEqual(r.owner_notified, 1); assert.strictEqual(r.alerted, 0);
   const emma = db.tables.objectives.find((o) => o.owner_persona === 'emma');
-  assert.strictEqual(emma.priority, 'high'); assert.ok(emma.subject_refs.overdue_alerted_at);
-  const r2 = await HR.sweep(db, { now: later, send });
-  assert.strictEqual(r2.alerted, 0); assert.strictEqual(sent.length, 1, 'alerted once');
+  assert.strictEqual(emma.priority, 'high'); assert.ok(emma.subject_refs.owner_notified_at); assert.strictEqual(sent.length, 0, 'the owner first');
+  const same = await HR.sweep(db, { now: later, send });
+  assert.strictEqual(same.owner_notified, 0); assert.strictEqual(same.alerted, 0);
+  const nextDay = new Date('2026-12-04T16:00:00Z');
+  const r2 = await HR.sweep(db, { now: nextDay, send });
+  assert.strictEqual(r2.alerted, 1); assert.strictEqual(sent.length, 1);
+  assert.ok(/1 held item\(s\) past due/.test(sent[0].subject) && /Emma/.test(sent[0].text));
+  assert.ok(emma.subject_refs.overdue_alerted_at); assert.strictEqual(emma.status, 'waiting_human');
+  const r3 = await HR.sweep(db, { now: nextDay, send });
+  assert.strictEqual(r3.alerted, 0); assert.strictEqual(sent.length, 1, "Ed's attention list once");
   assert.strictEqual(db.tables.objectives.find((o) => o.owner_persona === 'amanda').status, 'resolved');
+});
+
+check('approval queue: a draft that needs approval gets a Draft Queue row (threaded, owner, due) once; an answered message is not queued', async () => {
+  const bank = inbound({ id: 'nf-1', sender_email: 'nteller@examplebank.com', sender_name: 'Nancy Teller', classification: 'vendor_general', internet_message_id: '<nf-1>', conversation_id: 'conv-nf',
+    extracted: { recipients: { to: [{ address: gs.AMANDA_MAILBOX }], cc: [{ address: 'mbanker@examplebank.com' }, { address: OWNER }], bcc: [], complete: true } } });
+  const db = memDb({ email_messages: [bank] });
+  const a = await HR.queueForApproval(db, { email: bank, draft: { body: 'Hi Nancy,\n\nThank you.\n\nAmanda', persona: 'amanda' }, persona: 'amanda', reasons: ['external mail needs approval'] });
+  assert.strictEqual(a.action, 'queued');
+  const d = db.tables.outbound_email_drafts[0];
+  assert.strictEqual(d.to_email, 'nteller@examplebank.com'); assert.strictEqual(d.cc, `mbanker@examplebank.com, ${OWNER}`);
+  assert.strictEqual(d.source_email_ref, 'nf-1'); assert.strictEqual(d.draft_kind, 'amanda_reply'); assert.strictEqual(d.status, 'draft');
+  assert.ok(/Needs approval/.test(d.draft_reason));
+  const o = db.tables.objectives[0];
+  assert.strictEqual(o.owner_persona, 'amanda'); assert.ok(o.next_action_due); assert.strictEqual(o.subject_refs.draft_queue_id, d.id);
+  const b = await HR.queueForApproval(db, { email: bank, draft: { body: 'again', persona: 'amanda' }, persona: 'amanda' });
+  assert.strictEqual(b.action, 'exists'); assert.strictEqual(db.tables.outbound_email_drafts.length, 1);
+  const db2 = memDb({ email_messages: [bank, { id: 'o1', conversation_id: 'conv-nf', direction: 'outbound', mailbox: gs.AMANDA_MAILBOX, received_at: '2026-12-01T21:00:00Z' }] });
+  assert.strictEqual((await HR.queueForApproval(db2, { email: bank, draft: { body: 'x' }, persona: 'amanda' })).action, 'already_replied');
+  assert.ok(!(db2.tables.outbound_email_drafts || []).length);
 });
 
 check('held items: the internal gate records every hold (not only the send check) and wiring is in place', () => {

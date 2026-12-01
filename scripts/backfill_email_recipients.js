@@ -26,8 +26,9 @@ const DAYS = Number(args.days || 14);
 const APPLY = !!args.apply;
 
 async function headerByImid(mailbox, imid) {
+  if (!access.canTeammateRead(null, mailbox)) throw new Error(`mailbox_not_readable_by_teammates: ${mailbox}`);
+  const url = `${require('../lib/email/mailbox_guard').mailboxUrl(mailbox, 'scripts/backfill_email_recipients.js')}/messages?$filter=${encodeURIComponent(`internetMessageId eq '${String(imid).replace(/'/g, "''")}'`)}&$select=toRecipients,ccRecipients,bccRecipients&$top=1`;
   const token = await gs.getToken();
-  const url = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages?$filter=${encodeURIComponent(`internetMessageId eq '${String(imid).replace(/'/g, "''")}'`)}&$select=toRecipients,ccRecipients,bccRecipients&$top=1`;
   const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
   if (!r.ok) throw new Error(`graph ${r.status}`);
   const j = await r.json();
