@@ -37,14 +37,14 @@
 BEGIN;
 
 CREATE TABLE IF NOT EXISTS assessment_due_date_rules (
-  id                         uuid NOT NULL DEFAULT gen_random_uuid() CONSTRAINT assessment_due_date_rules_pkey PRIMARY KEY,
-  community_id               uuid NOT NULL CONSTRAINT assessment_due_date_rules_community_fkey REFERENCES communities(id) ON DELETE RESTRICT,
+  id                         uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY,
+  community_id               uuid NOT NULL REFERENCES communities(id) ON DELETE RESTRICT,
   section                    text,
-  due_month                  smallint NOT NULL CONSTRAINT assessment_due_date_rules_month_check CHECK (due_month BETWEEN 1 AND 12),
-  due_day                    smallint NOT NULL CONSTRAINT assessment_due_date_rules_day_check CHECK (due_day BETWEEN 1 AND 28),
-  effective_from_year        integer NOT NULL CONSTRAINT assessment_due_date_rules_year_check CHECK (effective_from_year BETWEEN 1900 AND 2200),
-  provision                  text NOT NULL CONSTRAINT assessment_due_date_rules_provision_check CHECK (length(btrim(provision)) >= 20),
-  source_library_document_id uuid CONSTRAINT assessment_due_date_rules_source_fkey REFERENCES library_documents(id) ON DELETE RESTRICT,
+  due_month                  smallint NOT NULL CHECK (due_month BETWEEN 1 AND 12),
+  due_day                    smallint NOT NULL CHECK (due_day BETWEEN 1 AND 28),
+  effective_from_year        integer NOT NULL CHECK (effective_from_year BETWEEN 1900 AND 2200),
+  provision                  text NOT NULL CHECK (length(btrim(provision)) >= 20),
+  source_library_document_id uuid REFERENCES library_documents(id) ON DELETE RESTRICT,
   recorded_by                text NOT NULL,
   created_at                 timestamptz NOT NULL DEFAULT now()
 );
@@ -52,10 +52,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS assessment_due_date_rules_one_per_scope
   ON assessment_due_date_rules (community_id, coalesce(section, ''), effective_from_year);
 
 CREATE TABLE IF NOT EXISTS property_assessment_sections (
-  property_id        uuid NOT NULL CONSTRAINT property_assessment_sections_pkey PRIMARY KEY
-                     CONSTRAINT property_assessment_sections_property_fkey REFERENCES properties(id) ON DELETE RESTRICT,
-  community_id       uuid NOT NULL CONSTRAINT property_assessment_sections_community_fkey REFERENCES communities(id) ON DELETE RESTRICT,
-  section            text NOT NULL CONSTRAINT property_assessment_sections_section_check CHECK (length(btrim(section)) > 0),
+  property_id        uuid NOT NULL PRIMARY KEY
+                     REFERENCES properties(id) ON DELETE RESTRICT,
+  community_id       uuid NOT NULL REFERENCES communities(id) ON DELETE RESTRICT,
+  section            text NOT NULL CHECK (length(btrim(section)) > 0),
   block              text,
   lot                text,
   county_ref         text,
