@@ -5,6 +5,8 @@
   "main": "index.js",
   "scripts": {
     "test": "node scripts/run_all_tests.js",
+    "verify:prod": "node scripts/verify_prod.js",
+    "test:prod-guard": "node tests/test_prod_test_guard.js",
     "test:constraints": "node scripts/check_constraint_values.js",
     "test:vantaca": "node tests/test_vantaca_extraction.js",
     "test:retrieval": "node scripts/check_retrieval_truncation.js",
