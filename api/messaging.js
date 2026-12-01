@@ -464,22 +464,15 @@ router.get('/portal/threads', async (req, res) => {
     // Look up which contact this portal user is linked to (cookie → user → contact)
     const { data: pUser } = await supabase
       .from('portal_users')
-      .select('contact_id, status')
+      .select('id, role, contact_id, status')
       .eq('id', portalUserId)
       .maybeSingle();
     if (!pUser || pUser.status === 'revoked') return res.status(401).json({ error: 'session_invalid' });
-    const contactId = pUser.contact_id;
-    if (!contactId) return res.json({ threads: [] });
 
-    // Get the homeowner's property_ids via property_ownerships (the
-    // canonical ownership table; the older property_owners typo from
-    // before this audit was a non-existent table).
-    const { data: properties } = await supabase
-      .from('property_ownerships')
-      .select('property_id')
-      .eq('contact_id', contactId)
-      .is('end_date', null);
-    const propertyIds = (properties || []).map((p) => p.property_id).filter(Boolean);
+    // Same access check as every owner portal route (Ed 2026-12-01): unrevoked
+    // grant, open association, and still the owner of record on the lot's
+    // current tenure. lib/portal/owner_access.js.
+    const propertyIds = await require('../lib/portal/owner_access').portalPropertyIds(supabase, pUser);
     if (propertyIds.length === 0) return res.json({ threads: [] });
 
     const { data, error } = await supabase
@@ -513,17 +506,16 @@ router.get('/portal/properties/:propertyId/threads', async (req, res) => {
     const { portalUserId } = resolvePortalUser(req);
     if (!portalUserId) return res.status(401).json({ error: 'not_signed_in' });
 
-    const propertyId = req.params.propertyId;
-    const { data: scope } = await supabase
-      .from('portal_user_properties')
-      .select('property_id')
-      .eq('portal_user_id', portalUserId)
-      .eq('property_id', propertyId)
-      .is('revoked_at', null)
+    const propertyId = String(req.params.propertyId || '');
+    const { data: pUser } = await supabase
+      .from('portal_users')
+      .select('id, role, contact_id, status')
+      .eq('id', portalUserId)
       .maybeSingle();
-    if (!scope) return res.status(403).json({ error: 'property_not_in_scope' });
-    const open = await require('../lib/portal/portal_open').openPropertyIds(supabase, [propertyId], portalUserId);
-    if (!open.has(propertyId)) return res.status(403).json({ error: 'portal_not_open' });
+    if (!pUser || pUser.status === 'revoked') return res.status(401).json({ error: 'session_invalid' });
+    // Same access check as every owner portal route (Ed 2026-12-01).
+    const allowed = await require('../lib/portal/owner_access').portalPropertyIds(supabase, pUser);
+    if (!allowed.includes(propertyId)) return res.status(403).json({ error: 'property_not_in_scope' });
 
     const { data, error } = await supabase
       .from('homeowner_threads')

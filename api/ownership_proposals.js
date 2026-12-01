@@ -163,6 +163,8 @@ router.post('/:id/approve', express.json({ limit: '16kb' }), async (req, res) =>
       if (error.code === 'P0001') return res.status(409).json({ error: error.message });
       throw error;
     }
+    // Ownership ended: the seller's portal grants on this lot are revoked (Ed 2026-12-01).
+    await require('../lib/portal/owner_access').revokeAfterTransfer(supabase, req.params.id, 'ownership-proposals approve');
     const proration = await TP.afterTransfer(supabase, prorationGate, { proposalId: req.params.id, postedBy: String(reviewed_by).trim() });
     // Recorded in Home Sales: a closing approved here had no sale row for the transfer to close, so it
     // never reached the Sales list (Ed 2026-11-30). The transfer stands even if this write fails; the

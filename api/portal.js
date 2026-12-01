@@ -253,7 +253,7 @@ async function resolveUserWithRole(req, res) {
   try {
     const { data: user } = await supabase
       .from('portal_users')
-      .select('id, email, role, status, full_name')
+      .select('id, email, role, status, full_name, contact_id')
       .eq('id', portalUserId)
       .single();
     if (!user || user.status === 'revoked') {
@@ -383,8 +383,12 @@ async function resolveScopedProperty(req, supabase, user) {
   // Server-side portal gate: only lots whose association's portal is open.
   const { isOpenCommunity } = require('../lib/portal/portal_open');
   const linked = (scopes || []).map(s => s.properties).filter(Boolean);
-  const props = linked.filter((p) => isOpenCommunity(p.communities, user.id));
-  if (!props.length) return { property: null, allProperties: [], isManager: false, portalClosed: linked.length > 0 };
+  const openProps = linked.filter((p) => isOpenCommunity(p.communities, user.id));
+  // A grant is history, not ownership (Ed 2026-12-01): serve only lots the user
+  // still owns (open ownership on the lot's current tenure). lib/portal/owner_access.js.
+  const allowed = await require('../lib/portal/owner_access').authorizedPropertyIds(supabase, user, openProps.map((p) => p.id));
+  const props = openProps.filter((p) => allowed.has(String(p.id)));
+  if (!props.length) return { property: null, allProperties: [], isManager: false, portalClosed: linked.length > 0 && !openProps.length };
 
   const focus = (requestedPropertyId && props.find(p => String(p.id) === requestedPropertyId)) || props[0];
   return { property: focus, allProperties: props, isManager: false };
@@ -1205,7 +1209,7 @@ router.get('/me', async (req, res) => {
 
     const { data: user, error: uErr } = await supabase
       .from('portal_users')
-      .select('id, email, full_name, role, status, tutorial_dismissed_at, first_login_at, login_count')
+      .select('id, email, full_name, role, status, contact_id, tutorial_dismissed_at, first_login_at, login_count')
       .eq('id', portalUserId)
       .single();
     if (uErr || !user || user.status === 'revoked') {
@@ -1539,6 +1543,9 @@ router.get('/me', async (req, res) => {
       const closed = props.filter((p) => !open.has(p.id));
       if (closed.length) closedCommunityId = closed[0].community_id;
       props = props.filter((p) => open.has(p.id));
+      // Same ownership check as every owner route (lib/portal/owner_access.js).
+      const allowed = await require('../lib/portal/owner_access').authorizedPropertyIds(supabase, user, props.map((p) => p.id));
+      props = props.filter((p) => allowed.has(String(p.id)));
     }
 
     // MANAGER MODE — inject the picked property as a synthetic scope.
@@ -3175,10 +3182,10 @@ async function resolveHomeownerScope(req) {
   // portal_users -> contact_id + role
   const { data: user } = await supabase
     .from('portal_users')
-    .select('id, contact_id, email, full_name, role')
+    .select('id, contact_id, email, full_name, role, status')
     .eq('id', portalUserId)
     .maybeSingle();
-  if (!user) return null;
+  if (!user || user.status === 'revoked') return null;   // a revoked user's live cookie reads nothing
 
   let propertyIds = [];
 
@@ -3205,15 +3212,9 @@ async function resolveHomeownerScope(req) {
       }
     }
   } else {
-    // Owner / renter / board — portal_user_properties is the scope source
-    const { data: scopes } = await supabase
-      .from('portal_user_properties')
-      .select('property_id')
-      .eq('portal_user_id', portalUserId)
-      .is('revoked_at', null);   // revoked access is no access (was missing)
-    const linked = (scopes || []).map((s) => s.property_id).filter(Boolean);
-    const open = await require('../lib/portal/portal_open').openPropertyIds(supabase, linked, portalUserId);
-    propertyIds = linked.filter((id) => open.has(id));
+    // Owner / renter / board: unrevoked grants, open association, and (owner
+    // class) still the owner of record. One helper for every owner route.
+    propertyIds = await require('../lib/portal/owner_access').portalPropertyIds(supabase, user);
   }
 
   return { portal_user_id: portalUserId, contact_id: user.contact_id, full_name: user.full_name, email: user.email, role: user.role, property_ids: propertyIds };
@@ -4986,4 +4987,7 @@ module.exports = {
   // source of truth for "what does this portal user have access to."
   resolvePortalUser,
   resolveBuilderLandingUrl,
+  // The owner-route property gate (Ed 2026-12-01): exported so the read-only
+  // production check can call the exact resolver the routes use.
+  resolveScopedProperty,
 };
