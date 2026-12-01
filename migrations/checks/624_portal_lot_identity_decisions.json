@@ -1,0 +1,82 @@
+{
+  "migration": "624_portal_lot_identity_decisions.sql",
+  "summary": "Adds portal_lot_identity_decisions: a signed-in staff member's decision that the person on a contact is (same_person) or is not (not_same_person) the owner of record on one lot, with the basis relied on and who decided. It backs the second and later lots of a multi-lot homeowner portal account (lib/portal/multi_lot_access.js); a name match alone never counts. One live decision per (contact, lot); a new decision supersedes the prior one, which is kept. Append-only (trigger: no delete; after insert only the supersede stamp may be set, once). RLS on; service_role only. No existing table or row changes; no grant, contact or ownership row is touched.",
+  "requires": [
+    "332_identity_verifications.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the decisions table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'portal_lot_identity_decisions' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "the guard function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'portal_lot_identity_decisions_guard'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds table portal_lot_identity_decisions (RLS on; service_role SELECT, INSERT, UPDATE; anon and authenticated none), its unique live-decision index and property index.",
+    "Adds portal_lot_identity_decisions_guard() and trigger trg_portal_lot_identity_decisions_guard (append-only: no delete; only the supersede stamp may be set, once).",
+    "No rows are added, removed or changed in any existing table."
+  ],
+  "objects": {
+    "added": [
+      "table:portal_lot_identity_decisions",
+      "column:portal_lot_identity_decisions.id",
+      "column:portal_lot_identity_decisions.contact_id",
+      "column:portal_lot_identity_decisions.property_id",
+      "column:portal_lot_identity_decisions.result",
+      "column:portal_lot_identity_decisions.basis",
+      "column:portal_lot_identity_decisions.decided_by_user_id",
+      "column:portal_lot_identity_decisions.decided_by_name",
+      "column:portal_lot_identity_decisions.decided_at",
+      "column:portal_lot_identity_decisions.superseded_at",
+      "column:portal_lot_identity_decisions.superseded_by_id",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_pkey",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_contact_id_fkey",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_property_id_fkey",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_result_check",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_basis_check",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_decided_by_user_id_fkey",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_decided_by_name_check",
+      "constraint:portal_lot_identity_decisions.portal_lot_identity_decisions_superseded_by_id_fkey",
+      "index:portal_lot_identity_decisions_pkey",
+      "index:uq_portal_lot_identity_decisions_live",
+      "index:idx_portal_lot_identity_decisions_property",
+      "function:portal_lot_identity_decisions_guard",
+      "trigger:portal_lot_identity_decisions.trg_portal_lot_identity_decisions_guard"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    { "table": "portal_users", "order_by": "id" },
+    { "table": "property_ownerships", "order_by": "id" },
+    { "table": "identity_verifications", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "the table exists with RLS on",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'portal_lot_identity_decisions' AND relkind = 'r' AND relrowsecurity",
+      "expect": 1
+    },
+    {
+      "name": "the table starts empty",
+      "sql": "SELECT count(*)::int FROM portal_lot_identity_decisions",
+      "expect": 0
+    },
+    {
+      "name": "the append-only guard is installed and enabled",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_portal_lot_identity_decisions_guard' AND tgenabled = 'O'",
+      "expect": 1
+    },
+    {
+      "name": "signed-in users cannot read or write decisions directly",
+      "sql": "SELECT (has_table_privilege('authenticated', 'portal_lot_identity_decisions', 'SELECT') OR has_table_privilege('authenticated', 'portal_lot_identity_decisions', 'INSERT'))::int",
+      "expect": 0
+    }
+  ]
+}

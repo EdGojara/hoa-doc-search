@@ -663,6 +663,9 @@
       <span class="label">Account balance</span>
       <span class="value" id="balanceValue">—</span>
       <span class="sub" id="balanceAsOf">—</span>
+      <!-- Upcoming assessment (Ed 2026-12-01): the coming year's confirmed annual
+           assessment, shown apart from the balance and labeled not yet billed. -->
+      <div id="upcomingNote" style="display:none; margin-top:8px; font-size:12.5px; line-height:1.45; color:#334155; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; padding:7px 10px;"></div>
       <button id="payNowBtn" onclick="openPayModal()" style="display:none; margin-top:8px; align-self:flex-start; background:#D4AF37; color:#0B1D34; border:none; border-radius:8px; padding:7px 16px; font-weight:700; font-size:13px; cursor:pointer;">Pay now</button>
       <!-- Autopay state, on the card. Somebody with a standing authorisation
            should be able to see what it will take and when without opening
@@ -1524,6 +1527,20 @@ function renderPortal(ctx) {
   } else {
     balVal.textContent = 'Not available';
     $('balanceAsOf').textContent = '';
+  }
+  // Upcoming assessment: a separate line, never part of the balance or of Pay.
+  const upNote = $('upcomingNote');
+  if (upNote) {
+    const up = bal.status !== 'hidden' ? ctx.upcoming_assessment : null;
+    if (up && up.label) {
+      upNote.textContent = '';
+      const strong = document.createElement('strong'); strong.textContent = up.label;
+      const sub = document.createElement('div'); sub.style.color = '#64748b'; sub.textContent = up.note || 'Not yet billed.';
+      upNote.appendChild(strong); upNote.appendChild(sub);
+      upNote.style.display = '';
+    } else {
+      upNote.style.display = 'none';
+    }
   }
   // Show "Pay now" when there's a balance due. Stores context for the modal.
   window._payCtx = {

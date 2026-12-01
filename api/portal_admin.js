@@ -126,10 +126,24 @@ router.post('/users', async (req, res) => {
     // of erroring out — operator can re-trigger invite link from there.
     const { data: existing } = await supabase
       .from('portal_users')
-      .select('id')
+      .select('id, role')
       .eq('management_company_id', BEDROCK_MGMT_CO_ID)
       .eq('email', cleanEmail)
       .maybeSingle();
+
+    // PUBLIC LAUNCH HOLD (Ed 2026-12-01): a homeowner/renter invitation link is
+    // refused before anything is written while the hold is on for any association
+    // the account would reach (lib/portal/launch_hold.js). Creating the account
+    // without a link (silent) is unaffected.
+    if (send_invite || email_invite) {
+      const LH = require('../lib/portal/launch_hold');
+      const chk = await LH.checkUserLinkAllowed(supabase, existing ? { id: existing.id, role: existing.role } : { role },
+        { extraPropertyIds: Array.isArray(property_ids) ? property_ids : [], extraCommunityIds: Array.isArray(community_ids) ? community_ids : [] });
+      if (!chk.ok) {
+        await logAudit('invite_refused_launch_hold', { portal_user_id: existing ? existing.id : null, performed_by: invited_by || null, notes: `via=create_user reason=${chk.reason}` });
+        return res.status(409).json(LH.refusal(chk));
+      }
+    }
 
     let user;
     if (existing) {
@@ -282,6 +296,21 @@ router.post('/users/:id/magic-link', async (req, res) => {
   try {
     const purpose = (req.body && req.body.purpose) || 'login';
     const performedBy = (req.body && req.body.performed_by) || null;
+
+    // PUBLIC LAUNCH HOLD (Ed 2026-12-01): no homeowner/renter link while the hold
+    // is on for the account's association. Checked before any link is touched.
+    {
+      const { data: hu, error: huErr } = await supabase.from('portal_users').select('id, role, status')
+        .eq('id', req.params.id).eq('management_company_id', BEDROCK_MGMT_CO_ID).maybeSingle();
+      if (huErr) throw huErr;
+      if (!hu) return res.status(404).json({ error: 'user_not_found' });
+      const LH = require('../lib/portal/launch_hold');
+      const chk = await LH.checkUserLinkAllowed(supabase, { id: hu.id, role: hu.role });
+      if (!chk.ok) {
+        await logAudit('invite_refused_launch_hold', { portal_user_id: hu.id, performed_by: performedBy, notes: `via=magic_link purpose=${purpose} reason=${chk.reason}` });
+        return res.status(409).json(LH.refusal(chk));
+      }
+    }
 
     // Invalidate any unused pending links
     await supabase
@@ -501,6 +530,138 @@ router.post('/community/:communityId/homeowner-balances', async (req, res) => {
   } catch (err) {
     console.error('[portal_admin] homeowner-balances failed:', err.message);
     res.status(500).json({ error: 'homeowner_balances_failed' });
+  }
+});
+
+// ============================================================================
+// PUBLIC LAUNCH HOLD per association   (Ed 2026-12-01, lib/portal/launch_hold.js)
+//   GET  .../community/:communityId/invitation-release            state (staff)
+//   POST .../community/:communityId/invitation-release
+//        { release: true, note }   OWNER ONLY: release invitations and sign-in
+//                                  links for this association. Recorded in the
+//                                  owner authorization ledger (authorization_events,
+//                                  in_app) and portal_audit_log. Sends nothing.
+//        { release: false }        put the hold back on: any staff (emergency stop).
+// The only writer of portal_module_config.invitation_release.
+// ============================================================================
+router.get('/community/:communityId/invitation-release', async (req, res) => {
+  try {
+    const { data: c, error } = await supabase.from('communities').select('id, name, portal_active, portal_module_config').eq('id', req.params.communityId).maybeSingle();
+    if (error) throw error;
+    if (!c) return res.status(404).json({ error: 'community_not_found' });
+    res.json({ ok: true, community: { id: c.id, name: c.name, portal_active: c.portal_active === true }, ...require('../lib/portal/launch_hold').holdState(c) });
+  } catch (err) {
+    console.error('[portal_admin] invitation-release read failed:', err.message);
+    res.status(500).json({ error: 'invitation_release_read_failed' });
+  }
+});
+
+router.post('/community/:communityId/invitation-release', async (req, res) => {
+  try {
+    const { release, note } = req.body || {};
+    if (typeof release !== 'boolean') return res.status(400).json({ error: 'release_must_be_boolean' });
+    const LH = require('../lib/portal/launch_hold');
+    const { getAuthedUser, requireOwner } = require('./_require_admin');
+    let actor;
+    if (release) {
+      actor = await requireOwner(req, res);
+      if (!actor) return;
+    } else {
+      actor = await getAuthedUser(req);
+      if (!actor) return res.status(403).json({ error: 'sign_in_required', detail: 'Sign in to put the hold back on.' });
+    }
+    const communityId = req.params.communityId;
+    const { data: current, error: curErr } = await supabase.from('communities').select('id, name, portal_active, portal_module_config').eq('id', communityId).maybeSingle();
+    if (curErr) throw curErr;
+    if (!current) return res.status(404).json({ error: 'community_not_found' });
+    const by = actor.email || (actor.user && actor.user.id) || 'unknown';
+    const at = new Date().toISOString();
+    let eventId = null;
+    if (release) {
+      // The owner's signed-in decision, in the one authorization ledger.
+      const E = require('../lib/authorization/events');
+      const base = { community_id: communityId, authority_kind: 'in_app', channel: 'in_app', action_type: 'portal_invitation_release', target_id: communityId,
+        authorized_by_user_id: actor.user && actor.user.id, authorized_by_email: actor.email };
+      const recorded = await E.recordEvents(supabase, [
+        { ...base, event: 'authorized', evidence: { note: typeof note === 'string' ? note.slice(0, 500) : null, portal_active: current.portal_active === true } },
+        { ...base, event: 'executed', executed_by: 'trusted:portal-admin', result: { released: true } },
+      ]).catch((e) => { console.error('[portal_admin] invitation release ledger write failed:', e.message); return []; });
+      eventId = recorded && recorded[0] ? recorded[0].id : null;
+    }
+    const cfg = release
+      ? LH.releaseConfig(current.portal_module_config, { by, at, note: typeof note === 'string' ? note.slice(0, 500) : null, eventId })
+      : LH.holdConfig(current.portal_module_config, { by, at });
+    const { error: upErr } = await supabase.from('communities').update({ portal_module_config: cfg }).eq('id', communityId);
+    if (upErr) throw upErr;
+    await logAudit(release ? 'invitation_hold_released' : 'invitation_hold_reinstated', {
+      resource_type: 'community', resource_id: communityId, performed_by: by, notes: (typeof note === 'string' ? note : '').slice(0, 500) || null,
+    });
+    res.json({ ok: true, community_id: communityId, ...LH.holdState({ portal_module_config: cfg }) });
+  } catch (err) {
+    console.error('[portal_admin] invitation-release failed:', err.message);
+    res.status(500).json({ error: 'invitation_release_failed' });
+  }
+});
+
+// ============================================================================
+// MULTI-LOT GROUPINGS for staff review   (Ed 2026-12-01, lib/portal/multi_lot_access.js)
+//   GET  /api/portal-admin/multi-lot-groupings?community_id=&only_unverified=1
+//        every portal account on 2+ lots and every owner contact on 2+ lots in a
+//        portal association, each lot with its verification basis. Read only.
+//   POST /api/portal-admin/multi-lot-groupings/decision
+//        { contact_id, property_id, result: same_person|not_same_person, basis }
+//        a signed-in staff member's decision (migration 624). Changes no grant,
+//        contact or ownership; it only decides whether the lot is served.
+// Eaglewood is excluded (leaving Bedrock).
+// ============================================================================
+async function _excludedCommunityIds() {
+  const { data, error } = await supabase.from('communities').select('id').in('slug', ['eaglewood']);
+  if (error) throw error;
+  return (data || []).map((c) => c.id);
+}
+
+router.get('/multi-lot-groupings', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const actor = await requireStaff(req, res);
+    if (!actor) return;
+    const ML = require('../lib/portal/multi_lot_access');
+    const groupings = await ML.listGroupings(supabase, {
+      communityId: req.query.community_id ? String(req.query.community_id) : null,
+      excludeCommunityIds: await _excludedCommunityIds(),
+      onlyUnverified: String(req.query.only_unverified || '') === '1',
+    });
+    const summary = { groupings: groupings.length, unverified: groupings.filter((g) => g.status === 'unverified').length,
+      inert_lots: groupings.reduce((n, g) => n + g.lots.filter((l) => l.inert).length, 0) };
+    res.json({ ok: true, summary, groupings });
+  } catch (err) {
+    console.error('[portal_admin] multi-lot-groupings failed:', err.message);
+    res.status(500).json({ error: 'multi_lot_groupings_failed' });
+  }
+});
+
+router.post('/multi-lot-groupings/decision', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const actor = await requireStaff(req, res);
+    if (!actor) return;
+    const { contact_id: contactId, property_id: propertyId, result, basis } = req.body || {};
+    const ML = require('../lib/portal/multi_lot_access');
+    const name = String(actor.full_name || actor.email || '').trim();
+    let out;
+    try {
+      out = await ML.recordDecision(supabase, { contactId, propertyId, result, basis, actor: { id: actor.user && actor.user.id, name } });
+    } catch (e) {
+      const status = { bad_request: 400, sign_in_required: 403, not_owner_of_record: 409, migration_pending: 503 }[e.code] || 500;
+      if (status === 500) throw e;
+      return res.status(status).json({ error: e.code, detail: e.message });
+    }
+    await logAudit('multi_lot_identity_decision', { resource_type: 'property', resource_id: propertyId, performed_by: actor.email || name,
+      notes: `contact=${contactId} result=${result}${out.superseded_id ? ' supersedes=' + out.superseded_id : ''}` });
+    res.json({ ok: true, ...out });
+  } catch (err) {
+    console.error('[portal_admin] multi-lot decision failed:', err.message);
+    res.status(500).json({ error: 'multi_lot_decision_failed' });
   }
 });
 
@@ -1121,13 +1282,19 @@ router.post('/community/:communityId/bulk-invite', async (req, res) => {
     const { community, roster, cross_check, hash } = loaded;
     const access = await require('../lib/portal/financial_access').financialAccessFor(supabase, communityId)
       .catch(() => ({ balance: false, payments: false }));
+    const holdHeld = (await require('../lib/portal/launch_hold').heldCommunityIds(supabase, [community.id])).size > 0;
     const preview = {
-      community: { id: community.id, name: community.name, portal_active: community.portal_active === true },
+      community: { id: community.id, name: community.name, portal_active: community.portal_active === true, launch_hold: holdHeld },
       preview_hash: hash, cross_check, counts: roster.counts,
       invitation_mentions: { balance: !!access.balance, payments: !!access.payments },
       send_in_progress: _sendsInFlight.has(community.id),
     };
-    if (mode === 'preview') return res.json({ ok: true, dry_run: true, ...preview, invite: roster.invite, skipped: roster.skipped });
+    if (mode === 'preview') {
+      // Multi-lot verification (Ed 2026-12-01): show which lots of a multi-lot owner are
+      // not verified; they stay inert (not part of the invitation or the account view).
+      await require('../lib/portal/multi_lot_access').annotateRosterRows(supabase, roster.invite);
+      return res.json({ ok: true, dry_run: true, ...preview, invite: roster.invite, skipped: roster.skipped });
+    }
 
     if (!cross_check.ok) return res.status(409).json({ error: 'roster_cross_check_failed', ...preview });
     if (!b.preview_hash || b.preview_hash !== hash) return res.status(409).json({ error: 'preview_changed', detail: 'The list changed since it was previewed. Preview again.', ...preview });
@@ -1143,6 +1310,15 @@ router.post('/community/:communityId/bulk-invite', async (req, res) => {
       }
     } else if (!isOpenCommunity(community)) {
       return res.status(409).json({ error: 'portal_not_active', detail: 'Turn the portal on before sending invitations.', ...preview });
+    } else {
+      // PUBLIC LAUNCH HOLD (Ed 2026-12-01): portal_active is not a launch approval.
+      // Sending needs the owner's recorded release for this association.
+      const LH = require('../lib/portal/launch_hold');
+      const held = await LH.heldCommunityIds(supabase, [community.id]);
+      if (held.size) {
+        await logAudit('invite_refused_launch_hold', { resource_type: 'community', resource_id: community.id, performed_by: owner.email || owner.id, notes: 'via=bulk_invite' });
+        return res.status(409).json({ ...LH.refusal({ reason: 'launch_hold', held_community_ids: [community.id] }), ...preview });
+      }
     }
     if (_sendsInFlight.has(community.id)) return res.status(409).json({ error: 'send_in_progress', ...preview });
 
@@ -1208,6 +1384,19 @@ router.post('/users/:id/resend-invite', async (req, res) => {
       .maybeSingle();
     if (!user) return res.status(404).json({ error: 'user_not_found' });
     if (user.status === 'revoked') return res.status(400).json({ error: 'user_is_revoked' });
+
+    // PUBLIC LAUNCH HOLD (Ed 2026-12-01): no re-sent homeowner invitation while
+    // the hold is on for the account's association. Prior links are left as they are.
+    {
+      const { data: ru, error: ruErr } = await supabase.from('portal_users').select('role').eq('id', userId).maybeSingle();
+      if (ruErr) throw ruErr;
+      const LH = require('../lib/portal/launch_hold');
+      const chk = await LH.checkUserLinkAllowed(supabase, { id: userId, role: ru ? ru.role : null });
+      if (!chk.ok) {
+        await logAudit('invite_refused_launch_hold', { portal_user_id: userId, performed_by: invitedBy, notes: `via=resend reason=${chk.reason}` });
+        return res.status(409).json(LH.refusal(chk));
+      }
+    }
 
     // Find the property tied to this user (for the email context line)
     let propertyAddress = '';

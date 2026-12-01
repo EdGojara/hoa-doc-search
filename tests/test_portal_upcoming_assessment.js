@@ -1,0 +1,68 @@
+// Upcoming assessment on the portal (Ed 2026-12-01): "Ensure homeowners can
+// distinguish their current balance from their upcoming 2027 assessment. I do not
+// want to post the 2027 assessments prematurely ... Display upcoming assessments
+// separately if necessary."
+// The balance stays the lot ledger. A separate "not yet billed" line comes from the
+// confirmed rate (community_assessment_rate_history); none without a confirmed rate,
+// none once billed, nothing is posted.
+'use strict';
+process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://127.0.0.1:9';
+process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'x';
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const { makeFake } = require('./fixtures/fake_supabase_portal');
+const UA = require('../lib/portal/upcoming_assessment');
+
+(async () => {
+  const today = '2026-12-01';
+  const wv = { fiscal_year: 2027, owner_class: 'homeowner', annual_amount_cents: 61500, effective_date: '2027-01-01' };
+  // ---- pure ----
+  const line = UA.decideUpcoming({ rates: [wv], billedYears: new Set(), lotChargeYears: new Set(), today });
+  assert.strictEqual(line.label, 'Upcoming: 2027 annual assessment $615.00, due January 1, 2027');
+  assert.strictEqual(line.amount_cents, 61500); assert.strictEqual(line.billed, false);
+  assert.ok(/Not yet billed/.test(line.note) && /not part of your current balance/.test(line.note) && /not included when you pay/.test(line.note));
+  assert.strictEqual(UA.decideUpcoming({ rates: [], today }), null, 'no confirmed rate: nothing (Still Creek)');
+  assert.strictEqual(UA.decideUpcoming({ rates: [{ ...wv, fiscal_year: 2026, effective_date: '2026-01-01' }], today }), null, "a past year's rate is not upcoming");
+  assert.strictEqual(UA.decideUpcoming({ rates: [wv], billedYears: new Set([2027]), today }), null, 'billed for the association: it is in the balance now');
+  assert.strictEqual(UA.decideUpcoming({ rates: [wv], lotChargeYears: new Set([2027]), today }), null, 'charged on the lot: it is in the balance now');
+  assert.strictEqual(UA.decideUpcoming({ rates: [wv, { ...wv, annual_amount_cents: 64000 }], today }), null, 'two confirmed rates for one year: ambiguous, nothing');
+  assert.strictEqual(UA.decideUpcoming({ rates: [{ ...wv, owner_class: 'builder' }], today }), null, 'builder class is not the homeowner line');
+  assert.strictEqual(UA.decideUpcoming({ rates: [wv], today: '2027-01-01' }), null, 'on the due date it is no longer upcoming');
+  assert.strictEqual(UA.longDate('2027-01-01'), 'January 1, 2027');
+
+  // ---- with the data ----
+  const db = {
+    community_assessment_rate_history: [
+      { community_id: 'wv', ...wv },
+      { community_id: 'scr', fiscal_year: 2026, owner_class: 'homeowner', annual_amount_cents: 49500, effective_date: '2026-01-01' },
+      { community_id: 'billed', ...wv },
+    ],
+    journal_entries: [{ community_id: 'billed', reference: 'JE-2027-ASMT-BILL' }],
+    homeowner_transactions: [{ property_id: 'lot-charged', charge_category: 'assessment', transaction_date: '2027-01-01', amount_cents: 61500, txn_type: 'charge' }],
+  };
+  const sb = makeFake(db);
+  const now = new Date('2026-12-01T18:00:00Z');
+  const got = await UA.upcomingAssessmentFor(sb, { communityId: 'wv', propertyId: 'lot1' }, { now });
+  assert.strictEqual(got.label, 'Upcoming: 2027 annual assessment $615.00, due January 1, 2027');
+  assert.strictEqual(await UA.upcomingAssessmentFor(sb, { communityId: 'scr', propertyId: 'lot2' }, { now }), null, 'Still Creek: no confirmed 2027 rate');
+  assert.strictEqual(await UA.upcomingAssessmentFor(sb, { communityId: 'billed', propertyId: 'lot3' }, { now }), null);
+  assert.strictEqual(await UA.upcomingAssessmentFor(sb, { communityId: 'wv', propertyId: 'lot-charged' }, { now }), null);
+  db.__fail = { journal_entries: 'boom' };
+  assert.strictEqual(await UA.upcomingAssessmentFor(sb, { communityId: 'wv', propertyId: 'lot1' }, { now }), null, 'lookup error: no line');
+  db.__fail = null;
+  assert.ok(!sb.calls.some((c) => c.op !== 'select'), 'nothing is posted or written');
+
+  // ---- wiring: separate from the balance, both screens, Pay untouched ----
+  const portal = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
+  assert.ok(/upcoming_assessment: upcomingAssessment,/.test(portal), '/me returns it next to the balance');
+  assert.ok(/const upcomingAssessment = financialAccess\.balance\s*\?/.test(portal), '/me only where balances are shown');
+  assert.ok(/upcoming_assessment: await require\('\.\.\/lib\/portal\/upcoming_assessment'\)/.test(portal), '/balance returns it');
+  const home = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal.html'), 'utf8');
+  assert.ok(home.includes('id="upcomingNote"') && /ctx\.upcoming_assessment/.test(home), 'home tile shows it');
+  assert.ok(/amount_cents: Number\(bal\.amount_cents\) \|\| 0,/.test(home), 'home Pay amount is still the current balance');
+  const bal = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-balance.html'), 'utf8');
+  assert.ok(bal.includes('id="upcomingSlot"') && bal.includes('renderUpcoming(ctx.upcoming_assessment)'), 'balance page shows it');
+  assert.ok(!/upcoming_assessment[^\n]*(balance_total|amount_cents\s*\+)/.test(bal), 'never added to the balance');
+  console.log('test_portal_upcoming_assessment: ok');
+})().catch((e) => { console.error(e); process.exit(1); });
