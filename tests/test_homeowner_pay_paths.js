@@ -135,7 +135,7 @@ async function quoteAndConfirm(sb, st, pm) {
 // ============================================================ 1. every entry point -> /portal/pay
 t('balance page "Pay online" goes to /portal/pay for the lot (the fee_quote flow), never /api/portal/pay/checkout', () => {
   const html = src('public/portal-balance.html');
-  const m = html.match(/function payOnline\(btn\) \{[\s\S]*?\n\}\n/);
+  const m = html.match(/function payOnline\(btn\) \{[\s\S]*?\r?\n\}\r?\n/);   // CRLF on Windows checkouts
   assert.ok(m, 'payOnline found');
   const loc = { href: '' };
   const btn = { getAttribute: (k) => (k === 'data-property' ? 'lot 7/a' : 'c1'), style: {} };
