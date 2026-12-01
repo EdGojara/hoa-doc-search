@@ -1550,6 +1550,27 @@ router.post('/invoices/:id/code', express.json(), async (req, res) => {
   } catch (err) { console.error('[ap] code failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
+// POST /invoices/:id/vendor { vendor_id, reason } — move a posted, unpaid bill to the right vendor by
+// reversal and an identical replacement naming that vendor (lib/ap/vendor_change.js; migration 621).
+// Signed-in staff, with a reason. A paid bill is refused. (Ed 2026-12-01.)
+router.post('/invoices/:id/vendor', express.json(), async (req, res) => {
+  try {
+    const { resolveUserRole } = require('./users');
+    const ctx = await resolveUserRole(req);
+    if (!ctx || !ctx.supabaseUserId) return res.status(401).json({ error: 'sign_in_required', detail: 'Sign in to change the vendor on a bill.' });
+    if (ctx.user && ctx.user.is_active === false) return res.status(403).json({ error: 'account_deactivated' });
+    const who = (ctx.user && (ctx.user.full_name || ctx.user.email)) || 'Staff';
+    const r = await require('../lib/ap/vendor_change').changeBillVendor(supabase, {
+      invoice_id: req.params.id, vendor_id: (req.body || {}).vendor_id, reason: (req.body || {}).reason,
+      actor: who, actor_user_id: (ctx.user && ctx.user.id) || null,
+    });
+    res.json({ ok: true, ...r });
+  } catch (err) {
+    if (err && err.detail) return res.status(['not_found'].includes(err.code) ? 404 : 409).json({ error: err.code, detail: err.detail });
+    console.error('[ap] vendor change failed:', err); res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 // POST /invoices/:id/lines/:lineId/code — change ONE line's expense account and
 // re-post the split accrual. A bill coded line by line has to be correctable line
 // by line, or the split is a cage: the invoice-level control can only collapse it.
