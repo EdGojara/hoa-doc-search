@@ -517,6 +517,34 @@
       </div>
     </div>
 
+    <!-- PUBLIC LAUNCH HOLD (Ed 2026-12-01). On by default for every association:
+         no homeowner invitation or sign-in link (bulk, single, resend, magic link,
+         renter grant, sign-in request) until the owner releases it here. Turning
+         the portal on is not a release. Putting the hold back on is open to staff. -->
+    <div class="section-card" id="holdCard" style="margin-top:0; margin-bottom:22px;">
+      <h2>Launch <em>hold</em></h2>
+      <p class="section-sub" id="holdSub">Loading…</p>
+      <div class="actions-bar">
+        <div class="left">
+          <button type="button" class="primary" id="holdRelease" style="display:none;">Release invitations (owner only)</button>
+          <button type="button" id="holdReinstate" style="display:none;">Put the hold back on</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MULTI-LOT GROUPINGS (Ed 2026-12-01). One account on 2+ lots shows the
+         second and later lots only when a verified identity link backs them. Each
+         unverified lot is inert (not shown, not in invitations) until staff confirm
+         here with the evidence relied on. A matching name is never evidence. -->
+    <div class="section-card" id="multiLotCard" style="margin-top:0; margin-bottom:22px;">
+      <h2>Multi-lot <em>groupings</em></h2>
+      <p class="section-sub" id="mlSub">Loading…</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Owner</th><th>Email</th><th>Lot</th><th>Account</th><th>Status</th><th>Decision</th></tr></thead>
+        <tbody id="mlBody"><tr><td colspan="6" style="padding:18px;color:var(--ink-faint);text-align:center;">Loading…</td></tr></tbody>
+      </table></div>
+    </div>
+
     <!-- Pilot (owner only). While the portal is off, only the homeowners on this
          list can sign in. Adding one creates or links the account silently and
          returns a sign-in link for the owner to hand over; nothing is emailed. -->
@@ -805,6 +833,8 @@ async function loadAdoption(communityId) {
     renderTable();
     renderModuleConfig();
     loadPilot();
+    loadHold();
+    loadMultiLot();
     $('loadingState').style.display = 'none';
     $('resultsWrap').style.display = '';
     $('moduleConfigCard').style.display = '';
@@ -939,7 +969,12 @@ const SKIP_REASON_LABEL = {
   portal_account_other_email: 'Has an account under another email',
   not_a_current_owner: 'Not a current owner',
 };
-function lotsText(r) { return (r.properties || []).map((p) => p.street_address).join('; ') || '—'; }
+function lotsText(r) {
+  const nv = new Set(r.lots_not_verified || []);
+  // A lot not verified for this owner is not part of the invitation or the account view
+  // until staff confirm it (Multi-lot groupings). (Ed 2026-12-01.)
+  return (r.properties || []).map((p) => p.street_address + (nv.has(p.property_id) ? ' (not verified: not included)' : '')).join('; ') || '—';
+}
 
 async function previewInvites(contactIds) {
   const keep = _preview && _preview.include ? _preview.include : new Set();
@@ -978,6 +1013,7 @@ function renderPreview() {
   const banners = [];
   if (!d.cross_check.ok) banners.push(`<div class="ip-banner bad">Lot count mismatch: ${d.cross_check.owner_lots} lots on the owner list vs ${d.cross_check.live_lots} live lots. Create and Send are refused until this is fixed.</div>`);
   if (d.send_in_progress) banners.push('<div class="ip-banner bad">Invitations for this community are sending right now. Preview again when it finishes.</div>');
+  if (d.community.launch_hold) banners.push('<div class="ip-banner bad">The public launch hold is on for this association. Invitations cannot be sent until the owner releases them (Launch hold, above). Creating accounts without emailing is still allowed.</div>');
   if (c.invite_existing_silent) banners.push(`<div class="ip-banner note">${c.invite_existing_silent} account(s) were created without an email and have not been emailed yet. Send emails them; Create skips them.</div>`);
   $('ipBanner').innerHTML = banners.join('');
   const by = c.by_reason || {};
@@ -988,8 +1024,9 @@ function renderPreview() {
   const canWrite = d.cross_check.ok && !d.send_in_progress;
   $('ipCreate').disabled = !canWrite || !c.invite_new;
   $('ipCreate').textContent = `Create ${c.invite_new || 0} account${c.invite_new === 1 ? '' : 's'} without emailing${d.community.portal_active ? '' : ' (broader launch: owner approval)'}`;
-  $('ipSend').disabled = !canWrite || !c.invite || !d.community.portal_active;
-  $('ipSend').textContent = d.community.portal_active ? `Send ${c.invite || 0} invitation${c.invite === 1 ? '' : 's'}` : 'Send invitations (turn the portal on first)';
+  $('ipSend').disabled = !canWrite || !c.invite || !d.community.portal_active || !!d.community.launch_hold;
+  $('ipSend').textContent = d.community.launch_hold ? 'Send invitations (launch hold is on)'
+    : (d.community.portal_active ? `Send ${c.invite || 0} invitation${c.invite === 1 ? '' : 's'}` : 'Send invitations (turn the portal on first)');
   $('ipInviteTitle').textContent = `Would be invited (${c.invite || 0})`;
   $('ipInviteBody').innerHTML = (d.invite || []).map((r) => `<tr>
       <td class="row-name">${escapeHtml(r.name || '—')}</td>
@@ -1140,6 +1177,10 @@ async function resendInvite(userId, btn) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ invited_by: 'portal-adoption-ui' }),
     });
+    if (r.status === 409) {
+      const j = await r.json().catch(() => ({}));
+      throw new Error(j.error === 'launch_hold' ? 'the public launch hold is on for this association; nothing was sent' : (j.detail || j.error || 'refused'));
+    }
     if (!r.ok) throw new Error(`API ${r.status}`);
     const data = await r.json();
     if (data.email_sent) {
@@ -1152,6 +1193,114 @@ async function resendInvite(userId, btn) {
     toast('Resend failed: ' + err.message, 'error');
     if (btn) { btn.disabled = false; btn.textContent = 'Resend invite'; }
   }
+}
+
+// ---- Public launch hold (Ed 2026-12-01) ----
+async function loadHold() {
+  if (!_currentCommunityId) return;
+  $('holdSub').textContent = 'Loading…';
+  $('holdRelease').style.display = 'none';
+  $('holdReinstate').style.display = 'none';
+  try {
+    const r = await af(`/api/portal-admin/community/${encodeURIComponent(_currentCommunityId)}/invitation-release`, { credentials: 'same-origin' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `API ${r.status}`);
+    if (j.held) {
+      $('holdSub').textContent = 'ON. No homeowner invitation or sign-in link can be created or sent for this association, from any button or route. '
+        + 'Turning the portal on does not release it. Only the owner can release it.'
+        + (j.held_again_at ? ` Put back on ${new Date(j.held_again_at).toLocaleString()} by ${j.held_again_by || 'staff'}.` : '');
+      $('holdRelease').style.display = '';
+    } else {
+      $('holdSub').textContent = `RELEASED by ${j.released_by} on ${new Date(j.released_at).toLocaleString()}${j.note ? ': ' + j.note : ''}. Invitations and sign-in links may go out for this association.`;
+      $('holdReinstate').style.display = '';
+    }
+  } catch (err) {
+    $('holdSub').textContent = 'Could not read the launch hold (treat it as ON): ' + err.message;
+  }
+}
+
+async function setHold(release) {
+  if (!_currentCommunityId) return;
+  const name = (_communities.find((c) => c.id === _currentCommunityId) || {}).name || 'this association';
+  let note = null;
+  if (release) {
+    const typed = prompt(`Release homeowner invitations and sign-in links for ${name}? This is the public launch for this association. Nothing is sent by this step. Type RELEASE to confirm.`, '');
+    if (typed !== 'RELEASE') { toast('Not released. The hold stays on.', 'warn'); return; }
+    note = prompt('Optional note for the record (for example, what you checked):', '') || null;
+  } else if (!confirm(`Put the launch hold back on for ${name}? Invitations and sign-in links stop immediately.`)) return;
+  try {
+    const r = await af(`/api/portal-admin/community/${encodeURIComponent(_currentCommunityId)}/invitation-release`, {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ release, note }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.status === 403) throw new Error(release ? 'only the owner can release the launch hold' : 'sign in first');
+    if (!r.ok) throw new Error(j.error || `API ${r.status}`);
+    toast(release ? 'Released. Nothing was sent.' : 'The launch hold is back on.', 'success');
+  } catch (err) {
+    toast('Could not change the launch hold: ' + err.message, 'error');
+  }
+  await loadHold();
+  if (_preview) await refreshPreview();
+}
+
+// ---- Multi-lot groupings (Ed 2026-12-01) ----
+const ML_BASIS = { account_email: "this lot's own Vantaca account has the sign-in email", owner_record: 'verified owner record', staff_decision: 'confirmed by staff', identity_match: 'staff matched the two owner records' };
+async function loadMultiLot() {
+  if (!_currentCommunityId) return;
+  $('mlSub').textContent = 'Loading…';
+  try {
+    const r = await af(`/api/portal-admin/multi-lot-groupings?community_id=${encodeURIComponent(_currentCommunityId)}`, { credentials: 'same-origin' });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `API ${r.status}`);
+    const gs = j.groupings || [];
+    $('mlSub').textContent = gs.length
+      ? `${gs.length} owner${gs.length === 1 ? '' : 's'} on more than one lot; ${gs.filter((g) => g.status === 'unverified').length} with a lot not yet verified. `
+        + "An unverified extra lot is not shown in the portal and is not part of any invitation. Confirm only with evidence (deed, county roll, the lot's own account record); a matching name is not evidence. Nothing here changes an account, a grant or a contact."
+      : 'No owner holds more than one lot in this association.';
+    const rows = [];
+    for (const g of gs) {
+      g.lots.forEach((l, i) => {
+        const status = l.primary ? '<span class="pill active">First lot (shown)</span>'
+          : l.refused ? '<span class="pill revoked">Not the same person (hidden)</span>'
+          : l.verified ? `<span class="pill active">Verified: ${escapeHtml(l.basis.map((b) => ML_BASIS[b] || b).join('; '))}</span>`
+          : '<span class="pill invited">Not verified (hidden)</span>';
+        const can = g.contact_id && !l.primary;
+        const act = can ? `<button class="row-action" data-ml="same_person" data-contact-id="${escapeHtml(g.contact_id)}" data-property-id="${escapeHtml(l.property_id)}">Same person</button>
+            <button class="row-action" data-ml="not_same_person" data-contact-id="${escapeHtml(g.contact_id)}" data-property-id="${escapeHtml(l.property_id)}">Not the same</button>` : '';
+        const dec = l.decision ? `<div style="font-size:11px;color:var(--ink-faint);">${escapeHtml(l.decision.decided_by || '')}: ${escapeHtml(l.decision.basis || '')}</div>` : '';
+        rows.push(`<tr>
+          <td class="row-name">${i === 0 ? escapeHtml(g.name || '—') + (g.kind === 'owner_contact' ? '<div style="font-size:11px;color:var(--ink-faint);">no portal account yet</div>' : '') : ''}</td>
+          <td>${i === 0 && g.email ? `<span class="row-email">${escapeHtml(g.email)}</span>` : ''}</td>
+          <td class="row-address">${escapeHtml(l.address || '—')}</td>
+          <td>${escapeHtml(l.vantaca_account_id || '—')}</td>
+          <td>${status}${dec}</td>
+          <td>${act}</td></tr>`);
+      });
+    }
+    $('mlBody').innerHTML = rows.join('') || '<tr><td colspan="6" style="padding:18px;color:var(--ink-faint);text-align:center;">None.</td></tr>';
+    $('mlBody').querySelectorAll('button[data-ml]').forEach((b) => b.addEventListener('click', () => decideMultiLot(b.dataset.contactId, b.dataset.propertyId, b.dataset.ml)));
+  } catch (err) {
+    $('mlSub').textContent = 'Could not load groupings: ' + err.message;
+  }
+}
+
+async function decideMultiLot(contactId, propertyId, result) {
+  const basis = prompt(result === 'same_person'
+    ? "What evidence shows this person owns this lot? (for example: the deed names them; the county roll mailing address; the lot's own Vantaca account has this email). A matching name alone is not evidence."
+    : 'Why is this not the same person? (for example: the deed names a different owner)', '');
+  if (basis == null) return;
+  try {
+    const r = await af('/api/portal-admin/multi-lot-groupings/decision', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contact_id: contactId, property_id: propertyId, result, basis }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || j.error || `API ${r.status}`);
+    toast('Recorded.', 'success');
+  } catch (err) {
+    toast('Not recorded: ' + err.message, 'error');
+  }
+  await loadMultiLot();
 }
 
 // =============================================================================
@@ -1437,6 +1586,8 @@ async function savePortalActive(newActive) {
   // Selected rows preview as-is: the server names every skip and its reason.
   $('btnBulkInvite').addEventListener('click', () => previewInvites(Array.from(_selectedContactIds)));
   $('btnPreviewAll').addEventListener('click', () => { _preview = null; previewInvites(null); });
+  $('holdRelease').addEventListener('click', () => setHold(true));
+  $('holdReinstate').addEventListener('click', () => setHold(false));
   $('ipCreate').addEventListener('click', () => previewWrite('create_only'));
   $('ipSend').addEventListener('click', () => previewWrite('send'));
   $('ipClose').addEventListener('click', () => { $('invitePreviewCard').style.display = 'none'; _preview = null; });

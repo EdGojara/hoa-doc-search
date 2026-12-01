@@ -224,7 +224,10 @@ const { router } = require('../api/portal_admin');
 
     // The pilot user sees their lot while the portal is off; nobody else does.
     const { openPropertyIds } = require('../lib/portal/portal_open');
-    const gateDb = { from: () => ({ select: () => ({ in: async (_c, ids) => ({ data: ids.map((id) => ({ id, communities: db.communities[0] })), error: null }) }) }) };
+    // portal_user_properties: one grant per user, so the multi-lot check (lib/portal/multi_lot_access.js) passes it through.
+    const oneGrant = { eq: () => ({ is: async () => ({ data: [{ property_id: 'p1', granted_at: null }], error: null }) }) };
+    const gateDb = { from: (t) => (t === 'portal_user_properties' ? { select: () => oneGrant }
+      : { select: () => ({ in: async (_c, ids) => ({ data: ids.map((id) => ({ id, communities: db.communities[0] })), error: null }) }) }) };
     assert.deepStrictEqual([...await openPropertyIds(gateDb, ['p1'], pilotUser.id)], ['p1'], 'pilot user sees their lot while portal_active is false');
     assert.strictEqual((await openPropertyIds(gateDb, ['p8'], 'someone-else')).size, 0, 'a non-pilot user of the same association does not');
     assert.strictEqual((await openPropertyIds(gateDb, ['p1'])).size, 0, 'no user = no pilot');
@@ -259,6 +262,11 @@ const { router } = require('../api/portal_admin');
     db.communities[0].portal_active = true;
     const p4 = await call({ dry_run: true });
     assert.strictEqual(p4.body.counts.invite_existing_silent, 2);
+    // Portal on is not a launch release (Ed 2026-12-01, lib/portal/launch_hold.js): refused, nothing sent.
+    const held = await call({ mode: 'send', preview_hash: p4.body.preview_hash });
+    assert.strictEqual(held.status, 409); assert.strictEqual(held.body.error, 'launch_hold'); assert.strictEqual(sent.length, 0);
+    db.communities[0].portal_module_config = { ...(db.communities[0].portal_module_config || {}),
+      invitation_release: { released: true, released_by: 'owner@example.com', released_at: '2026-12-01T00:00:00Z' } };
     const s = await call({ mode: 'send', preview_hash: p4.body.preview_hash });
     assert.strictEqual(s.status, 202); assert.strictEqual(s.body.emails_queued, 2); assert.strictEqual(s.body.accounts_created, 0);
     for (let i = 0; i < 50 && sent.length < 2; i++) await new Promise((ok) => setTimeout(ok, 20));

@@ -380,6 +380,10 @@ async function resolveScopedProperty(req, supabase, user) {
     `)
     .eq('portal_user_id', user.id)
     .is('revoked_at', null);
+  // Multi-lot verification (Ed 2026-12-01): a second or later lot with no verified
+  // identity link is inert, so it is dropped here (lib/portal/multi_lot_access.js).
+  await require('../lib/portal/multi_lot_access').dropInertGrants(supabase, user.id, scopes);
+
   // Server-side portal gate: only lots whose association's portal is open.
   const { isOpenCommunity } = require('../lib/portal/portal_open');
   const linked = (scopes || []).map(s => s.properties).filter(Boolean);
@@ -669,6 +673,13 @@ router.post('/request-link', express.json({ limit: '8kb' }), async (req, res) =>
         const open = await openPropertyIds(supabase, ids, user.id);
         if (!open.size) {
           console.log(`[portal] request-link: no open association for ${user.role} ${user.id.slice(0, 8)}; no email sent (launch hold)`);
+          return res.json({ ok: true });
+        }
+        // An open portal is not a launch approval (Ed 2026-12-01): the email goes
+        // only where the owner released invitations, or to his pilot homeowner.
+        const released = await require('../lib/portal/launch_hold').signInAllowedPropertyIds(supabase, [...open], user.id);
+        if (!released.size) {
+          console.log(`[portal] request-link: launch hold on for ${user.role} ${user.id.slice(0, 8)}; no email sent`);
           return res.json({ ok: true });
         }
       } catch (e) {
@@ -1690,6 +1701,11 @@ router.get('/me', async (req, res) => {
       const zero = noActivityZeroBalance(prop, financialAccess);
       if (zero) balance = { amount_cents: 0, as_of: zero.as_of, source: zero.source, status: 'current' };
     }
+    // Upcoming assessment (Ed 2026-12-01): a separate, labeled "not yet billed" line,
+    // never added to the balance; only where balances are shown. lib/portal/upcoming_assessment.js.
+    const upcomingAssessment = financialAccess.balance
+      ? await require('../lib/portal/upcoming_assessment').upcomingAssessmentFor(supabase, { communityId: prop.community_id, propertyId: prop.id })
+      : null;
 
     // Compliance — count of open notices we ACTUALLY MAILED the homeowner.
     // Same accuracy gate as GET /compliance: the raw violations table is heavily
@@ -1908,6 +1924,7 @@ router.get('/me', async (req, res) => {
         payments_enabled: financialAccess.payments,
       },
       balance,
+      upcoming_assessment: upcomingAssessment,
       compliance,
       open_requests: openRequests,
       // Board-portal switcher hints (consumed by portal.html header)
@@ -2787,6 +2804,9 @@ router.get('/balance', async (req, res) => {
         })(),
       },
       status: statusKey,
+      // Separate from the current balance (Ed 2026-12-01): the coming year's confirmed
+      // assessment, labeled not yet billed; null when none. Pay stays the current balance.
+      upcoming_assessment: await require('../lib/portal/upcoming_assessment').upcomingAssessmentFor(supabase, { communityId: prop.community_id, propertyId: prop.id }),
       current: current ? {
         snapshot_date: current.snapshot_date,
         balance_total: Number(current.balance_total) || 0,

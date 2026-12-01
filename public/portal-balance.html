@@ -363,6 +363,7 @@
 
 <main>
   <div id="heroSlot"></div>
+  <div id="upcomingSlot"></div>
   <div id="planSlot"></div>
   <div id="paySlot"></div>
   <div id="agingSlot"></div>
@@ -503,6 +504,8 @@ function renderPage(ctx) {
 
   // Hero
   $('heroSlot').innerHTML = renderHero(ctx);
+  // Upcoming assessment (Ed 2026-12-01): its own card, apart from the balance and Pay.
+  $('upcomingSlot').innerHTML = renderUpcoming(ctx.upcoming_assessment);
 
   // Payment plan (if active)
   if (ctx.current?.payment_plan_active) {
@@ -624,6 +627,18 @@ async function loadAndRenderTransactions(ctx) {
   } catch (_) { /* silent — transactions are additive, never block the page */ }
 }
 
+
+// The coming year's confirmed annual assessment, labeled not yet billed. It is
+// never added to the balance above and Pay below stays the current balance.
+function renderUpcoming(up) {
+  if (!up || !up.label) return '';
+  return `
+    <div class="upcoming-card" style="margin:14px 0 4px; padding:14px 16px; border:1px dashed #cbd5e1; border-radius:12px; background:#f8fafc; color:var(--ink);">
+      <div style="font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-faint); font-weight:600;">Not yet billed</div>
+      <div style="font-size:15px; font-weight:600; margin-top:4px;">${escapeHtml(up.label)}</div>
+      <div style="font-size:13px; color:var(--ink-faint); margin-top:4px;">${escapeHtml(up.note || '')}</div>
+    </div>`;
+}
 
 function renderHero(ctx) {
   const c = ctx.current;

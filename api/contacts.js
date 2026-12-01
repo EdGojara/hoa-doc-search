@@ -1116,6 +1116,15 @@ router.post('/property-residencies/:id/grant-portal-access', express.json(), asy
       return res.status(400).json({ error: 'contact_has_no_email' });
     }
 
+    // PUBLIC LAUNCH HOLD (Ed 2026-12-01): this route always issues a sign-in link
+    // (and may email it), so it is refused before any write while the hold is on
+    // for the lot's association (lib/portal/launch_hold.js).
+    {
+      const LH = require('../lib/portal/launch_hold');
+      const chk = await LH.checkUserLinkAllowed(supabase, { role: 'renter' }, { extraPropertyIds: [residency.property_id] });
+      if (!chk.ok) return res.status(409).json(LH.refusal(chk));
+    }
+
     // 2) Find OR create portal_user with role='renter'
     let { data: portalUser } = await supabase
       .from('portal_users')
