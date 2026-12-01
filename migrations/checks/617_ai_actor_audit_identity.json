@@ -1,0 +1,86 @@
+{
+  "migration": "617_ai_actor_audit_identity.sql",
+  "summary": "Issue #572: an AI teammate records actions in audit_events under its own identity and the authority it acted under, never as an employee. actor_user_id becomes nullable; new columns actor_persona (the roster persona), delegated_authority_id (FK delegated_authorities), owner_authorization_id (FK owner_authorizations), authority_class (never a restricted class), evidence and idempotency_key (unique when present). CHECK audit_events_actor_kind: a human event names actor_user_id and no AI column; an AI event names actor_persona and exactly one authority reference. Every existing row is a human event and is unchanged. The append-only trigger, grants and RLS are untouched.",
+  "requires": [
+    "545_audit_events_and_closure_outcomes.sql",
+    "577_owner_authorization_service.sql",
+    "596_delegated_authority.sql"
+  ],
+  "preflight": [
+    {
+      "name": "audit_events exists and actor_user_id is still NOT NULL",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name = 'actor_user_id' AND is_nullable = 'NO'",
+      "expect": 1
+    },
+    {
+      "name": "the authority tables exist (delegated_authorities 596, owner_authorizations 577)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('delegated_authorities', 'owner_authorizations')",
+      "expect": 2
+    },
+    {
+      "name": "audit_events has no AI actor columns yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name IN ('actor_persona', 'delegated_authority_id', 'owner_authorization_id', 'authority_class', 'evidence', 'idempotency_key')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "audit_events.actor_user_id: NOT NULL dropped (an AI event names no employee).",
+    "audit_events: 6 columns added (actor_persona, delegated_authority_id, owner_authorization_id, authority_class, evidence, idempotency_key), 2 foreign keys, 5 CHECK constraints (persona = the roster, authority class not restricted, evidence shape, key shape, exactly one actor kind), a unique index on idempotency_key and an index on actor_persona.",
+    "No row changes; every existing event stays a human event."
+  ],
+  "objects": {
+    "added": [
+      "column:audit_events.actor_persona",
+      "column:audit_events.authority_class",
+      "column:audit_events.delegated_authority_id",
+      "column:audit_events.evidence",
+      "column:audit_events.idempotency_key",
+      "column:audit_events.owner_authorization_id",
+      "constraint:audit_events.audit_events_actor_kind",
+      "constraint:audit_events.audit_events_actor_persona_check",
+      "constraint:audit_events.audit_events_authority_class_check",
+      "constraint:audit_events.audit_events_delegated_authority_id_fkey",
+      "constraint:audit_events.audit_events_evidence_shape",
+      "constraint:audit_events.audit_events_idempotency_key_shape",
+      "constraint:audit_events.audit_events_owner_authorization_id_fkey",
+      "index:idx_audit_events_persona",
+      "index:uq_audit_events_idempotency_key"
+    ],
+    "changed": [
+      "column:audit_events.actor_user_id"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "audit_events": 0
+  },
+  "protected": [
+    {
+      "table": "audit_events",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "actor_user_id is nullable and the six AI columns exist",
+      "sql": "SELECT ((SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name = 'actor_user_id') = 'YES')::int * 10 + (SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name IN ('actor_persona', 'delegated_authority_id', 'owner_authorization_id', 'authority_class', 'evidence', 'idempotency_key'))",
+      "expect": 16
+    },
+    {
+      "name": "the actor-kind CHECK is in place",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'public.audit_events'::regclass AND conname IN ('audit_events_actor_kind', 'audit_events_actor_persona_check', 'audit_events_authority_class_check')",
+      "expect": 3
+    },
+    {
+      "name": "every existing event is a human event",
+      "sql": "SELECT count(*)::int FROM audit_events WHERE actor_user_id IS NULL OR actor_persona IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "audit_events is still append-only and insert-only for the server",
+      "sql": "SELECT ((SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.audit_events'::regclass AND tgname IN ('trg_audit_events_append_only', 'trg_audit_events_no_truncate')) = 2 AND has_table_privilege('service_role', 'public.audit_events', 'INSERT') AND NOT has_table_privilege('service_role', 'public.audit_events', 'UPDATE') AND NOT has_table_privilege('authenticated', 'public.audit_events', 'SELECT'))::int",
+      "expect": 1
+    }
+  ],
+  "reload_schema": true
+}
