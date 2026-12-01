@@ -138,7 +138,15 @@ function renderGate(kind){
 // Lobby — pick the community (when the visitor holds more than one) and start.
 // ---------------------------------------------------------------------------
 function renderLobby(){
-  const v=ME.visitor, many=ME.communities.length>1, one=ME.communities[0];
+  const v=ME.visitor, one=ME.communities[0];
+  // A homeowner never picks a community (Ed 2026-12-01): the server already knows their
+  // home. With more than one authorized lot they pick among exactly those lots.
+  const isOwner=v.role==='homeowner';
+  const many=!isOwner && ME.communities.length>1;
+  const lots=isOwner?(ME.properties||[]):[];
+  const home=ME.home||null;
+  const lotLabel=l=>[l.address,l.community_name].filter(Boolean).join(' · ');
+  const ready=isOwner?!!home:ME.communities.length>0;
   const roleLine={homeowner:'your account and your community',board:'the communities you serve on',staff:'the whole portfolio'}[v.role]||'';
   $('app').innerHTML=`<div class="shell">
     <div class="top">
@@ -157,13 +165,17 @@ function renderLobby(){
       </div>
     </div>
     <div class="bar">
-      ${many?`<select id="c-pick" style="max-width:340px;">${ME.communities.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>`
-             :`<div class="muted">${one?esc(one.name):'No community linked to your account yet.'}</div>`}
+      ${isOwner
+        ? (lots.length>1
+            ? `<label class="muted" for="p-pick" style="font-size:13px;">Which home is this about?</label><select id="p-pick" style="max-width:380px;">${lots.map(l=>`<option value="${esc(l.id)}"${home&&l.id===home.property_id?' selected':''}>${esc(lotLabel(l))}</option>`).join('')}</select>`
+            : `<div class="muted">${home?esc(lotLabel({address:home.address,community_name:home.community_name})):'No home linked to your account yet.'}</div>`)
+        : (many?`<select id="c-pick" style="max-width:340px;">${ME.communities.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>`
+             :`<div class="muted">${one?esc(one.name):'No community linked to your account yet.'}</div>`)}
       <div style="display:flex;gap:10px;flex-wrap:wrap;">
-        <button class="btn" id="go" ${ME.communities.length?'':'disabled'}>Start a visit</button>
-        <button class="ghost" id="go-es" ${ME.communities.length?'':'disabled'} title="Habla en español con Isabella. Da las mismas respuestas que Claire.">🗣️ Habla con Isabella · Español</button>
-        <button class="ghost" id="go-zh" ${ME.communities.length?'':'disabled'} title="用中文和 Mei 对话。她提供与 Claire 相同的答案。">🗣️ 和 Mei 对话 · 中文</button>
-        <button class="ghost" id="go-hi" ${ME.communities.length?'':'disabled'} title="प्रिया से हिन्दी में बात करें। वे वही जानकारी देती हैं जो Claire देती हैं।">🗣️ प्रिया से बात करें · हिन्दी</button>
+        <button class="btn" id="go" ${ready?'':'disabled'}>Start a visit</button>
+        <button class="ghost" id="go-es" ${ready?'':'disabled'} title="Habla en español con Isabella. Da las mismas respuestas que Claire.">🗣️ Habla con Isabella · Español</button>
+        <button class="ghost" id="go-zh" ${ready?'':'disabled'} title="用中文和 Mei 对话。她提供与 Claire 相同的答案。">🗣️ 和 Mei 对话 · 中文</button>
+        <button class="ghost" id="go-hi" ${ready?'':'disabled'} title="प्रिया से हिन्दी में बात करें। वे वही जानकारी देती हैं जो Claire देती हैं।">🗣️ प्रिया से बात करें · हिन्दी</button>
       </div>
     </div>
     ${ME.video.available?'':`<div class="warn">Claire is on voice and text right now, the video presenter is switched off. Everything else works the same.</div>`}
@@ -187,11 +199,15 @@ async function startVisit(language){
   const busyLabel = { es:'Conectando…', zh:'连接中…', hi:'कनेक्ट हो रहा है…', en:'Connecting…' }[language];
   const resetLabel = { es:'🗣️ Habla con Isabella · Español', zh:'🗣️ 和 Mei 对话 · 中文', hi:'🗣️ प्रिया से बात करें · हिन्दी', en:'Start a visit' }[language];
   if(btn){ btn.disabled=true; btn.textContent=busyLabel; }
-  const community_id=$('c-pick')?$('c-pick').value:(ME.communities[0]||{}).id;
+  // Homeowners send only which of their own lots (the server derives the community and
+  // refuses anything else); staff and board send the community they picked.
+  const isOwner=ME.visitor&&ME.visitor.role==='homeowner';
+  const property_id=isOwner?($('p-pick')?$('p-pick').value:((ME.home||{}).property_id||null)):undefined;
+  const community_id=isOwner?undefined:($('c-pick')?$('c-pick').value:(ME.communities[0]||{}).id);
   let j;
   try{
     const r=await fetch(A+'/session/start',{method:'POST',credentials:'same-origin',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id,language})});
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({community_id,property_id,language})});
     j=await r.json();
     if(!r.ok) throw new Error(j.detail||j.error||'could not start');
   }catch(e){ if(btn){ btn.disabled=false; btn.textContent=resetLabel; } alert('Could not start the visit: '+e.message); return; }

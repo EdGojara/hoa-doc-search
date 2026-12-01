@@ -35,7 +35,7 @@ const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const { safeErrorMessage } = require('./_safe_error');
 const { requireStaff } = require('./_require_admin');
-const { resolveVisitor, resolveVisitCommunity, canAccessCommunity } = require('../lib/claire/scope');
+const { resolveVisitor, resolveVisitCommunity, resolveVisitProperty, greetingFirstName, canAccessCommunity } = require('../lib/claire/scope');
 const { screen } = require('../lib/claire/guardrails');
 const { stripEmDashes } = require('../lib/tone');
 const roster = require('../lib/team/roster');
@@ -163,8 +163,21 @@ function centsFor(seconds) {
 // The signed-in homeowner's principal + Claire's account tools, or null (staff, board-only, no lot).
 const OWNER_LIKE_PORTAL_ROLES = new Set(['homeowner', 'board_member', 'staff', 'admin', 'manager']);
 const CLAIRE_LOOKUPS = ['my_account', 'homeowner_transactions', 'community_calendar'];
+// The lot must be one of the visitor's OWN authorized lots (scope.properties, from the
+// signed portal session) AND sit in the visit's community. The principal covers that one
+// lot and that one community, whichever teammate (Claire, Isabella, Mei, Priya, or a
+// specialist handed the visit) is speaking: it is built from the session, never from the
+// persona or anything the model or the browser says.
+function ownVisitLot(visitor, session) {
+  if (!visitor || !visitor.portalUserId || !session || !session.property_id || !session.community_id) return null;
+  const lots = Array.isArray(visitor.properties) && visitor.properties.length
+    ? visitor.properties
+    : (visitor.propertyId ? [{ id: visitor.propertyId, community_id: session.community_id }] : []);
+  const lot = lots.find((l) => l.id === session.property_id) || null;
+  return lot && lot.community_id === session.community_id ? lot : null;
+}
 async function homeownerAccess(visitor, session) {
-  if (!visitor || !visitor.portalUserId || !session.property_id || visitor.propertyId !== session.property_id || !session.community_id) return null;
+  if (!ownVisitLot(visitor, session)) return null;
   try {
     const Lookups = require('../lib/lookups');
     const Principal = require('../lib/lookups/principal');
@@ -267,15 +280,29 @@ router.get('/me', async (req, res) => {
     if (pinnedCommunity && canAccessCommunity(visitor, pinnedCommunity)) {
       communities = communities.filter((c) => String(c.id) === String(pinnedCommunity));
     }
+    // HOMEOWNERS NEVER PICK A COMMUNITY (Ed 2026-12-01). Claire already knows their home
+    // from the signed portal session: their authorized lots, each with its association.
+    // The lobby shows that home; a homeowner with more than one lot picks among exactly
+    // those lots. communities is just the chosen lot's association, so no list of
+    // associations can ever reach a homeowner's page.
+    let home = null; let properties = [];
+    if (visitor.role === 'homeowner') {
+      properties = (visitor.properties || []).map((l) => ({ id: l.id, address: l.address, community_id: l.community_id, community_name: l.community_name }))
+        .sort((a, b) => String(a.address || '').localeCompare(String(b.address || '')));
+      home = resolveVisitProperty(visitor, { communityId: pinnedCommunity || null }) || resolveVisitProperty(visitor, {});
+      communities = home ? [{ id: home.community_id, name: home.community_name }] : [];
+    }
     res.json({
       visitor: {
         role: visitor.role,
         name: visitor.name,
-        first_name: (visitor.name || '').trim().split(/\s+/)[0] || null,
+        first_name: greetingFirstName(visitor),
         email: visitor.email,
         seconds_cap: visitor.secondsCap,
       },
       communities,
+      home: home ? { property_id: home.id, address: home.address, community_id: home.community_id, community_name: home.community_name } : null,
+      properties,
       // The page degrades honestly rather than showing a dead "start video"
       // button: no key or the switch off means voice-and-text Claire.
       video: { available: heygen.streamingEnabled(), avatar_configured: !!heygen.avatarIdFor('claire') },
@@ -300,7 +327,17 @@ router.post('/session/start', async (req, res) => {
     // minutes land in the cost ledger: on activity, never on a timer.
     expireIdleSessions().catch((e) => console.warn('[claire] idle close-out failed:', e.message));
 
-    const communityId = resolveVisitCommunity(visitor, (req.body || {}).community_id);
+    // A homeowner's visit is about one of THEIR lots; the community is that lot's
+    // association. A forged property_id or community_id is refused, never swapped.
+    let visitLot = null;
+    if (visitor.role === 'homeowner') {
+      visitLot = resolveVisitProperty(visitor, { propertyId: (req.body || {}).property_id, communityId: (req.body || {}).community_id });
+      if (!visitLot) {
+        const named = String((req.body || {}).property_id || '').trim();
+        return res.status(403).json({ error: named ? 'property_forbidden' : 'community_forbidden', detail: 'Claire can only open a visit about your own home.' });
+      }
+    }
+    const communityId = visitLot ? visitLot.community_id : resolveVisitCommunity(visitor, (req.body || {}).community_id);
     if (!communityId) {
       return res.status(403).json({
         error: 'community_required',
@@ -332,7 +369,9 @@ router.post('/session/start', async (req, res) => {
       board_email: visitor.role === 'board' ? visitor.email : null,
       visitor_name: visitor.name || null,
       visitor_email: visitor.email || null,
-      property_id: visitor.propertyId || null,
+      // The lot this visit is about: the homeowner's chosen lot; for a board member, their
+      // own lot only when it is in the community of this visit; staff none.
+      property_id: visitLot ? visitLot.id : ((resolveVisitProperty(visitor, { communityId }) || {}).id || null),
       surface,
       broadcast_id: (req.body || {}).broadcast_id || null,
       language,
@@ -341,11 +380,17 @@ router.post('/session/start', async (req, res) => {
       avatar_id: heygen.avatarIdFor(startPersona),
       active_persona: startPersona,
       seconds_cap: visitor.secondsCap,
+      // Whose conversation this is: the portal user's contact record (claire_sessions has no
+      // contact column; metrics is the session's own jsonb).
+      metrics: visitor.contactId && visitor.role !== 'staff' ? { contact_id: visitor.contactId } : undefined,
     };
+    if (row.metrics === undefined) delete row.metrics;
     const { data: s, error } = await supabase.from('claire_sessions').insert(row).select('*').single();
     if (error) throw error;
 
-    const firstName = (visitor.name || '').trim().split(/\s+/)[0] || null;
+    // Greet by first name (shared salutation rule: a person's name, never an email or
+    // entity) and name their association, so they never have to identify either.
+    const firstName = greetingFirstName(visitor);
     const opener = roster.opener(startPersona, community.name, firstName);
     await logTurn(s.id, 'claire', opener, { persona: startPersona });
 
@@ -353,6 +398,7 @@ router.post('/session/start', async (req, res) => {
       session: {
         id: s.id, role: s.role, language: s.language, surface: s.surface,
         seconds_cap: s.seconds_cap, community: { id: community.id, name: community.name },
+        property: visitLot ? { id: visitLot.id, address: visitLot.address } : null,
         persona: publicPersona(startPersona),
       },
       opener,
@@ -469,14 +515,14 @@ router.post('/session/:id/turn', async (req, res) => {
     // (renters never). The model cannot widen it: handlers use this principal, not its input.
     const account = await homeownerAccess(visitor, session);
     const caller = {
-      first_name: (visitor.name || '').trim().split(/\s+/)[0] || null,
+      first_name: greetingFirstName(visitor),
       account_context: account ? account.contextBlock : '',
       full_name: visitor.name || null,
       property_address,
       // Portal/board sign-in is a strong, unspoofable identity (unlike phone
       // caller ID), and the property is provably theirs — so Claire answers their
       // own account questions straight from the login, no address re-ask.
-      verified: !!visitor.portalUserId && !!session.property_id && (visitor.role === 'homeowner' || visitor.role === 'board'),
+      verified: !!ownVisitLot(visitor, session) && (visitor.role === 'homeowner' || visitor.role === 'board'),
       property: session.property_id ? { id: session.property_id, community_id: session.community_id } : null,
       community,
     };
@@ -883,4 +929,4 @@ async function expireIdleSessions() {
   return (data || []).length;
 }
 
-module.exports = { router, expireIdleSessions, _test: { homeownerAccess } };
+module.exports = { router, expireIdleSessions, _test: { homeownerAccess, ownVisitLot } };

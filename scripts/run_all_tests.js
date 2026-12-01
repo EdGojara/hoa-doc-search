@@ -263,6 +263,7 @@ const CHECKS = [
   'tests/test_team_roster.js',
   'tests/test_claire_scope.js',
   'tests/test_claire_voice_ws_auth.js',   // Claire voice sockets: staff-only Live, signed-in STT (2026-12-01 containment)
+  'tests/test_claire_homeowner_scope.js',  // Portal Claire locked to the homeowner's own lots + association, every persona; staff keep portfolio (2026-12-01)
   'scripts/check_owner_concentration.js',
   'scripts/check_pagination.js',
   'scripts/check_posted_lines_immutable.js',
