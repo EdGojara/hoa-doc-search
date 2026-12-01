@@ -170,7 +170,11 @@ check('every path that posts under standing authority goes through afterPrepared
   assert.ok(/standing'\)\.afterPrepared\(/.test(t) && !/approveAndPost\(/.test(t), 'the scheduler tick');
   assert.ok(/standing'\)\.afterPrepared\(/.test(read('api/accounting_runs.js')), 'the staff prepare API');
   const ic = read('lib/accounting/interest_corrections.js'); assert.ok(/standing'\)\.afterPrepared\(/.test(ic) && !/approveAndPost\(/.test(ic), 'interest corrections');
-  const cu = read('scripts/prepare_interest_catchup.js'); assert.ok(/standing'\)\.afterPrepared\(/.test(cu) && !/approveAndPost\(/.test(cu), 'the catch-up script');
+  // Ed 2026-12-01: the catch-up (the script and Kat's own prepareInterestCatchUp) is preparation only: it never hands the
+  // run to standing authority or the executor; the owner approves it.
+  const cu = read('scripts/prepare_interest_catchup.js'); assert.ok(!/afterPrepared\(/.test(cu) && !/approveAndPost\(/.test(cu), 'the catch-up script');
+  const mr = read('lib/accounting/monthly_runs.js'); const at = mr.indexOf('async function prepareInterestCatchUp'); const kc = mr.slice(at, at + 4000);
+  assert.ok(at > 0 && !/afterPrepared\(|approveAndPost\(/.test(kc), 'Kat catch-up');
   assert.ok(/approval: \{ channel: 'standing_authority'/.test(read('lib/authorization/standing.js')), 'the one standing executor');
 });
 check('the bank reconciliation and receipt guards are untouched (paymentHistoryGate still blocks an interest run)', () => {

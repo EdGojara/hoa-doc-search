@@ -33,6 +33,8 @@ const fail = (res, what, err) => {
   res.status(500).json({ error: safeErrorMessage(err) });
 };
 const isDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ''));
+// A signed-in person asked Kat to do this: Kat's production code prepares it (provenance of the run).
+const staffBy = (u) => ({ provenance: 'teammate_independent', executor: `staff_request:${(u && u.email) || 'staff'}` });
 const SUMMARY = 'id, community_id, process, period_month, run_date, status, totals, exceptions, prepared_by, prepared_at, approved_by, approved_at, posted_at, held_reason, error';
 
 router.get('/pending', async (req, res) => {
@@ -104,7 +106,9 @@ router.get('/run/:id', async (req, res) => {
     const { data: run, error } = await supabase.from('accounting_runs').select('*').eq('id', req.params.id).single();
     if (error) throw error;
     const { data: events } = await supabase.from('accounting_run_events').select('event, actor, detail, created_at').eq('run_id', run.id).order('created_at');
-    res.json({ run, events: events || [] });
+    // Correcting provenance notes (migration 631, append-only): who actually did this work, when the record says otherwise.
+    const { data: notes, error: nErr } = await supabase.from('record_provenance_notes').select('provenance, recorded_provenance, note, author, created_at').eq('subject_table', 'accounting_runs').eq('subject_id', run.id).order('created_at');
+    res.json({ run, events: events || [], provenance_notes: nErr ? [] : (notes || []) });
   } catch (err) { fail(res, 'run', err); }
 });
 
@@ -141,7 +145,7 @@ router.post('/community/:cid/prepare', express.json(), async (req, res) => {
     if (!isDate(b.period_month)) return res.status(400).json({ error: 'period_month must be YYYY-MM-DD' });
     if (b.run_date && !isDate(b.run_date)) return res.status(400).json({ error: 'run_date must be YYYY-MM-DD' });
     const codings = parseCodings(b.codings); if (codings.error) return res.status(400).json({ error: codings.error });
-    const r = await R.prepare(supabase, { community_id: req.params.cid, process: b.process, period_month: b.period_month, run_date: b.run_date || null, subject_id: b.process === 'bank_reconciliation' ? b.subject_id : null, actor: `${R.KAT} (requested by ${u.email || 'staff'})`, codings: codings.list, follow_up: b.follow_up === true, items: ['reclassification', 'journal_entry'].includes(b.process) ? b.items : [] });
+    const r = await R.prepare(supabase, { community_id: req.params.cid, process: b.process, period_month: b.period_month, run_date: b.run_date || null, subject_id: b.process === 'bank_reconciliation' ? b.subject_id : null, actor: `${R.KAT} (requested by ${u.email || 'staff'})`, codings: codings.list, follow_up: b.follow_up === true, items: ['reclassification', 'journal_entry'].includes(b.process) ? b.items : [], by: staffBy(u) });
     if (r.skipped) return res.status(409).json({ error: r.skipped, code: 'not_enabled' });
     if (r.failed) return res.status(500).json({ error: r.error, run_id: r.run_id });
     // Standing authority (migration 596): Kat posts what her authority covers; the rest waits as before.
@@ -184,10 +188,37 @@ router.post('/run/:id/refresh', express.json(), async (req, res) => {
     const codings = b.codings === undefined ? { list: null } : parseCodings(b.codings); if (codings.error) return res.status(400).json({ error: codings.error });
     // A corrected journal entry is resubmitted with its corrected items (same ids, so it posts once).
     if (b.items !== undefined && (!Array.isArray(b.items) || !b.items.length || b.items.length > 50)) return res.status(400).json({ error: 'items must be 1 to 50 entries' });
-    const r = await R.refresh(supabase, { run_id: req.params.id, requested_by: u.email || 'staff', codings: codings.list, items: b.items || null });
+    const r = await R.refresh(supabase, { run_id: req.params.id, requested_by: u.email || 'staff', codings: codings.list, items: b.items || null, by: staffBy(u) });
     if (r.failed) return res.status(500).json({ error: r.error, run_id: r.run_id });
     res.json(r);
   } catch (err) { fail(res, 'refresh', err); }
+});
+
+// "Prepare now" (Ed 2026-12-01): Kat prepares (or re-prepares) a month's interest immediately, instead of waiting for
+// her accounting date. Preparation only; the response carries the gate's blocking list so the person sees what is
+// still missing. Nothing is approved or posted.
+router.post('/community/:cid/interest/prepare-now', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!/^\d{4}-\d{2}-01$/.test(String(b.run_date || ''))) return res.status(400).json({ error: 'run_date must be the 1st of a month (YYYY-MM-01)' });
+    const r = await R.prepareInterestNow(supabase, { community_id: req.params.cid, run_date: b.run_date, requested_by: u.email || 'staff', by: staffBy(u) });
+    if (r.skipped) return res.status(409).json({ error: r.skipped, code: 'not_enabled' });
+    res.json(r);
+  } catch (err) { fail(res, 'prepare-now', err); }
+});
+
+// Missed-month interest (Ed 2026-12-01): Kat prepares one catch-up run for every month since the policy start that has
+// no monthly run, through the given month. Refused while a month's payment history is incomplete (the response lists
+// the blocking months). Preparation only.
+router.post('/community/:cid/interest/catch-up', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!/^\d{4}-\d{2}$/.test(String(b.through || ''))) return res.status(400).json({ error: 'through must be YYYY-MM' });
+    if (b.from != null && !/^\d{4}-\d{2}$/.test(String(b.from))) return res.status(400).json({ error: 'from must be YYYY-MM' });
+    res.json(await R.prepareInterestCatchUp(supabase, { community_id: req.params.cid, through: b.through, from: b.from || null, requested_by: u.email || 'staff', by: staffBy(u) }));
+  } catch (err) { fail(res, 'catch-up', err); }
 });
 
 router.post('/run/:id/approve', express.json(), async (req, res) => {

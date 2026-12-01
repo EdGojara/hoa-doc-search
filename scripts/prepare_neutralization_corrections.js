@@ -25,7 +25,7 @@ async function main() {
   }
   if (!process.argv.includes('--prepare') || !p.items.length) return;
   const M = require('../lib/accounting/monthly_runs');
-  const r = await M.prepare(supabase, { community_id: cid, process: 'journal_entry', period_month: `${p.items[0].posting_date.slice(0, 7)}-01`, items: p.items });
+  const r = await M.prepare(supabase, { community_id: cid, process: 'journal_entry', period_month: `${p.items[0].posting_date.slice(0, 7)}-01`, items: p.items, actor: M.claudeCodeActor('neutralization corrections script'), by: M.scriptBy('scripts/prepare_neutralization_corrections.js') });
   const sa = r.run && !r.existing ? await require('../lib/authorization/standing').afterPrepared(supabase, r.run) : null;
   console.log(`run ${r.run ? r.run.id : '-'}: ${r.run ? r.run.status : r.skipped || r.error}${sa ? `; standing authority: ${sa.decision}` : ''}`);
 }

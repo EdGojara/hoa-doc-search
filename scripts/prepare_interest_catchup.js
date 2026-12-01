@@ -4,7 +4,8 @@
 // Without --prepare it only prints the plan (totals by month, held exceptions, skipped months, the
 // payment-history prerequisite per month). --prepare refuses while any month's payment history is
 // incomplete or unverified, then prepares the run (period = the --through month). Never posts:
-// the owner approves through the Owner Authorization Service (scripts/request_owner_run_authorization.js).
+// the owner approves it. Production Kat prepares catch-ups herself (monthly_runs.prepareInterestCatchUp); this script is
+// an engineering tool and records Claude Code as the preparer.
 require('dotenv').config({ quiet: true });
 const { createClient } = require('@supabase/supabase-js');
 const C = require('../lib/ar/interest_catchup');
@@ -25,10 +26,10 @@ const usd = (c) => `$${(Number(c) / 100).toFixed(2)}`;
   if (!process.argv.includes('--prepare')) return;
   if (plan.blocking.length) throw new Error(`not prepared: ${plan.blocking.length} blocking prerequisite(s); interest is never charged on an incomplete or unverified payment history`);
   if (!plan.items.length) { console.log('nothing to prepare'); return; }
+  // Claude Code runs this script: the run says so (provenance claude_code_direct), and it is prepared only. The
+  // production path is Kat's own (monthly_runs.prepareInterestCatchUp from her tick, an event or the Prepare now button).
   const M = require('../lib/accounting/monthly_runs');
-  const r = await M.prepare(supabase, { community_id, process: 'journal_entry', period_month: `${through}-01`, actor: `${M.KAT} (interest catch-up ${plan.months[0].run_date.slice(0, 7)} to ${through})`, items: C.runItems(plan) });
+  const r = await M.prepare(supabase, { community_id, process: 'journal_entry', period_month: `${through}-01`, actor: M.claudeCodeActor(`interest catch-up ${plan.months[0].run_date.slice(0, 7)} to ${through}`), items: C.runItems(plan), by: M.scriptBy('scripts/prepare_interest_catchup.js') });
   if (r.failed || r.skipped) throw new Error(`prepare: ${r.error || r.skipped}`);
-  console.log(`${r.existing ? 'existing' : 'prepared'} run ${r.run.id} (${r.run.status}); exceptions ${(r.run.exceptions || []).length}`);
-  // Standing authority (migration 596): the catch-up posts under Kat's interest authority, or waits for review / Ed.
-  if (!r.existing) { const sa = await require('../lib/authorization/standing').afterPrepared(supabase, r.run, { evidence: { explanation: `Interest catch-up under the configured policy through ${through}`, source: 'policy:community_accounting_automation.interest' } }); console.log(`standing authority: ${sa.decision}${sa.results && sa.results[0] ? ' (' + (sa.results[0].reasons || []).map((x) => x.text).join('; ') + ')' : ''}`); }
+  console.log(`${r.existing ? 'existing' : 'prepared'} run ${r.run.id} (${r.run.status}); exceptions ${(r.run.exceptions || []).length}; waits for the owner's approval`);
 })().catch((e) => { console.error('FAIL', e.message); process.exit(1); });
