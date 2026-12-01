@@ -150,6 +150,17 @@ check('three activities: initiating needs a released bill; recording an unapprov
   assert.deepStrictEqual(PC.checkPayment({ ...base, activity: 'initiated', invoices: [released] }).unapproved, []);
   assert.deepStrictEqual(PC.checkPayment({ ...base, activity: 'recorded', invoices: [unapproved, released] }).unapproved, ['u']);
   assert.throws(() => PC.checkPayment({ ...base, activity: undefined, invoices: [] }), /payment_activity_required/);
+  // conversion opening AP is released by its clearance (migration 504), not the two-key approval
+  assert.ok(PC.checkPayment({ ...base, activity: 'initiated', invoices: [flipped], approvals: [{ invoice_id: 'f', action: 'opening_ap_cleared' }] }));
+});
+check('release records: an opening-AP clearance (latest decision) counts as the release; a revoked one does not', async () => {
+  const rows = { ap_invoice_approvals: [{ invoice_id: 'a', action: 'released_for_payment' }],
+    opening_ap_payment_clearances: [{ invoice_id: 'o1', decision: 'cleared_for_payment', created_at: '2026-10-01' }, { invoice_id: 'o2', decision: 'cleared_for_payment', created_at: '2026-10-01' }, { invoice_id: 'o2', decision: 'revoked', created_at: '2026-10-05' }] };
+  const sb = { from: (t) => { const f = []; const q = { select: () => q, eq: (c, v) => { f.push((r) => r[c] === v); return q; }, in: (c, vs) => { f.push((r) => vs.includes(r[c])); return q; },
+    then: (res) => Promise.resolve({ data: (rows[t] || []).filter((r) => f.every((p) => p(r))), error: null }).then(res) }; return q; } };
+  const rel = await PC.releaseRecords(sb, ['a', 'o1', 'o2', 'x']);
+  assert.ok(PC.billApproved({ id: 'a' }, rel) && PC.billApproved({ id: 'o1' }, rel));
+  assert.ok(!PC.billApproved({ id: 'o2' }, rel), 'a revoked clearance is not a release'); assert.ok(!PC.billApproved({ id: 'x' }, rel));
 });
 
 // ---------------------------------------------------------------- engine paths

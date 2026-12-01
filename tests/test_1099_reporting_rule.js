@@ -232,8 +232,9 @@ check('Payables queue and check-run list carry the W-9 flag; vendor list / repor
 check('recording: evaluates, NEVER throws for tax, attaches the result, and writes the W-9 note into the payment (audit trail)', async () => {
   const s = code('lib/accounting/ap_engine.js');
   assert.ok(/evaluateRecordedPayment\(supabase, \{ community_id, vendor_id, amount_cents, payment_date, payment_method, applications \}\)/.test(s));
-  assert.ok(/notes: \[notes, require\('\.\.\/tax\/payment_gate'\)\.auditNote\(tax_reporting\)\]\.filter\(Boolean\)\.join\(' '\)/.test(s));
-  assert.ok(/return \{ payment, applications, tax_reporting \};/.test(s));
+  // the W-9 note stays in the payment's note, after the payment-control note (who recorded it, evidence; migration 622)
+  assert.ok(/notes: \[notes, PC\.auditNote\(controlled\), require\('\.\.\/tax\/payment_gate'\)\.auditNote\(tax_reporting\)\]\.filter\(Boolean\)\.join\(' '\)/.test(s));
+  assert.ok(/return \{ payment, applications, tax_reporting, escalation: /.test(s));
   const w = await G().evaluateRecordedPayment(D(), { community_id: 'c1', vendor_id: 'v1', amount_cents: 90000, payment_date: '2026-10-02', payment_method: 'ach' });
   assert.strictEqual(w.decision, 'w9_needed'); assert.ok(/^\[W-9 compliance: W-9 needed:/.test(G().auditNote(w)));
   const f = await G().evaluateRecordedPayment(db({}, { failOn: 'communities' }), { community_id: 'c1', vendor_id: 'v1', amount_cents: 1, payment_date: '2026-10-02', payment_method: 'ach' });

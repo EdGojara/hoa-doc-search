@@ -1043,7 +1043,9 @@ router.get('/invoices/:id', async (req, res) => {
       bank_accounts = (bas || []).filter((b) => b.is_active !== false).sort((a, b) => String(a.account_nickname || '').localeCompare(String(b.account_nickname || '')));
     } catch (e) { console.warn('[ap] bank accounts read failed', { invoice_id: id, error: e.message }); }
     const paidLive = payments.some((p) => p.status !== 'voided');
-    const payment_escalation = paidLive && !require('../lib/ap/payment_controls').billApproved(invoice, approvals || [])
+    let releases = approvals || [];
+    try { releases = [...releases, ...(await require('../lib/ap/payment_controls').releaseRecords(supabase, [id])).filter((r) => r.action === 'opening_ap_cleared')]; } catch (e) { console.warn('[ap] release records read failed', { invoice_id: id, error: e.message }); }
+    const payment_escalation = paidLive && !require('../lib/ap/payment_controls').billApproved(invoice, releases)
       ? { needs_approval_after_payment: true, detail: 'A payment was recorded on this bill before anyone approved it. It is escalated for approval; recording the payment did not approve the bill.' } : null;
     res.json({ invoice, lines: outLines, approvals: approvals || [], recurrence, policy, open_credits: openCredits, applied_credit: appliedCredit, purchase_discount: purchaseDiscount, statement, restatement, documents, payments, payment_escalation, bank_accounts });
   } catch (err) {
