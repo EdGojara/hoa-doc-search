@@ -37,7 +37,8 @@ check('truncated to 12', scanName('Ann Abcdefghijklmnop') === 'ABCDEFGHIJKL');
 
 console.log('\nWhich associations get a lockbox');
 check('Waterview, Lakes of Pine Forest, Still Creek Ranch, Canyon Gate: verified NewFirst lockbox', ['Waterview Estates', 'Lakes of Pine Forest', 'Still Creek Ranch', 'Canyon Gate at Cinco Ranch'].every((n) => lockboxFor(n) && /PO Box 1992/.test(lockboxFor(n).lines.join(' '))));
-check('Canyon Gate = NewFirst association 105, scan line not yet bank-verified', lockboxFor('Canyon Gate at Cinco Ranch').association_code === '105' && !LOCKBOXES['Canyon Gate at Cinco Ranch'].proposed && LOCKBOXES['Canyon Gate at Cinco Ranch'].scanline_verified === false);
+check('Canyon Gate = NewFirst association 105', lockboxFor('Canyon Gate at Cinco Ranch').association_code === '105' && !LOCKBOXES['Canyon Gate at Cinco Ranch'].proposed);
+check('all four NewFirst associations bank read-tested (2026-12-01)', ['Waterview Estates', 'Lakes of Pine Forest', 'Still Creek Ranch', 'Canyon Gate at Cinco Ranch'].every((n) => LOCKBOXES[n].scanline_verified === true && /2026-12-01/.test(LOCKBOXES[n].evidence)));
 check('an association with no entry gets none (no copying another association)', lockboxFor('Quail Ridge') === null);
 const r1 = remitTo({ name: 'Waterview Estates', hoa_legal_name: 'Waterview Estates Owners Association, Inc.' }, 'Waterview Estates Owners Association, Inc.');
 check('remittance: verified lockbox first', /PO Box 1992/.test(r1.block) && r1.lockbox);
