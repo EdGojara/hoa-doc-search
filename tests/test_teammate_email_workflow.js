@@ -400,6 +400,40 @@ check('approval queue: a draft that needs approval gets a Draft Queue row (threa
   assert.ok(!(db2.tables.outbound_email_drafts || []).length);
 });
 
+check('inline images: decided on the raw HTML; real photos kept, our own signature images and small logos dropped; ingest and archive wired', () => {
+  const G = require('../lib/email/graph_attachments');
+  assert.ok(G.htmlHasInlineImage('<div>See photo</div><img src="cid:ii_m3x" alt="IMG_9966.jpeg">'));
+  assert.ok(!G.htmlHasInlineImage('See photo IMG_9966.jpeg'), 'converted text never decides it');
+  assert.ok(!G.htmlHasInlineImage('<img src="https://example.com/a.png">'));
+  const kept = G.realInlineImages([
+    { name: 'IMG_9966.jpeg', contentType: 'image/jpeg', size: 249568, isInline: true },
+    { name: 'headshot.png', contentType: 'image/png', size: 9000, isInline: true, contentId: 'headshot' },
+    { name: 'bedrock-logo.png', contentType: 'image/png', size: 9000, isInline: true, contentId: 'bedrocklogo' },
+    { name: 'image001.png', contentType: 'image/png', size: 4000, isInline: true },
+    { name: 'image002.png', contentType: 'image/png', size: 240000, isInline: true },
+    { name: 'plan.pdf', contentType: 'application/pdf', size: 90000, isInline: false },
+  ]).map((a) => a.name);
+  assert.deepStrictEqual(kept, ['IMG_9966.jpeg', 'image002.png']);
+  const fs = require('fs'); const path = require('path');
+  const ing = fs.readFileSync(path.join(__dirname, '../lib/email/graph_ingest.js'), 'utf8');
+  assert.ok(/has_inline_images: !!\(m\.body && m\.body\.contentType === 'html' && require\('\.\/graph_attachments'\)\.htmlHasInlineImage\(m\.body\.content\)\)/.test(ing));
+  assert.ok(/fetchInlineImages\(mailbox, email\.graph_id\)/.test(ing) && /email\.has_attachments = true/.test(ing), 'a message with real inline images counts as having attachments for every reader');
+  assert.ok(!/test\(email\.body_full \|\| ''\);/.test(ing.slice(ing.indexOf('_hasInlineImages'), ing.indexOf('_hasInlineImages') + 120)), 'the archive gate no longer reads converted text');
+  assert.ok(/OWN_SIGNATURE_IMAGES\.has/.test(fs.readFileSync(path.join(__dirname, '../lib/email/archive_attachments.js'), 'utf8')));
+});
+
+check('already-sent and received questions are recognized ("did you receive my picture", "I sent a picture before")', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../lib/acc/correspondence.js'), 'utf8');
+  const re = eval(src.match(/const SAYS_ALREADY = (.*);\r?\n/)[1]);   // the module's own expression
+  for (const t of ['I sent a picture before, did you receive it?', 'did you receive my picture', 'Did you get the photo?', 'I already sent it']) assert.ok(re.test(t), t);
+  assert.ok(!re.test('Here is the paint color: Agreeable Gray.'));
+});
+
+check('a sent receipt marks the triage draft sent only when its body is the one that went out', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../lib/amanda/auto_reply.js'), 'utf8');
+  assert.ok(/sameBody\(ex\.draft\)/.test(src) && /status: 'superseded', superseded_by_receipt: rec\.id/.test(src));
+});
+
 check('held items: the internal gate records every hold (not only the send check) and wiring is in place', () => {
   const fs = require('fs'); const path = require('path');
   const ir = fs.readFileSync(path.join(__dirname, '../lib/amanda/internal_replies.js'), 'utf8');
