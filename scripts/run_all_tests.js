@@ -160,6 +160,7 @@ const CHECKS = [
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
   'tests/test_ap_accrual_at_intake.js',
+  'tests/test_ap_line_detail_gap.js',        // no or unreconciled line items: flagged for review, not lumped to one account
   'tests/test_kat_event_driven.js',
   'tests/test_bank_monthly_rec.js',
   'tests/test_bank_rec_correction_pairs.js',
