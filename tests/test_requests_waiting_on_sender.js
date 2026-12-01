@@ -149,7 +149,7 @@ check('records first: a check already scanned into Check Receipts is not asked f
   const db = staffDb({ email_messages: [mail()] });
   const prompts = [];
   let n = 0;
-  const answer = async (a) => { prompts.push(a.question); n++; return n === 1 ? needsInfo([CHECK_ITEM])() : { ok: true, kind: 'work_request', answer: 'The check is in Check Receipts; I have sent it for authorization.', evidence: [], resolved: false, needs: [], handoffs: [], proposed_actions: [], tool_calls: 3, work: { status: 'awaiting_authorization', done: ['requested authorization'] }, work_steps: [], work_records: { receipt_ids: ['r1'] }, corpus: '' }; };
+  const answer = async (a) => { prompts.push(a.question); n++; return n === 1 ? needsInfo([CHECK_ITEM])() : { ok: true, kind: 'work_request', answer: 'The check is in Check Receipts; I have sent it for authorization.', evidence: [], resolved: false, needs: [], handoffs: [], proposed_actions: [], tool_calls: 3, work: { status: 'awaiting_authorization', done: ['requested authorization'] }, work_steps: [], work_records: { receipt_ids: ['r1'], authorization_id: 'auth-1' }, corpus: '' }; };
   const found = { receipts: [{ id: 'r1', status: 'matched', check_number: '1001', amount_cents: 50000, created_at: '2026-11-27', properties: { street_address: '100 Example Creek Lane' } }], scans: [] };
   const d = await IA.answerInbound({ supabase: db, persona: 'kat', email: mail(), deps: baseDeps({ answer, findInRecords: async () => found }) });
   assert.strictEqual(n, 2); assert.ok(/ALREADY IN TRUSTED/.test(prompts[1]) && /receipt_id r1/.test(prompts[1]));
@@ -189,7 +189,7 @@ check('resume: the reply re-runs the engine on the request (summary + what was a
   const db = staffDb();
   const o = await waitingRequest(db);
   let q = null;
-  const answer = async (a) => { q = a.question; return { ok: true, kind: 'work_request', answer: 'Thanks, the check is registered and sent for authorization.', evidence: [], resolved: false, needs: [], handoffs: [], proposed_actions: [], tool_calls: 3, work: { status: 'awaiting_authorization', done: ['registered the check', 'requested authorization'] }, work_steps: [], work_records: { receipt_ids: ['r9'] }, corpus: '' }; };
+  const answer = async (a) => { q = a.question; return { ok: true, kind: 'work_request', answer: 'Thanks, the check is registered and sent for authorization.', evidence: [], resolved: false, needs: [], handoffs: [], proposed_actions: [], tool_calls: 3, work: { status: 'awaiting_authorization', done: ['registered the check', 'requested authorization'] }, work_steps: [], work_records: { receipt_ids: ['r9'], authorization_id: 'auth-9' }, corpus: '' }; };
   const d = await IA.answerInbound({ supabase: db, persona: 'kat', email: mail({ id: 'e2', body_full: 'Sorry, attached.', has_attachments: true }), deps: baseDeps({ resume: o, answer }) });
   assert.ok(/CONTINUES AN OPEN REQUEST/.test(q) && /You asked them for: a scan or photo of the check/.test(q) && /Sorry, attached/.test(q));
   assert.strictEqual(db.tables.objectives.length, 1);
@@ -217,7 +217,7 @@ check('resume on record: replies in the original thread through the send gate wi
   const db = staffDb({ email_messages: [mail()] });
   const o = await waitingRequest(db);
   const gate = [];
-  const answer = async () => ({ ok: true, kind: 'work_request', answer: 'The check is now in Check Receipts; I have sent it for authorization.', evidence: [], resolved: false, needs: [], handoffs: [], proposed_actions: [], tool_calls: 2, work: { status: 'awaiting_authorization', done: ['requested authorization'] }, work_steps: [], work_records: {}, corpus: '' });
+  const answer = async () => ({ ok: true, kind: 'work_request', answer: 'The check is now in Check Receipts; I have sent it for authorization.', evidence: [], resolved: false, needs: [], handoffs: [], proposed_actions: [], tool_calls: 2, work: { status: 'awaiting_authorization', done: ['requested authorization'] }, work_steps: [], work_records: { authorization_id: 'auth-2' }, corpus: '' });
   const r = await IA.resumeOnRecord({ supabase: db, objective: o, record: 'A check was just scanned (receipt_id r1).', deps: { ...baseDeps({ answer }), resume: undefined, handleInternal: async (a) => { gate.push(a); return { action: 'sent' }; } } });
   assert.strictEqual(r.resumed, true); assert.strictEqual(gate.length, 1);
   assert.ok(/^request:.+:resume:\d+$/.test(gate[0].claimSuffix)); assert.strictEqual(gate[0].draft.persona, 'kat');
@@ -518,10 +518,70 @@ check('wiring: the follow-up sweep rides Amanda\'s existing oversight job; inges
   assert.ok(/scanBatchId: require\('crypto'\)\.randomUUID\(\)/.test(rd('lib/team/work_tools.js')));
 });
 
+// ---- capability gaps (Ed 2026-12-01: never ask staff to compensate for a missing tool) ---------------------
+const CG = require('../lib/team/capability_gaps');
+const CAP_ITEM = { item: 'Who will execute the manual charge posting (no posting tool is available to me for arbitrary GL charges)', why: 'my tools prepare check receipts only' };
+
+check('capability gap: a missing tool or executor is never missing information (guardMissing drops it as the teammate\'s own blocker)', () => {
+  assert.ok(CG.isCapabilityItem(CAP_ITEM));
+  assert.ok(!CG.isCapabilityItem({ item: 'the amount of the legal fee' }) && !CG.isCapabilityItem({ item: 'which lot is it for?' }));
+  const g = WR.guardMissing([CAP_ITEM, { item: 'the date of the legal work', why: 'not in the email' }], { text: 'Please add the charges' });
+  assert.deepStrictEqual(g.kept.map((k) => k.item), ['the date of the legal work']);
+  assert.ok(g.dropped[0].capability && /capability_gap/.test(g.dropped[0].reason));
+  assert.ok(CG.handsBack('Hi Celina,\n\nWho will execute the manual charge posting for these two items?'));
+  assert.ok(CG.handsBack('Could you please post the late interest charge to the ledger?'));
+  assert.ok(!CG.handsBack('Hi Celina,\n\nI added both charges.'));
+});
+
+check('capability gap: the request stays the teammate\'s (blocked, not waiting on the sender), the gap is filed, the reply asks nothing and never hands the work back', async () => {
+  const db = staffDb({ email_messages: [mail({ body_full: 'Hi Kat,\n\nPlease add 08/01/2026 Late Interest $23.29 to 100 Example Creek Lane.' })] });
+  const gaps = [];
+  const d = await IA.answerInbound({ supabase: db, persona: 'kat', email: mail({ body_full: 'Hi Kat,\n\nPlease add 08/01/2026 Late Interest $23.29 to 100 Example Creek Lane.' }), deps: baseDeps({ answer: needsInfo([CAP_ITEM], { answer: 'Who will execute the manual charge posting?', work: { status: 'needs_info', missing: [CAP_ITEM], done: ['Confirmed the interest amount from the Declaration'] } }), recordGap: async (_s, a) => { gaps.push(a); return { objective_id: 'gap-1' }; } }) });
+  assert.ok(!/who will/i.test(d.body), d.body);
+  assert.ok(/Nothing is needed from you/.test(d.body) && /engineering item/.test(d.body) && /Confirmed the interest amount/.test(d.body), d.body);
+  assert.deepStrictEqual(d.needs_from_them, []);
+  const r = db.tables.objectives[0].subject_refs.request;
+  assert.strictEqual(r.state, 'blocked'); assert.ok(!r.asked || !(r.asked.items || []).length, 'nothing asked of the sender');
+  assert.ok(!db.tables.objectives[0].next_action_due, 'no follow-up clock');
+  assert.strictEqual(gaps.length, 1); assert.strictEqual(gaps[0].persona, 'kat'); assert.ok(/manual charge posting/.test(gaps[0].capability) && !/who will/i.test(gaps[0].capability));
+});
+
+check('capability gap: an existing request waiting on the sender for a capability question is not followed up; it becomes the teammate\'s blocker', async () => {
+  const db = staffDb({ email_messages: [mail()] });
+  const o = await WR.openRequest(db, { owner: 'kat', requester: { email: 'cm@bedrocktx.com', name: 'Casey Manager', kind: 'staff' }, thread: mail(), community: { id: CID }, summary: 'add charges' });
+  await WR.transition(db, o.objective.id, 'waiting_on_sender', { asked: WR.askedBlock([CAP_ITEM], { messageId: 'e1', now: '2026-12-01T22:54:40.000Z' }), blocker: { what: CAP_ITEM.item } });
+  const sends = [];
+  const t = await WR.followUpWaiting(db, { now: new Date('2026-12-03T14:00:00Z'), deps: { handleInternal: async (a) => { sends.push(a); return { action: 'sent' }; } } });
+  assert.strictEqual(sends.length, 0, 'no follow-up to the requester');
+  assert.strictEqual(t.capability_gaps, 1);
+  const x = db.tables.objectives.find((y) => y.id === o.objective.id);
+  assert.strictEqual(x.subject_refs.request.state, 'blocked'); assert.strictEqual(x.owner_persona, 'kat');
+  assert.ok(db.tables.objectives.some((y) => /^capability_gap:kat:/.test(y.subject_key || '') && y.status === 'waiting_human'), 'engineering item on the attention queue');
+});
+
+check('awaiting authorization needs a real authorization id; the engine\'s word alone leaves the work prepared', async () => {
+  const db = staffDb({ email_messages: [mail()] });
+  const o = await WR.openRequest(db, { owner: 'kat', requester: { email: 'cm@bedrocktx.com', name: 'Casey Manager', kind: 'staff' }, thread: mail(), community: { id: CID }, summary: 'x' });
+  await WR.transition(db, o.objective.id, 'prepared', {});
+  const bad = await WR.transition(db, o.objective.id, 'awaiting_authorization', {});
+  assert.strictEqual(bad.ok, false); assert.ok(/real authorization id/.test(bad.error));
+  const good = await WR.transition(db, o.objective.id, 'awaiting_authorization', { records: { authorization_id: 'auth-1' } });
+  assert.strictEqual(good.ok, true);
+});
+
+check('internal gate: a reply handing the teammate\'s own work back to a colleague is held', async () => {
+  const IR = require('../lib/amanda/internal_replies');
+  const gs = require('../lib/email/graph_send');
+  const recorded = [];
+  const inbound = { id: 'e9', mailbox: gs.KAT_MAILBOX, direction: 'inbound', classification: 'internal', sender_email: 'cm@bedrocktx.com', subject: 'add charges', body_full: 'Please add the charges.', recipients: [gs.KAT_MAILBOX], extracted: { recipients: { to: [{ address: gs.KAT_MAILBOX }], cc: [], bcc: [], complete: true } } };
+  const r = await IR.handleInternal({ supabase: staffDb({ email_messages: [inbound] }), inbound, draft: { body: 'Hi Casey,\n\nWho will execute the manual charge posting?', persona: 'kat' }, deps: { aiMailboxes: new Set(), heldReplies: { recordHeld: async (_s, a) => { recorded.push(a); return {}; } }, sendCheck: async () => { throw new Error('not reached'); } } });
+  assert.strictEqual(r.action, 'review'); assert.ok(/hands_back_own_work/.test(r.reasons[0])); assert.strictEqual(recorded.length, 1);
+});
+
 (async () => {
   for (const [name, fn] of queue) {
     try { await fn(); console.log(`  ok  ${name}`); }
-    catch (e) { failed++; console.log(`  FAIL ${name}: ${e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : e.message}`); }
+    catch (e) { failed++; console.log(`  FAIL ${name}: ${e.message.split('\n').join(' | ')} @ ${String(e.stack || '').split('\n').find((l) => /test_requests_waiting_on_sender\.js/.test(l)) || ''}`); }
   }
   console.log(failed ? `\n${failed} failed` : `\nall ${queue.length} passed`);
   process.exit(failed ? 1 : 0);
