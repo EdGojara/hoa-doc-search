@@ -1,0 +1,85 @@
+{
+  "migration": "623_recognition_scheduled_date.sql",
+  "summary": "Recognition posts on its scheduled date and only once that date has arrived. Adds recognition_scheduled_date(schedule_type, period_start, period_end, month) (immutable; deferred revenue the 1st or the covered period's start in its first month, unchanged; a prepaid expense the last day of service in the month: month end for monthly services and in-force coverage, the service date for a one-time event) and recognition_today() (America/Chicago). Re-creates post_recognition_period from 609 + 612 (SECURITY DEFINER) with three added refusals: a posting date before the scheduled date, a month whose scheduled date has not arrived, a posting date in the future; with no posting date it defaults to the scheduled date. No rows change; no posted entry is touched.",
+  "requires": [
+    "609_expense_subledgers.sql",
+    "612_recognition_engine_definer.sql"
+  ],
+  "preflight": [
+    {
+      "name": "612's recognition function exists and is SECURITY DEFINER",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'post_recognition_period' AND pg_get_function_identity_arguments(oid) = 'p_schedule_id uuid, p_period_month date, p_actor text, p_posting_date date' AND prosecdef",
+      "expect": 1
+    },
+    {
+      "name": "the scheduled-date check does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('recognition_scheduled_date', 'recognition_today')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds recognition_scheduled_date(text, date, date, date) and recognition_today(), executable by service_role only.",
+    "Replaces post_recognition_period(uuid, date, text, date): same signature, still SECURITY DEFINER and service_role only; refuses a posting date before the scheduled date, a month not yet due, and a future posting date; defaults the posting date to the scheduled date.",
+    "No table or row changes; no journal entry is written or changed."
+  ],
+  "objects": {
+    "added": [
+      "function:recognition_scheduled_date",
+      "function:recognition_today"
+    ],
+    "changed": [
+      "function:post_recognition_period"
+    ],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_postings",
+      "order_by": "id"
+    },
+    {
+      "table": "recognition_schedules",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the recognition function checks the scheduled date and is still SECURITY DEFINER",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'post_recognition_period' AND pg_get_function_identity_arguments(oid) = 'p_schedule_id uuid, p_period_month date, p_actor text, p_posting_date date' AND prosecdef AND prosrc LIKE '%recognition_scheduled_date%' AND prosrc LIKE '%not yet due%'",
+      "expect": 1
+    },
+    {
+      "name": "signed-in users cannot execute the recognition functions",
+      "sql": "SELECT (has_function_privilege('authenticated', 'post_recognition_period(uuid, date, text, date)', 'EXECUTE') OR has_function_privilege('authenticated', 'recognition_scheduled_date(text, date, date, date)', 'EXECUTE') OR has_function_privilege('authenticated', 'recognition_today()', 'EXECUTE'))::int",
+      "expect": 0
+    },
+    {
+      "name": "a 12/05 one-time event is scheduled for 12/05",
+      "sql": "SELECT (recognition_scheduled_date('prepaid_expense', '2026-12-05', '2026-12-05', '2026-12-01') = '2026-12-05')::int",
+      "expect": 1
+    },
+    {
+      "name": "in-force coverage is scheduled for the month end",
+      "sql": "SELECT (recognition_scheduled_date('prepaid_expense', '2026-06-15', '2027-06-14', '2026-12-01') = '2026-12-31')::int",
+      "expect": 1
+    },
+    {
+      "name": "deferred revenue keeps the 1st",
+      "sql": "SELECT (recognition_scheduled_date('deferred_revenue', '2026-01-01', '2026-12-31', '2026-12-01') = '2026-12-01')::int",
+      "expect": 1
+    }
+  ]
+}
