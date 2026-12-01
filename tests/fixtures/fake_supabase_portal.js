@@ -18,6 +18,7 @@ function makeFake(db, { joins = {} } = {}) {
       in(c, vs) { filters.push((r) => (vs || []).includes(r[c])); return q; },
       gt(c, v) { filters.push((r) => r[c] != null && String(r[c]) > String(v)); return q; },
       gte(c, v) { filters.push((r) => r[c] != null && String(r[c]) >= String(v)); return q; },
+      ilike(c, v) { filters.push((r) => String(r[c] || '').toLowerCase() === String(v).toLowerCase()); return q; },
       like(c, pat) { const re = new RegExp('^' + String(pat).replace(/%/g, '.*') + '$'); filters.push((r) => re.test(String(r[c] || ''))); return q; },
       or(expr) {
         // supports "a.eq.X,b.eq.X"

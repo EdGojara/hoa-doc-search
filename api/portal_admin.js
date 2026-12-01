@@ -135,14 +135,16 @@ router.post('/users', async (req, res) => {
     // refused before anything is written while the hold is on for any association
     // the account would reach (lib/portal/launch_hold.js). Creating the account
     // without a link (silent) is unaffected.
+    let heldLots = null;   // board account: the homeowner lots that stay held (Ed 2026-12-01)
     if (send_invite || email_invite) {
       const LH = require('../lib/portal/launch_hold');
-      const chk = await LH.checkUserLinkAllowed(supabase, existing ? { id: existing.id, role: existing.role } : { role },
+      const chk = await LH.checkUserLinkAllowed(supabase, existing ? { id: existing.id, role: existing.role, email: cleanEmail } : { role, email: cleanEmail },
         { extraPropertyIds: Array.isArray(property_ids) ? property_ids : [], extraCommunityIds: Array.isArray(community_ids) ? community_ids : [] });
       if (!chk.ok) {
         await logAudit('invite_refused_launch_hold', { portal_user_id: existing ? existing.id : null, performed_by: invited_by || null, notes: `via=create_user reason=${chk.reason}` });
         return res.status(409).json(LH.refusal(chk));
       }
+      if (chk.homeowner_lots_held) heldLots = chk.held_community_ids;
     }
 
     let user;
@@ -222,7 +224,7 @@ router.post('/users', async (req, res) => {
       } catch (e) { console.warn('[portal_admin] invite email failed:', e.message); }
     }
 
-    res.json({ user_id: user.id, magic_link: magicLink, emailed });
+    res.json({ user_id: user.id, magic_link: magicLink, emailed, ...(heldLots ? { homeowner_lots_held: heldLots, note: 'Board access only: this account\'s homeowner lots stay held until the owner releases invitations for that association.' } : {}) });
   } catch (err) {
     console.error('[portal_admin] create user failed:', err.message);
     res.status(500).json({ error: err.message });
@@ -299,6 +301,8 @@ router.post('/users/:id/magic-link', async (req, res) => {
 
     // PUBLIC LAUNCH HOLD (Ed 2026-12-01): no homeowner/renter link while the hold
     // is on for the account's association. Checked before any link is touched.
+    // A board account's homeowner lots are held the same way (launch_hold.js).
+    let heldLots = null;
     {
       const { data: hu, error: huErr } = await supabase.from('portal_users').select('id, role, status')
         .eq('id', req.params.id).eq('management_company_id', BEDROCK_MGMT_CO_ID).maybeSingle();
@@ -310,6 +314,7 @@ router.post('/users/:id/magic-link', async (req, res) => {
         await logAudit('invite_refused_launch_hold', { portal_user_id: hu.id, performed_by: performedBy, notes: `via=magic_link purpose=${purpose} reason=${chk.reason}` });
         return res.status(409).json(LH.refusal(chk));
       }
+      if (chk.homeowner_lots_held) heldLots = chk.held_community_ids;
     }
 
     // Invalidate any unused pending links
@@ -349,7 +354,7 @@ router.post('/users/:id/magic-link', async (req, res) => {
       } catch (e) { console.warn('[portal_admin] invite email failed:', e.message); }
     }
 
-    res.json({ token, magic_link, expires_at: expiresAt.toISOString(), emailed });
+    res.json({ token, magic_link, expires_at: expiresAt.toISOString(), emailed, ...(heldLots ? { homeowner_lots_held: heldLots } : {}) });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -1387,6 +1392,8 @@ router.post('/users/:id/resend-invite', async (req, res) => {
 
     // PUBLIC LAUNCH HOLD (Ed 2026-12-01): no re-sent homeowner invitation while
     // the hold is on for the account's association. Prior links are left as they are.
+    // A board account's homeowner lots are held the same way (launch_hold.js).
+    let heldLots = null;
     {
       const { data: ru, error: ruErr } = await supabase.from('portal_users').select('role').eq('id', userId).maybeSingle();
       if (ruErr) throw ruErr;
@@ -1396,6 +1403,7 @@ router.post('/users/:id/resend-invite', async (req, res) => {
         await logAudit('invite_refused_launch_hold', { portal_user_id: userId, performed_by: invitedBy, notes: `via=resend reason=${chk.reason}` });
         return res.status(409).json(LH.refusal(chk));
       }
+      if (chk.homeowner_lots_held) heldLots = chk.held_community_ids;
     }
 
     // Find the property tied to this user (for the email context line)
@@ -1490,6 +1498,7 @@ router.post('/users/:id/resend-invite', async (req, res) => {
       email_sent: emailSent,
       email_error: emailError,
       magic_link: url, // returned for operator convenience (can paste manually if email failed)
+      ...(heldLots ? { homeowner_lots_held: heldLots } : {}),
       expires_at: expiresAt.toISOString(),
     });
   } catch (err) {
