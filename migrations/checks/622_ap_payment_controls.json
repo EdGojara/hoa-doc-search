@@ -1,0 +1,161 @@
+{
+  "migration": "622_ap_payment_controls.sql",
+  "summary": "Payment controls on the existing AP rail. ap_payments gains who recorded it (actor_kind/actor_id/actor_name), recorded_at (database clock), payment_activity (initiated | recorded | vendor_credit | attached_existing | pre_control), recorded_via, evidence (bank_transaction_id, receipt_document_id, confirmation_ref) and recorded_on_unapproved_bill; existing rows are marked actor 'unrecorded (pre-control)' (only the new columns are written; the updated_at trigger is suspended for the marking). A BEFORE INSERT OR UPDATE trigger stamps recorded_at with the database clock; a control-aware writer (one naming its activity) must name its actor, and is refused a future payment date, a missing bank account on initiated/recorded payments and missing evidence on recorded payments; a writer released before 622 (no actor, no activity) is stamped 'unattributed' for close control AP-06 rather than refused (no stranded entries whatever the deploy order); the trigger keeps the actor immutable. ap_invoices gains autodraft_scheduled_date/_by/_at (a scheduled draft, no GL effect). gl_ap_reconcile_invoice no longer reopens a bill to 'approved' after a payment void unless the bill was approved (approved_at, approved_by_user_id or a released_for_payment record); otherwise conversion_review (opening entry) or awaiting_approval. Adds gl_ap_restore_unapproved_status (dry run by default, posts nothing) and the append-only ap_invoice_status_repairs audit table.",
+  "requires": [
+    "604_engine_remaining_writers.sql",
+    "608_ap_fee_state_and_vendor_credits.sql",
+    "610_ap_restore_and_attach_payment.sql"
+  ],
+  "preflight": [
+    {
+      "name": "604's AP reconcile function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_reconcile_invoice'",
+      "expect": 1
+    },
+    {
+      "name": "608's vendor credit column exists on ap_payments",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ap_payments' AND column_name = 'vendor_credit_id'",
+      "expect": 1
+    },
+    {
+      "name": "the ap_payments updated_at trigger exists (suspended during the marking)",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ap_payments_updated_at' AND NOT tgisinternal",
+      "expect": 1
+    },
+    {
+      "name": "the actor columns do not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ap_payments' AND column_name = 'actor_kind'",
+      "expect": 0
+    },
+    {
+      "name": "the repair table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'ap_invoice_status_repairs' AND relkind = 'r'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "ap_payments: adds actor_kind, actor_id, actor_name, recorded_at, payment_activity, recorded_via, bank_transaction_id, receipt_document_id, confirmation_ref, recorded_on_unapproved_bill; constraint ap_payments_actor_named; index idx_ap_payments_bank_transaction; trigger trg_ap_payments_payment_control.",
+    "ap_payments: every existing row gets actor_kind 'unrecorded_pre_control', actor_name 'unrecorded (pre-control)', payment_activity 'pre_control', recorded_at = created_at. No existing column changes (amount, date, method, bank account, status, notes, created_by_user_id and updated_at are unchanged). No row is added or removed.",
+    "ap_invoices: adds autodraft_scheduled_date, autodraft_scheduled_by, autodraft_scheduled_at (all NULL). No row changes.",
+    "gl_ap_reconcile_invoice replaced: a bill reopened by a payment void returns to 'approved' only with an approval; otherwise conversion_review (opening entry) or awaiting_approval.",
+    "Adds ap_invoice_status_repairs (append-only, RLS on, service_role SELECT/INSERT) and gl_ap_restore_unapproved_status (SECURITY DEFINER, service_role only, dry run by default, posts nothing)."
+  ],
+  "objects": {
+    "added": [
+      "column:ap_payments.actor_kind",
+      "column:ap_payments.actor_id",
+      "column:ap_payments.actor_name",
+      "column:ap_payments.recorded_at",
+      "column:ap_payments.payment_activity",
+      "column:ap_payments.recorded_via",
+      "column:ap_payments.bank_transaction_id",
+      "column:ap_payments.receipt_document_id",
+      "column:ap_payments.confirmation_ref",
+      "column:ap_payments.recorded_on_unapproved_bill",
+      "constraint:ap_payments.ap_payments_actor_kind_check",
+      "constraint:ap_payments.ap_payments_payment_activity_check",
+      "constraint:ap_payments.ap_payments_actor_named",
+      "index:idx_ap_payments_bank_transaction",
+      "function:ap_payments_payment_control",
+      "trigger:ap_payments.trg_ap_payments_payment_control",
+      "column:ap_invoices.autodraft_scheduled_date",
+      "column:ap_invoices.autodraft_scheduled_by",
+      "column:ap_invoices.autodraft_scheduled_at",
+      "table:ap_invoice_status_repairs",
+      "column:ap_invoice_status_repairs.id",
+      "column:ap_invoice_status_repairs.community_id",
+      "column:ap_invoice_status_repairs.invoice_id",
+      "column:ap_invoice_status_repairs.prior_status",
+      "column:ap_invoice_status_repairs.new_status",
+      "column:ap_invoice_status_repairs.actor",
+      "column:ap_invoice_status_repairs.reason",
+      "column:ap_invoice_status_repairs.evidence",
+      "column:ap_invoice_status_repairs.created_at",
+      "constraint:ap_invoice_status_repairs.ap_invoice_status_repairs_pkey",
+      "constraint:ap_invoice_status_repairs.ap_invoice_status_repairs_community_id_fkey",
+      "constraint:ap_invoice_status_repairs.ap_invoice_status_repairs_invoice_id_fkey",
+      "constraint:ap_invoice_status_repairs.ap_invoice_status_repairs_actor_check",
+      "constraint:ap_invoice_status_repairs.ap_invoice_status_repairs_reason_check",
+      "constraint:ap_invoice_status_repairs.ap_invoice_status_repairs_evidence_check",
+      "index:ap_invoice_status_repairs_pkey",
+      "index:idx_ap_invoice_status_repairs_invoice",
+      "function:ap_invoice_status_repairs_append_only",
+      "trigger:ap_invoice_status_repairs.trg_ap_invoice_status_repairs_append_only",
+      "function:gl_ap_restore_unapproved_status"
+    ],
+    "changed": [
+      "function:gl_ap_reconcile_invoice"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "ap_payments": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entry_lines",
+      "order_by": "id"
+    },
+    {
+      "table": "gl_subledger_details",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoices",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payments",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payment_applications",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_invoice_approvals",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "every payment names an actor kind (historical rows: unrecorded pre-control)",
+      "sql": "SELECT count(*)::int FROM ap_payments WHERE actor_kind IS NULL OR payment_activity IS NULL OR recorded_at IS NULL",
+      "expect": 0
+    },
+    {
+      "name": "no historical payment was attributed to anyone",
+      "sql": "SELECT count(*)::int FROM ap_payments WHERE actor_kind <> 'unrecorded_pre_control' OR actor_id IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "the payment control trigger is installed and enabled",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ap_payments_payment_control' AND tgenabled = 'O'",
+      "expect": 1
+    },
+    {
+      "name": "the updated_at trigger is enabled again",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ap_payments_updated_at' AND tgenabled = 'O'",
+      "expect": 1
+    },
+    {
+      "name": "the reconcile function reopens by the bill's real approval",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_reconcile_invoice' AND prosecdef AND prosrc LIKE '%was_approved%' AND prosrc LIKE '%awaiting_approval%'",
+      "expect": 1
+    },
+    {
+      "name": "the repair function is SECURITY DEFINER and posts nothing",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'gl_ap_restore_unapproved_status' AND prosecdef AND prosrc LIKE '%posts_nothing%' AND prosrc LIKE '%no_voided_payment%'",
+      "expect": 1
+    },
+    {
+      "name": "signed-in users cannot execute the repair",
+      "sql": "SELECT has_function_privilege('authenticated', 'gl_ap_restore_unapproved_status(uuid, text, text, jsonb, boolean)', 'EXECUTE')::int",
+      "expect": 0
+    }
+  ]
+}
