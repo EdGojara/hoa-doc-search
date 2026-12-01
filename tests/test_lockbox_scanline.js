@@ -34,6 +34,19 @@ check('"Brenda Example & Anastacio Example Jr." -> EXAMPLE', scanName('Brenda Ex
 check('"Gary & Linda Sample" -> SAMPLE (shared last name at the end)', scanName('Gary & Linda Sample') === 'SAMPLE');
 check('"Richard Testman II" -> TESTMANII', scanName('Richard Testman II') === 'TESTMANII');
 check('truncated to 12', scanName('Ann Abcdefghijklmnop') === 'ABCDEFGHIJKL');
+// Special characters (Ed 2026-12-01): letters that remain build the key; never an initial alone.
+check('"&" with first name + initial only: "Pat Q. & Lee Example" -> QEXAMPLE (never "Q")', scanName('Pat Q. & Lee Example') === 'QEXAMPLE');
+check('no "&": "Pat Q. Example Lee Example" unchanged -> QEXAMPLELEEE', scanName('Pat Q. Example Lee Example') === 'QEXAMPLELEEE');
+check('apostrophe dropped: "Sean O\'Sample" -> OSAMPLE', scanName("Sean O'Sample") === 'OSAMPLE');
+check('hyphen dropped: "Mary Test-Sample" -> TESTSAMPLE', scanName('Mary Test-Sample') === 'TESTSAMPLE');
+check('hyphen in a first name: "I-Tsun Example" -> EXAMPLE', scanName('I-Tsun Example') === 'EXAMPLE');
+check('periods dropped: "J. Example Jr." -> EXAMPLEJR', scanName('J. Example Jr.') === 'EXAMPLEJR');
+check('accents fold: "José Álvarez-Peña" -> ALVAREZPENA', scanName('José Álvarez-Peña') === 'ALVAREZPENA');
+check('"Estate of Pat Q. Example" -> QEXAMPLE (estate wording skipped)', scanName('Estate of Pat Q. Example') === 'QEXAMPLE' && scanName('The Estate of Pat Example') === 'EXAMPLE');
+check('"c/o" delivery name dropped: "Pat Example c/o Lee Other" -> EXAMPLE', scanName('Pat Example c/o Lee Other') === 'EXAMPLE' && scanName('Pat Example C/O Lee Other') === 'EXAMPLE');
+check('slash between owners still splits: "Pat Example / Lee Other" -> EXAMPLE', scanName('Pat Example / Lee Other') === 'EXAMPLE');
+check('name field is letters only, so the 50-char layout holds',
+  ['Pat Q. & Lee Example', "Sean O'Sample", 'Estate of Pat Q. Example', 'José Álvarez'].every((n) => { const s = buildScanline({ mgmt_code: '0000', association_code: '101' }, { accountNumber: '10100001', ownerName: n, amountCents: 61500 }); return s.length === 50 && /^0000 000101 0000000010100001 [A-Z0]{12} 061500 \d$/.test(s); }));
 
 console.log('\nWhich associations get a lockbox');
 check('Waterview, Lakes of Pine Forest, Still Creek Ranch, Canyon Gate: verified NewFirst lockbox', ['Waterview Estates', 'Lakes of Pine Forest', 'Still Creek Ranch', 'Canyon Gate at Cinco Ranch'].every((n) => lockboxFor(n) && /PO Box 1992/.test(lockboxFor(n).lines.join(' '))));
