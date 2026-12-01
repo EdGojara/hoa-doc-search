@@ -93,7 +93,7 @@ async function loadCommunities(){
 (async function boot(){
   try{ const cfg=await (await fetch('/api/auth/config')).json();
     if(cfg&&cfg.enabled&&window.supabase&&cfg.supabase_url&&cfg.supabase_anon_key){
-      const supa=window.supabase.createClient(cfg.supabase_url,cfg.supabase_anon_key);
+      const supa=window.supabase.createClient(cfg.supabase_url,cfg.supabase_anon_key); window.__supa=supa;
       af=async(u,o)=>{o=o||{};const h=Object.assign({},o.headers||{});try{const s=(await supa.auth.getSession()).data.session;if(s&&s.access_token)h.Authorization='Bearer '+s.access_token;}catch(_){}return fetch(u,Object.assign({},o,{headers:h}));};
     }
   }catch(_){}
@@ -160,7 +160,9 @@ async function start(){
   playHead = actx.currentTime;
 
   const wsUrl = location.origin.replace(/^http/,'ws') + '/api/claire-live/stream' + (community?('?community='+encodeURIComponent(community)):'');
-  ws = new WebSocket(wsUrl);
+  // Staff only: the access token rides as a subprotocol (a browser WebSocket cannot set headers).
+  let tok=null; try{ if(window.__supa){ const s=(await window.__supa.auth.getSession()).data.session; tok=s&&s.access_token; } }catch(_){}
+  ws = tok ? new WebSocket(wsUrl, ['claire-live', 'bearer.'+tok]) : new WebSocket(wsUrl);
   ws.onopen = ()=> setStatus('handshaking…');
   ws.onmessage = (e)=>{
     let m; try{ m=JSON.parse(e.data); }catch(_){ return; }

@@ -262,6 +262,7 @@ const CHECKS = [
   'tests/test_billing_worksheet_drafts.js',
   'tests/test_team_roster.js',
   'tests/test_claire_scope.js',
+  'tests/test_claire_voice_ws_auth.js',   // Claire voice sockets: staff-only Live, signed-in STT (2026-12-01 containment)
   'scripts/check_owner_concentration.js',
   'scripts/check_pagination.js',
   'scripts/check_posted_lines_immutable.js',
