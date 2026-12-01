@@ -1,7 +1,7 @@
 // Tests for the interfund auto-bridge math (lib/accounting/interfund.js).
 // Cross-fund entries must leave EVERY fund self-balancing. (Ed 2026-09-04.)
 const assert = require('assert');
-const { computeBridge, buildTransferLines } = require('../lib/accounting/interfund');
+const { computeBridge, buildTransferLines, partialInterfundPairs } = require('../lib/accounting/interfund');
 
 let failures = 0;
 function check(name, fn) { try { fn(); console.log('  ok  ' + name); } catch (e) { failures++; console.error('  FAIL ' + name + ' — ' + e.message); } }
@@ -126,6 +126,36 @@ check('Operating -> sub clears the other direction', () => {
 check('cross-fund transfer with no Operating side is rejected', () => {
   assert.throws(() => buildTransferLines({ from: RES_CASH, to: ADO_CASH, amountCents: 100, resolved }), /operating/i);
 });
+
+// Statement elimination pairs (presentation only): Waterview's legacy Reserve set.
+// 2805 "Due to Operating from Reserve" is tagged Operating, so the posting resolver
+// cannot bridge Reserve, but the well-formed 1800/2800 pair is still a pair.
+{
+  const funds = [{ id: 'OPR', fund_code: 'OPR', fund_name: 'Operating' }, { id: 'RES', fund_code: 'RES', fund_name: 'Reserve' }, { id: 'ADO', fund_code: 'ADO', fund_name: 'Adopt A School' }];
+  const A = (id, name, type, fund) => ({ id, account_name: name, account_type: type, fund_id: fund, is_active: true, is_summary: false });
+  const accts = [
+    A('1800', 'Due from Operating to Reserve', 'asset', 'RES'), A('1805', 'Due from Reserve to Operating', 'asset', 'OPR'),
+    A('2800', 'Due to Reserve from Operating', 'liability', 'OPR'), A('2805', 'Due to Operating from Reserve', 'liability', 'OPR'),
+    A('2005', 'Resident RefundDue to Reserve from Operating', 'liability', 'OPR'),
+    A('1810', 'Due from Adopt a School to Operating', 'asset', 'OPR'), A('2810', 'Due to Adopt a School from Operating', 'liability', 'OPR'),
+    A('1815', 'Due from Operating to Adopt a School', 'asset', 'ADO'), A('2815', 'Due to Operating from Adopt a School', 'liability', 'ADO'),
+  ];
+  check('partial pairs: Reserve 1800/2800 pairs although the four-account set is incomplete; the mis-tagged 2805 and look-alike 2005 never match', () => {
+    const p = partialInterfundPairs(funds, accts, 'OPR', ['ADO']);
+    assert.deepStrictEqual(p, [{ fund_id: 'RES', direction: 'operating_owes_fund', receivable: '1800', payable: '2800' }]);
+  });
+  check('partial pairs: a fund the posting resolver already pairs is skipped', () => {
+    assert.ok(!partialInterfundPairs(funds, accts, 'OPR', ['ADO', 'RES']).length);
+  });
+  check('partial pairs: without the skip list, a complete fund yields both pairs', () => {
+    const p = partialInterfundPairs(funds, accts, 'OPR', ['RES']);
+    assert.deepStrictEqual(p.map((x) => `${x.direction}:${x.receivable}/${x.payable}`), ['fund_owes_operating:1810/2815', 'operating_owes_fund:1815/2810']);
+  });
+  check('partial pairs: two candidates for one account = ambiguous, that pair is skipped', () => {
+    const p = partialInterfundPairs(funds, accts.concat([A('2801', 'Due to Reserve - other', 'liability', 'OPR')]), 'OPR', ['ADO']);
+    assert.strictEqual(p.length, 0);
+  });
+}
 
 if (failures) { console.error('\n' + failures + ' interfund test(s) failed.'); process.exit(1); }
 console.log('\nAll interfund tests passed.');
