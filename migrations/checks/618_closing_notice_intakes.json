@@ -1,0 +1,122 @@
+{
+  "migration": "618_closing_notice_intakes.sql",
+  "summary": "Closing notices and settlement statements emailed by title companies (mail routed to Reese) enter the existing closing pipeline: read with the Home Sales scan reading, filed as a closing packet, and a PENDING ownership change proposal made with closing_sale.proposeFromPacket (never approved here). closing_notice_intakes is the idempotency ledger: one row per email + document (document_key unique), one primary per closing (closing_key unique among primaries), exceptions carry Reese's work item, derivations record fields completed from the property record, hoa_amounts holds HOA amounts paid at closing as data only. No existing rows change.",
+  "requires": [
+    "459_ownership_transfer_single_path.sql",
+    "513_mission_control.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the intake ledger does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'closing_notice_intakes' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "the updated_at trigger function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'trusted_set_updated_at'",
+      "expect": 1
+    },
+    {
+      "name": "the tables it references exist",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relkind = 'r' AND relname IN ('email_messages', 'communities', 'properties', 'library_documents', 'ownership_change_proposals', 'work_items')",
+      "expect": 6
+    }
+  ],
+  "expected_changes": [
+    "Adds closing_notice_intakes (workpaper; service_role SELECT/INSERT/UPDATE; revoked from PUBLIC, anon and authenticated) with its unique document key, the one-primary-per-closing partial unique index, lookup indexes and the updated_at trigger.",
+    "No existing rows change; no proposal, packet, receipt or ledger row is written."
+  ],
+  "objects": {
+    "added": [
+      "column:closing_notice_intakes.id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_pkey",
+      "index:closing_notice_intakes_pkey",
+      "column:closing_notice_intakes.document_key",
+      "constraint:closing_notice_intakes.closing_notice_intakes_document_key_key",
+      "index:closing_notice_intakes_document_key_key",
+      "column:closing_notice_intakes.email_message_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_email_message_id_fkey",
+      "column:closing_notice_intakes.internet_message_id",
+      "column:closing_notice_intakes.attachment_name",
+      "column:closing_notice_intakes.attachment_sha256",
+      "column:closing_notice_intakes.document_kind",
+      "constraint:closing_notice_intakes.closing_notice_intakes_document_kind_check",
+      "column:closing_notice_intakes.community_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_community_id_fkey",
+      "column:closing_notice_intakes.property_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_property_id_fkey",
+      "column:closing_notice_intakes.closing_date",
+      "column:closing_notice_intakes.buyer_name",
+      "column:closing_notice_intakes.closing_key",
+      "column:closing_notice_intakes.role",
+      "constraint:closing_notice_intakes.closing_notice_intakes_role_check",
+      "column:closing_notice_intakes.status",
+      "constraint:closing_notice_intakes.closing_notice_intakes_status_check",
+      "column:closing_notice_intakes.outcome",
+      "column:closing_notice_intakes.reason",
+      "column:closing_notice_intakes.packet_document_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_packet_document_id_fkey",
+      "column:closing_notice_intakes.proposal_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_proposal_id_fkey",
+      "column:closing_notice_intakes.primary_intake_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_primary_intake_id_fkey",
+      "column:closing_notice_intakes.work_item_id",
+      "constraint:closing_notice_intakes.closing_notice_intakes_work_item_id_fkey",
+      "column:closing_notice_intakes.derivations",
+      "column:closing_notice_intakes.hoa_amounts",
+      "column:closing_notice_intakes.extracted",
+      "column:closing_notice_intakes.record_ownership",
+      "constraint:closing_notice_intakes.closing_notice_intakes_record_ownership_check",
+      "column:closing_notice_intakes.created_by",
+      "column:closing_notice_intakes.created_at",
+      "column:closing_notice_intakes.updated_at",
+      "constraint:closing_notice_intakes.closing_notice_intakes_check",
+      "trigger:closing_notice_intakes.trg_closing_notice_intakes_updated_at",
+      "table:closing_notice_intakes",
+      "index:ux_closing_notice_intakes_primary_closing",
+      "index:ix_closing_notice_intakes_email",
+      "index:ix_closing_notice_intakes_property",
+      "index:ix_closing_notice_intakes_packet",
+      "index:ix_closing_notice_intakes_proposal"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [
+    {
+      "table": "ownership_change_proposals",
+      "order_by": "id"
+    },
+    {
+      "table": "library_documents",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_check_receipts",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the server can write the ledger",
+      "sql": "SELECT has_table_privilege('service_role', 'closing_notice_intakes', 'INSERT')::int",
+      "expect": 1
+    },
+    {
+      "name": "signed-in users cannot read the ledger",
+      "sql": "SELECT has_table_privilege('authenticated', 'closing_notice_intakes', 'SELECT')::int",
+      "expect": 0
+    },
+    {
+      "name": "the ledger starts empty",
+      "sql": "SELECT count(*)::int FROM closing_notice_intakes",
+      "expect": 0
+    },
+    {
+      "name": "one primary per closing is enforced",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'ux_closing_notice_intakes_primary_closing' AND indexdef LIKE '%UNIQUE%'",
+      "expect": 1
+    }
+  ]
+}
