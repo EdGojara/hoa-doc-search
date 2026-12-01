@@ -413,7 +413,8 @@ t('legal hold: every payment path refuses on the server; clearing the state rest
   const ap = await AI.autopayQuote(deps(sb, st), { property_id: P1, method_kind: 'card', stripe_payment_method_id: 'pm_x', stripe_customer_id: 'cus_x', tenure_id: TEN, connected_account_id: 'acct_test_1' });
   assert.strictEqual(ap.ok, false); assert.match(ap.detail, /legal counsel/); assert.ok(!ap.cancel, 'never cancels the enrollment');
   const core = require('../lib/payments/assessment_checkout');
-  const co = await core.createAssessmentCheckout(deps(sb, st), { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'payment_link', successUrl: 'https://x/ok', cancelUrl: 'https://x/no' });
+  // Checkout is staff-test only (homeowners are refused before any gate); it still honours the hold.
+  const co = await core.createAssessmentCheckout(deps(sb, st), { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'staff_test', successUrl: 'https://x/ok', cancelUrl: 'https://x/no' });
   assert.strictEqual(co.error, 'account_with_counsel');
   assert.strictEqual(st.created.length, 0, 'nothing created at Stripe');
   // Cleared (ended) -> normal access returns.

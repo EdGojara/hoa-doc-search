@@ -92,7 +92,7 @@ console.log('lookup');
     && portal.indexOf("router.get('/balance'") < portal.indexOf("error: 'balance_not_available'")
     && portal.lastIndexOf("error: 'balance_not_available'") > portal.indexOf("router.get('/transactions'"));
   const ck = src('lib/payments/assessment_checkout.js');
-  check('every homeowner checkout (portal Pay, pay link) is refused server-side unless payments are allowed', ck.includes("return { ok: false, status: 403, error: 'online_payments_not_enabled'")
+  check('every assessment payment (portal Pay, autopay, checkout) is refused server-side unless payments are allowed', ck.includes("return { ok: false, status: 403, error: 'online_payments_not_enabled'")
     && ck.indexOf("error: 'online_payments_not_enabled'") < ck.indexOf('const amount = liveVerification'));
   // Only the demo payment-sandbox lot and the owner's live $1 verification
   // (owner-only route, fixed $1.00, refunded automatically; Ed 2026-11-27) skip
@@ -101,7 +101,10 @@ console.log('lookup');
     ck.includes('if (identity.property.payment_sandbox !== true && !liveVerification) {')
     && ck.includes('const liveVerification = initiatedBy === LIVE_VERIFICATION_INITIATOR;')
     && ck.includes("const LIVE_VERIFICATION_INITIATOR = 'live_verification';"));
-  check('the pay link shows "not available yet" for the refusal', src('server.js').includes("r.error === 'online_payments_not_enabled'"));
+  // The pay link no longer opens its own checkout (Ed 2026-12-01): it hands off to
+  // /portal/pay, whose setup refuses with the same online_payments_not_enabled gate.
+  check('the pay link hands off to /portal/pay, which applies the payments gate', src('server.js').includes("return res.redirect(302, '/portal/pay?property_id=' + encodeURIComponent(v.property_id));")
+    && src('lib/payments/assessment_intent.js').includes('const pr = await resolvePayableAssessment(deps, { propertyId, initiatedBy, testAmountCents });'));
   check('the portal hides the balance stat when the server hides the balance', src('public/portal.html').includes("balVal.closest('.stat').style.display = bal.status === 'hidden' ? 'none' : '';"));
 
   // Claire (phone and portal) quotes a balance only through the same decision.

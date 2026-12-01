@@ -400,9 +400,11 @@ router.post('/create-checkout-session', express.json({ limit: '128kb' }), async 
 // ----------------------------------------------------------------------------
 // Homeowner pays their assessment balance on the same Connect rails as amenity
 // rentals: the FULL assessment routes to the community's connected account (HOA
-// bank), never pooled. Card adds a grossed-up convenience fee routed as the
-// platform application fee; ACH carries none. The management fee is never
-// skimmed here. Crediting happens only in the webhook, after Stripe confirms the
+// bank), never pooled. The processing fee comes only from the association's
+// saved schedule (lib/payments/fee_quote.js, fail-closed) and is the platform
+// application fee. Staff test route only: homeowners never reach Checkout
+// (lib/payments/assessment_checkout.js CHECKOUT_INITIATORS). The management fee
+// is never skimmed here. Crediting happens only in the webhook, after Stripe confirms the
 // money (lib/payments/payment_lifecycle.js).
 // ============================================================================
 // Callers pass ONLY a property they have already authorized (portal session,
@@ -419,8 +421,9 @@ async function createAssessmentCheckout({ property_id, payment_method, initiated
 }
 
 // Retired 2026-09-27: it trusted community/property/amount from the request body.
-// Homeowners pay via POST /api/portal/pay/checkout (portal session); staff test
-// via POST /api/payments/test/assessment-checkout (test mode only).
+// Homeowners pay at /portal/pay (POST /api/portal/pay/setup|quote|confirm, fee
+// from lib/payments/fee_quote.js); staff test via POST
+// /api/payments/test/assessment-checkout (test mode only).
 router.post('/assessment/create-checkout', (req, res) => {
   res.status(410).json({ error: 'endpoint_retired', detail: 'Homeowners pay from the portal; staff tests use /api/payments/test/assessment-checkout.' });
 });

@@ -688,10 +688,8 @@ function remitLine(ctx) {
 }
 
 function renderPayCard(ctx) {
-  // Real online payment via the association's Stripe Connect account. The button
-  // starts a secure checkout; if online payment isn't live yet for this community
-  // the endpoint returns 503 and we fall back to mail-a-check inline (no dead
-  // link). Charges nothing until Stripe is configured + the community onboarded.
+  // Pay online opens /portal/pay (see payOnline). Shown only when the server says
+  // this association takes online payments; the mailing address always shows.
   const cid = ctx.community?.id || '';
   const pid = (ctx.property?.id) || propertyId || '';
   // Online payment off for this association (server-decided, fail-closed): no Pay
@@ -709,33 +707,20 @@ function renderPayCard(ctx) {
     </div>`;
 }
 
-// Start a secure Stripe checkout for the current balance. Degrades gracefully:
-// on 503 (Stripe not live / community not onboarded) or nothing-due, it hides the
-// button and explains, leaving the mail-a-check option. (Ed 2026-08-08.)
-async function payOnline(btn) {
-  const cid = btn.getAttribute('data-community');
+// Pay online -> /portal/pay (public/portal-pay.html), the same flow as the home
+// page's Pay now (Ed 2026-12-01). The processing fee comes only from the server's
+// quote (lib/payments/fee_quote.js, the association's saved schedule); the
+// homeowner sees the assessment, the fee and the total before authorizing. The
+// lot, owner and amount are re-decided on the server from the signed-in session.
+function payOnline(btn) {
   const pid = btn.getAttribute('data-property');
   const msg = document.getElementById('payMsg');
-  const show = (t) => { if (msg) { msg.textContent = t; msg.style.display = 'block'; } };
-  if (!cid || !pid) { show('Online payment isn’t available for this account yet. Please mail a check below.'); btn.style.display = 'none'; return; }
-  const orig = btn.textContent; btn.disabled = true; btn.textContent = 'Starting secure checkout…';
-  try {
-    const origin = location.origin;
-    // Lot, owner and amount come from the signed-in session, not the page.
-    const r = await fetch('/api/portal/pay/checkout', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-      body: JSON.stringify({ payment_method: 'ach', property_id: pid }),
-    });
-    const j = await r.json().catch(() => ({}));
-    if (r.ok && j.checkout_url) { location.href = j.checkout_url; return; }
+  if (!pid) {
+    if (msg) { msg.textContent = 'Online payment isn’t available for this account yet. Please mail a check below.'; msg.style.display = 'block'; }
     btn.style.display = 'none';
-    show(j.error === 'nothing_due'
-      ? 'Your balance is $0 — nothing to pay online.'
-      : 'Online payment isn’t available yet for your community. Please mail a check below.');
-  } catch (e) {
-    btn.disabled = false; btn.textContent = orig;
-    show('We couldn’t start checkout just now. Please try again, or mail a check below.');
+    return;
   }
+  location.href = '/portal/pay?property_id=' + encodeURIComponent(pid);
 }
 
 function bucketHtml(label, value, agedFlag) {

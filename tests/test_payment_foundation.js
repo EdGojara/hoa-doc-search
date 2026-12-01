@@ -67,11 +67,14 @@ const P1 = 'prop-1', P2 = 'prop-2', C = 'comm-1', SELLER = 'ten-seller', BUYER =
 // sandbox: true -> the lot is THE payment-sandbox lot in a demo community.
 // enabled: the association's homeowner payments are switched on (lib/portal/financial_access);
 // a real 'properly enabled' community carries the explicit switch, never just a connected account.
-function world({ tenureId = SELLER, balance = 25000, trusted = '1004384184', sandbox = false, demo = sandbox, enabled = true } = {}) {
+// Ed's PROPOSED fee schedule (2026-12-01), used here as a TEST FIXTURE only; the
+// final per-association fees are Ed's to approve and are never written by tests.
+const FEES = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
+function world({ tenureId = SELLER, balance = 25000, trusted = '1004384184', sandbox = false, demo = sandbox, enabled = true, fees = FEES } = {}) {
   return fakeSupabase({
     properties: [{ id: P1, community_id: C, street_address: sandbox ? 'DC-45-060' : '4707 Lakes of Pine Forest Ct', trusted_account_number: trusted, vantaca_account_id: '2013059', payment_sandbox: sandbox }],
     communities: [{ id: C, name: demo ? 'Drama Creek Estates' : 'Lakes of Pine Forest', slug: demo ? 'drama-creek' : 'lopf', stripe_connected_account_id: 'acct_test_1', gl_cutover_date: '2026-08-01', is_demo: demo,
-      stripe_onboarding_status: 'enabled', portal_module_config: enabled ? { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-12-01', verified_by: 'Ed Gojara', payments: true } } : {} }],
+      stripe_onboarding_status: 'enabled', portal_module_config: { ...(enabled ? { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-12-01', verified_by: 'Ed Gojara', payments: true } } : {}), ...(fees ? { payment_fees: fees } : {}) } }],
     ownership_tenures: [{ id: tenureId, community_id: C, property_id: P1, kind: 'owner', end_date: null, start_date: '2026-08-27' }],
     property_ownerships: [{ tenure_id: tenureId, contact_id: 'contact-owner', is_primary: true, start_date: '2026-08-27' }],
     v_current_owner_balance: [{ tenure_id: tenureId, balance_cents: balance }],
@@ -110,7 +113,7 @@ t('staff view-as, managers and renters cannot start a homeowner payment', () => 
 t('amount is the owner tenure balance; a caller-supplied amount is ignored', async () => {
   const sb = world({ balance: 25000 }); const st = fakeStripe();
   const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY },
-    { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'homeowner_portal', ...urls, amount_cents: 1, amountCents: 1 });
+    { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'staff_test', ...urls, amount_cents: 1, amountCents: 1 });
   assert.ok(r.ok, JSON.stringify(r));
   assert.strictEqual(r.amount_cents, 25000);
   const row = sb._db.payments.find((p) => p.fee_type === 'assessment');
@@ -129,9 +132,9 @@ t('a fixed test amount is allowed only while Stripe is in test mode', async () =
 // ---------------------------------------------------------------- identity captured server-side
 t('checkout records tenure, property, Trusted #, contact and group, and sends them to Stripe', async () => {
   const sb = world(); const st = fakeStripe();
-  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, paymentMethod: 'card', initiatedBy: 'homeowner_portal', ...urls });
+  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, paymentMethod: 'card', initiatedBy: 'staff_test', ...urls });
   const rows = sb._db.payments;
-  assert.strictEqual(rows.length, 2, 'assessment + card convenience fee');
+  assert.strictEqual(rows.length, 2, 'assessment + card processing fee');
   for (const p of rows) {
     assert.strictEqual(p.tenure_id, SELLER); assert.strictEqual(p.property_id, P1);
     assert.strictEqual(p.trusted_account_number, '1004384184'); assert.strictEqual(p.contact_id, 'contact-owner');
@@ -145,27 +148,27 @@ t('checkout records tenure, property, Trusted #, contact and group, and sends th
 });
 t('checkout refuses a lot with no current owner or no Trusted account number', async () => {
   const noOwner = world(); noOwner._db.ownership_tenures[0].end_date = '2026-09-01';
-  assert.strictEqual((await createAssessmentCheckout({ supabase: noOwner, stripeLib: fakeStripe(), key: LIVE_KEY }, { propertyId: P1, ...urls })).error, 'no_current_owner');
-  assert.strictEqual((await createAssessmentCheckout({ supabase: world({ trusted: null }), stripeLib: fakeStripe(), key: LIVE_KEY }, { propertyId: P1, ...urls })).error, 'no_trusted_account_number');
+  assert.strictEqual((await createAssessmentCheckout({ supabase: noOwner, stripeLib: fakeStripe(), key: LIVE_KEY }, { propertyId: P1, initiatedBy: 'staff_test', ...urls })).error, 'no_current_owner');
+  assert.strictEqual((await createAssessmentCheckout({ supabase: world({ trusted: null }), stripeLib: fakeStripe(), key: LIVE_KEY }, { propertyId: P1, initiatedBy: 'staff_test', ...urls })).error, 'no_trusted_account_number');
 });
 
 // ---------------------------------------------------------------- test-mode containment (mode gate)
-t('TEST key + real community: homeowner portal checkout refused, no payment rows, no Stripe session', async () => {
+t('TEST key + real community: checkout refused, no payment rows, no Stripe session', async () => {
   const sb = world(); const st = fakeStripe();
-  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: TEST_KEY }, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'homeowner_portal', ...urls });
+  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: TEST_KEY }, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'staff_test', ...urls });
   assert.strictEqual(r.ok, false); assert.strictEqual(r.error, 'test_mode_sandbox_only'); assert.strictEqual(r.status, 403);
   assert.strictEqual(sb._db.payments.length, 0, 'no payment rows'); assert.strictEqual(st.sessions.length, 0, 'no Stripe session');
 });
-t('TEST key + real community: pay link and staff $1 test route are refused too', async () => {
-  for (const [initiatedBy, extra] of [['payment_link', {}], ['staff_test', { testAmountCents: 100 }]]) {
+t('TEST key + real community: staff $1 test route is refused too', async () => {
+  for (const [initiatedBy, extra] of [['staff_test', { testAmountCents: 100 }]]) {
     const sb = world(); const st = fakeStripe();
     const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: TEST_KEY }, { propertyId: P1, paymentMethod: 'card', initiatedBy, ...urls, ...extra });
     assert.strictEqual(r.error, 'test_mode_sandbox_only', initiatedBy);
     assert.strictEqual(sb._db.payments.length + st.sessions.length, 0, `${initiatedBy}: nothing written, no session`);
   }
 });
-t('TEST key + the approved sandbox lot (demo community): portal and staff test route allowed', async () => {
-  for (const [initiatedBy, extra] of [['homeowner_portal', {}], ['staff_test', { testAmountCents: 100 }]]) {
+t('TEST key + the approved sandbox lot (demo community): staff test route allowed', async () => {
+  for (const [initiatedBy, extra] of [['staff_test', {}], ['staff_test', { testAmountCents: 100 }]]) {
     const sb = world({ sandbox: true }); const st = fakeStripe();
     const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: TEST_KEY }, { propertyId: P1, paymentMethod: 'card', initiatedBy, ...urls, ...extra });
     assert.ok(r.ok, `${initiatedBy}: ${JSON.stringify(r)}`); assert.strictEqual(st.sessions.length, 1); assert.ok(sb._db.payments.length >= 1);
@@ -173,24 +176,24 @@ t('TEST key + the approved sandbox lot (demo community): portal and staff test r
 });
 t('TEST key: a sandbox-flagged lot outside a demo community is still refused', async () => {
   const sb = world({ sandbox: true, demo: false }); const st = fakeStripe();
-  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: TEST_KEY }, { propertyId: P1, ...urls });
+  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: TEST_KEY }, { propertyId: P1, initiatedBy: 'staff_test', ...urls });
   assert.strictEqual(r.error, 'test_mode_sandbox_only'); assert.strictEqual(st.sessions.length, 0);
 });
 t('LIVE key + properly enabled real community: allowed by the mode gate (mock Stripe)', async () => {
   const sb = world(); const st = fakeStripe();
-  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'homeowner_portal', ...urls });
+  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'staff_test', ...urls });
   assert.ok(r.ok, JSON.stringify(r)); assert.strictEqual(st.sessions.length, 1);
   assert.ok(sb._db.payments.every((p) => p.livemode === true), 'rows record livemode');
 });
 t('LIVE key + a real community with a connected account but payments NOT switched on: refused, nothing written', async () => {
   const sb = world({ enabled: false }); const st = fakeStripe();
-  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'homeowner_portal', ...urls });
+  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'staff_test', ...urls });
   assert.strictEqual(r.error, 'online_payments_not_enabled'); assert.strictEqual(r.status, 403);
   assert.strictEqual(sb._db.payments.length + st.sessions.length, 0);
 });
 t('LIVE key + the sandbox lot / a demo community: refused, nothing written', async () => {
   const sb = world({ sandbox: true }); const st = fakeStripe();
-  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, ...urls });
+  const r = await createAssessmentCheckout({ supabase: sb, stripeLib: st, key: LIVE_KEY }, { propertyId: P1, initiatedBy: 'staff_test', ...urls });
   assert.strictEqual(r.error, 'sandbox_not_payable_live'); assert.strictEqual(sb._db.payments.length + st.sessions.length, 0);
 });
 t('mode gate: unconfigured key never opens a session', () => {
@@ -323,7 +326,7 @@ t('a declined card then a successful retry on the same checkout credits once, no
 
 // ---------------------------------------------------------------- 3. seller cannot receive buyer payment after transfer
 t('after a transfer, a payment credits the tenure captured at checkout, never whoever owns the lot now', async () => {
-  const sb = world({ tenureId: BUYER }); const r = await createAssessmentCheckout({ supabase: sb, stripeLib: fakeStripe(), key: LIVE_KEY }, { propertyId: P1, ...urls });
+  const sb = world({ tenureId: BUYER }); const r = await createAssessmentCheckout({ supabase: sb, stripeLib: fakeStripe(), key: LIVE_KEY }, { propertyId: P1, initiatedBy: 'staff_test', ...urls });
   assert.strictEqual(sb._db.payments[0].tenure_id, BUYER, 'a checkout after the sale belongs to the buyer');
   const st = fakeStore({ tenureId: SELLER }); // a checkout the SELLER started before the sale
   await run(st, ev('evt_10', 'checkout.session.completed', sess('unpaid')));
