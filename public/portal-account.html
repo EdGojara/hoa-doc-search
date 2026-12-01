@@ -635,6 +635,8 @@ function renderDocs(d) {
   if (d.statement_available) {
     html += '<p>Download a statement of your account as of today, with a payment coupon.</p>'
       + '<a class="link-btn" id="statementLink" href="/api/portal/account/statement?property_id=' + pid + '">Download statement (PDF)</a>';
+  } else if (!(d.payments && d.payments.legal_hold)) {
+    html += '<p id="statementOffice">A statement for this account is not available to download yet. Email <a href="mailto:info@bedrocktx.com">info@bedrocktx.com</a> and we will send one.</p>';
   }
   const rc = d.receipts;
   if (Array.isArray(rc) && rc.length) {
