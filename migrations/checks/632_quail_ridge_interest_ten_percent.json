@@ -1,0 +1,83 @@
+{
+  "migration": "632_quail_ridge_interest_ten_percent.sql",
+  "summary": "Quail Ridge interest rate 12% -> 10% per annum (Ed 2026-12-01: \"everyone should be 10%\"). One row updated in place; the 628 authority is kept as previous_authority; grace, effective date, cutoff and everything else unchanged. The other four interest rows are unchanged. Changes no journal entry, ledger row or balance.",
+  "requires": [
+    "628_lopf_quail_ridge_native_interest.sql"
+  ],
+  "preflight": [
+    {
+      "name": "Quail Ridge interest row is at 12% (the 628 row) with 30-day grace from 8/1/2026",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000005' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'rate_bps' = '1200' AND settings->>'grace_days' = '30' AND settings->>'effective_from' = '2026-08-01' AND settings->>'calc_cutoff' = 'prior_month_end' AND settings->>'authority' = 'Ed Gojara 2026-12-01: \"For Quail Ridge, prepare the interest runs at the documented 12% annual rate beginning August 1, 2026.\" Grace 30 days: First Amendment (1995) 5(h).'",
+      "expect": 1
+    },
+    {
+      "name": "no Quail Ridge interest run has been prepared or posted",
+      "sql": "SELECT count(*)::int FROM accounting_runs WHERE community_id = 'a0000000-0000-4000-8000-000000000005' AND process = 'interest'",
+      "expect": 0
+    },
+    {
+      "name": "exactly five interest rows exist",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE process = 'interest'",
+      "expect": 5
+    }
+  ],
+  "expected_changes": [
+    "The Quail Ridge interest row is UPDATED in place (net 0 rows): rate_bps 1200 -> 1000, authority = Ed's 12/1 words, previous_authority = the 628 text; every other setting unchanged.",
+    "The Waterview, Lakes of Pine Forest, Canyon Gate and Still Creek interest rows are unchanged.",
+    "No journal entry, ledger row or balance changes."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "community_accounting_automation": 0,
+    "accounting_runs": 0,
+    "journal_entries": 0,
+    "homeowner_transactions": 0
+  },
+  "protected": [
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "Quail Ridge: 10%, Ed's words recorded, the 12% authority kept as previous_authority",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000005' AND process = 'interest' AND enabled AND NOT auto_post AND settings->>'rate_bps' = '1000' AND settings->>'authority' LIKE 'Ed Gojara 2026-12-01: \"everyone should be 10%\"%' AND settings->>'previous_authority' = 'Ed Gojara 2026-12-01: \"For Quail Ridge, prepare the interest runs at the documented 12% annual rate beginning August 1, 2026.\" Grace 30 days: First Amendment (1995) 5(h).'",
+      "expect": 1
+    },
+    {
+      "name": "Quail Ridge: every other setting unchanged",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000005' AND process = 'interest' AND (settings - 'rate_bps' - 'authority' - 'previous_authority') = '{\"grace_days\":30,\"calc_cutoff\":\"prior_month_end\",\"effective_from\":\"2026-08-01\",\"due_offset_days\":0,\"income_account_number\":\"4030\"}'::jsonb",
+      "expect": 1
+    },
+    {
+      "name": "Waterview interest row unchanged (exact settings, enabled, never auto-posting)",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000001' AND process = 'interest' AND enabled AND NOT auto_post AND settings = '{\"rate_bps\":1000,\"authority\":\"Declaration 6.11 (2004): 10% per annum on assessments unpaid 30 days after the due date\",\"grace_days\":30,\"calc_cutoff\":\"prior_month_end\",\"due_offset_days\":0,\"income_account_number\":\"4030\"}'::jsonb",
+      "expect": 1
+    },
+    {
+      "name": "Lakes of Pine Forest interest row unchanged (exact settings, enabled, never auto-posting)",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000002' AND process = 'interest' AND enabled AND NOT auto_post AND settings = '{\"rate_bps\":1000,\"authority\":\"Ed Gojara 2026-12-01: \\\"For LOPF, prepare the interest runs using the historically established 10% annual rate with no grace period.\\\"\",\"grace_days\":0,\"calc_cutoff\":\"prior_month_end\",\"due_offset_days\":0,\"income_account_number\":\"4030\"}'::jsonb",
+      "expect": 1
+    },
+    {
+      "name": "Canyon Gate interest row unchanged (exact settings, enabled, never auto-posting)",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000003' AND process = 'interest' AND enabled AND NOT auto_post AND settings = '{\"rate_bps\":1000,\"grace_days\":30,\"calc_cutoff\":\"prior_month_end\",\"due_offset_days\":0,\"calc_cutoff_authority\":\"Ed Gojara 2026-12-01: standardize on eligible assessment principal as of the preceding month-end, regardless of the execution date; rate and grace unchanged\",\"income_account_number\":\"4030\"}'::jsonb",
+      "expect": 1
+    },
+    {
+      "name": "Still Creek interest row unchanged (exact settings, enabled, never auto-posting)",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE community_id = 'a0000000-0000-4000-8000-000000000006' AND process = 'interest' AND enabled AND NOT auto_post AND settings = '{\"rate_bps\":1000,\"authority\":\"Ed Gojara 2026-11-28: 10% per annum confirmed (Vantaca history: monthly 10%/12 on assessment principal). Declaration Art. XIV.E.2: Assessments unpaid 30 days after the due date bear interest from the due date at the lesser of 18% or the maximum non-usurious rate\",\"grace_days\":30,\"calc_cutoff\":\"prior_month_end\",\"due_offset_days\":0,\"calc_cutoff_authority\":\"Ed Gojara 2026-12-01: standardize on eligible assessment principal as of the preceding month-end, regardless of the execution date; rate and grace unchanged\",\"income_account_number\":\"4030\",\"closing_charge_sources\":[\"conversion_builder\",\"transfer_proration\"]}'::jsonb",
+      "expect": 1
+    },
+    {
+      "name": "every interest row is at 10%",
+      "sql": "SELECT count(*)::int FROM community_accounting_automation WHERE process = 'interest' AND settings->>'rate_bps' IS DISTINCT FROM '1000'",
+      "expect": 0
+    }
+  ]
+}
