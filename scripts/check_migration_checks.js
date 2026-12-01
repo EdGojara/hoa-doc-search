@@ -120,6 +120,9 @@ function fullCatalogWant(rawSql) {
   }
   for (const m of sql.matchAll(/CREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\s+([a-z_][a-z0-9_]*)[\s\S]*?\bON\s+(?:public\.)?([a-z_][a-z0-9_]*)/gi)) want.push(`trigger:${m[2].toLowerCase()}.${m[1].toLowerCase()}`);
   for (const m of rawSql.replace(/--[^\n]*/g, '').matchAll(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(/gi)) want.push(`function:${m[1].toLowerCase()}`);
+  // CREATE TYPE / CREATE DOMAIN -> type:<name> (the apply-time catalog lists enum, domain and composite types since
+  // 2026-12-01; read from the raw SQL because 631 creates its enum inside a DO block).
+  for (const m of rawSql.replace(/--[^\n]*/g, '').matchAll(/CREATE\s+(?:TYPE|DOMAIN)\s+(?:public\.)?([a-z_][a-z0-9_]*)\s+AS\b/gi)) want.push(`type:${m[1].toLowerCase()}`);
   return [...new Set(want)];
 }
 for (const f of files.filter((x) => Number(x.slice(0, 3)) >= FULL_FROM)) {
