@@ -530,6 +530,7 @@ const CHECKS = [
   'tests/test_expense_subledgers.js',        // accrued / prepaid expense subsidiary ledgers (Ed 2026-11-29, migration 609)
   'tests/test_recognition_schedule_standing.js', // Kat approves supported draft recognition schedules under standing authority (Ed 2026-11-29)
   'tests/test_ap_restore.js',               // restore a bill voided in error; attach a payment already in the GL (migration 610)
+  'tests/test_ap_recode_keeps_status.js',   // a re-code keeps the bill's status: the replacement accrual sets it back in the engine (2026-11-30)
   'tests/test_gl_activity.js',               // one reporting source + cross-report consistency to the cent (Ed 2026-11-29)
   'tests/test_offset_recorded.js',           // an offset entry no longer records a bank line; autodraft cash account from the bank line (2026-11-29)
   'tests/test_ap_payment_void.js',           // ACH/autodraft payment void through the engine (2026-11-29)

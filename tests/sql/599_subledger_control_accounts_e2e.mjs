@@ -34,13 +34,14 @@ const F7 = '608_ap_fee_state_and_vendor_credits.sql';
 const F8 = '609_expense_subledgers.sql';
 const F9 = '610_ap_restore_and_attach_payment.sql';
 const F10 = '612_recognition_engine_definer.sql';
+const F11 = '620_ap_recode_status_repair.sql';
 
 let pass = 0, fail = 0;
 const check = (name, cond, extra = '') => { if (cond) { pass++; console.log('PASS ', name); } else { fail++; console.log('FAIL ', name, extra); } };
 const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm599-e2e-'));
 fs.mkdirSync(path.join(dir, 'checks'));
-for (const f of [F1, F2, F3, F5, F4, F6, F7, F8, F9, F10]) {
+for (const f of [F1, F2, F3, F5, F4, F6, F7, F8, F9, F10, F11]) {
   fs.writeFileSync(path.join(dir, f), lf(`${REPO}/migrations/${f}`));
   fs.writeFileSync(path.join(dir, 'checks', f.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${f.replace('.sql', '.json')}`));
 }
@@ -570,6 +571,195 @@ check('603 apply: applied and verified through the tool', plan603.status === 're
   check('612: its reversal as service_role mirrors the detail (unamortized back to 600.00)', !!rv && await sbal() === 60000);
   let direct = null; try { await asService(`INSERT INTO gl_subledger_details (community_id, journal_entry_id, journal_entry_line_id, account_id, position, kind, recognition_schedule_id, amount_cents, created_by) SELECT community_id, journal_entry_id, journal_entry_line_id, account_id, position, kind, recognition_schedule_id, amount_cents, 'x' FROM gl_subledger_details WHERE recognition_schedule_id = $1 LIMIT 1`, [sch]); } catch (e) { direct = e.message; }
   check('612: service_role still cannot write gl_subledger_details directly', /permission denied|only through|engine/.test(direct || ''), direct);
+}
+
+// ---- 620: a re-code keeps the bill's status (the route's engine payload), and the repair of bills a re-code left voided
+// (Canyon Gate 11/30: the reversal voided the unpaid bill; the replacement posted; the bill stayed voided). Synthetic data.
+{
+  const { keptInvoiceState } = require(`${REPO}/lib/accounting/correct_entry.js`);
+  await db.exec(`ALTER TABLE ap_invoices ADD COLUMN IF NOT EXISTS coded_gl_account_id uuid; ALTER TABLE ap_invoices ADD COLUMN IF NOT EXISTS updated_at timestamptz;`);
+  const C = A_[CG];
+  const exp = async (n) => (await q1(`INSERT INTO chart_of_accounts (community_id, account_number) VALUES ($1, $2) RETURNING id`, [CG, n])).id;
+  const E5260 = await exp('5260'); const E5905 = await exp('5905');
+  const VEN = (await q1(`INSERT INTO vendors (name) VALUES ('Decor vendor (e2e 620)') RETURNING id`)).id;
+  const cgPost = (o) => post({ community_id: CG, period_id: perCG, posting_date: '2026-11-23', ...o });
+  // the accrual exactly as lib/ap/intake.js postAccrualForInvoice hands it to the engine (ap_link_posting appends the link)
+  const accrual = (id, acct, total, invoiceSet) => cgPost({ source_module: 'ap_invoice', source_reference: id,
+    lines: [{ account_id: acct, debit_cents: total }, { account_id: C[2000], credit_cents: total, ap_invoice_id: id }],
+    ap: { updates: [...(invoiceSet ? [{ table: 'ap_invoices', id, set: invoiceSet }] : []), { table: 'ap_invoices', id, set: { posting_journal_entry_id: '$JE' } }] } });
+  const newBill = async (total, acct = E5260, status = 'awaiting_approval') => {
+    const id = (await q1(`SELECT gen_random_uuid() AS id`)).id;
+    await cgPost({ source_module: 'ap_invoice', source_reference: id, lines: [{ account_id: acct, debit_cents: total }, { account_id: C[2000], credit_cents: total, ap_invoice_id: id }],
+      ap: { inserts: [{ table: 'ap_invoices', row: { id, community_id: CG, vendor_id: VEN, total_cents: total, status, invoice_date: '2026-11-23', coded_gl_account_id: acct } }], updates: [{ table: 'ap_invoices', id, set: { posting_journal_entry_id: '$JE' } }] } });
+    return id;
+  };
+  const bill = async (id) => q1(`SELECT * FROM ap_invoices WHERE id = $1`, [id]);
+  const voidIt = async (je, reason) => q1(`SELECT gl_void_entry($1, $2, '2026-11-23', $3, $4) AS r`, [je, reason, perCG, `V-${++refN}`]);
+  // the route: read the bill, capture its state, reverse the live accrual, post the replacement with that state
+  const recode = async (id, acct, prevLabel, opts = {}) => {
+    const inv = await bill(id);
+    const keep = opts.oldBehaviour ? null : keptInvoiceState(inv, { coded_gl_account_id: acct });
+    await voidIt(inv.posting_journal_entry_id, `${opts.line ? 'Line 1 re-coded' : 'Re-coded'} ${prevLabel} -> new by staff: test`);
+    return (await accrual(id, acct, Number(inv.total_cents), keep)).entry.id;
+  };
+  const gl = async (acct) => Number((await q1(`SELECT coalesce(sum(l.debit_cents - l.credit_cents), 0)::bigint AS s FROM journal_entry_lines l JOIN journal_entries j ON j.id = l.journal_entry_id WHERE l.account_id = $1 AND j.status IN ('posted', 'voided')`, [acct])).s);
+  const liveAccruals = async (id) => (await db.query(`SELECT j.id FROM journal_entries j WHERE j.source_module = 'ap_invoice' AND j.source_reference = $1 AND j.status = 'posted'`, [id])).rows;
+  // AP subsidiary ledger vs GL: open unpaid bills (status not voided/paid), the payable detail, and the 2000 control balance
+  const tie = async () => ({
+    open: Number((await q1(`SELECT coalesce(sum(total_cents - amount_paid_cents), 0)::bigint AS s FROM ap_invoices WHERE community_id = $1 AND status NOT IN ('voided', 'paid') AND posting_journal_entry_id IS NOT NULL`, [CG])).s),
+    detail: -Number((await q1(`SELECT coalesce(sum(amount_cents), 0)::bigint AS s FROM gl_subledger_details WHERE community_id = $1 AND position = 'payable'`, [CG])).s),
+    gl: -(await gl(C[2000])),
+  });
+  const tied = (t) => t.open === t.gl && t.detail === t.gl;
+  const snap = async () => ({ je: Number((await q1(`SELECT count(*)::int AS n FROM journal_entries WHERE community_id = $1`, [CG])).n), lines: Number((await q1(`SELECT count(*)::int AS n FROM journal_entry_lines l JOIN journal_entries j ON j.id = l.journal_entry_id WHERE j.community_id = $1`, [CG])).n),
+    details: Number((await q1(`SELECT count(*)::int AS n FROM gl_subledger_details WHERE community_id = $1`, [CG])).n), e5260: await gl(E5260), e5905: await gl(E5905), ap: await gl(C[2000]) });
+
+  // 1) the fixed re-code: posted, unpaid bill re-coded 5260 -> 5905 stays awaiting approval
+  const b1 = await newBill(100000);
+  const orig1 = (await bill(b1)).posting_journal_entry_id;
+  const rep1 = await recode(b1, E5905, '5260');
+  let b = await bill(b1);
+  check('620 re-code: the bill stays awaiting approval, void fields clear, header account 5905, linked to the replacement',
+    b.status === 'awaiting_approval' && b.voided_at === null && b.voided_reason === null && b.coded_gl_account_id === E5905 && b.posting_journal_entry_id === rep1, JSON.stringify(b));
+  const o1 = await q1(`SELECT status, void_reversal_je_id FROM journal_entries WHERE id = $1`, [orig1]);
+  const lr = await liveAccruals(b1);
+  check('620 re-code: exactly one live accrual (the replacement, Dr 5905 / Cr 2000); the original voided and reversed',
+    lr.length === 1 && lr[0].id === rep1 && net(await lines(rep1), '5905') === 100000 && net(await lines(rep1), '2000') === -100000
+    && o1.status === 'voided' && !!(await q1(`SELECT 1 AS ok FROM journal_entries WHERE id = $1 AND reverses_je_id = $2 AND status = 'posted'`, [o1.void_reversal_je_id, orig1])));
+  check('620 re-code: 5260 nets to zero, 5905 carries the bill', await gl(E5260) === 0 && await gl(E5905) === 100000);
+  let t = await tie();
+  check('620 re-code: AP subledger ties to the GL (open bills = payable detail = 2000)', tied(t) && t.gl === 100000, JSON.stringify(t));
+  // 2) repeating a re-code is safe (back and forth, then again)
+  await recode(b1, E5260, '5905'); await recode(b1, E5905, '5260');
+  b = await bill(b1);
+  t = await tie();
+  check('620 re-code repeated: still awaiting approval, one live accrual on 5905, AP tied, nothing doubled',
+    b.status === 'awaiting_approval' && (await liveAccruals(b1)).length === 1 && await gl(E5905) === 100000 && await gl(E5260) === 0 && tied(t) && t.gl === 100000, JSON.stringify({ b: b.status, t }));
+  // an approved bill keeps "approved"
+  const b1a = await newBill(5000, E5260, 'approved');
+  await recode(b1a, E5905, '5260');
+  check('620 re-code: an approved bill stays approved', (await bill(b1a)).status === 'approved');
+  check('620 re-code: a direct status write is still refused by the control-account guard', /control_account/.test(await tryErr(`UPDATE ap_invoices SET status = 'voided' WHERE id = '${b1}'`) || ''));
+  check('620 re-code: the route header update (account, no posting pointer) is accepted by the guard on a posted bill', (await tryErr(`UPDATE ap_invoices SET coded_gl_account_id = '${E5905}', updated_at = now() WHERE id = '${b1}'`)) === null);
+  check('620 (the old route): the same update WITH posting_journal_entry_id = null is refused, losing the header account change with it', /control_account/.test(await tryErr(`UPDATE ap_invoices SET coded_gl_account_id = '${E5260}', posting_journal_entry_id = NULL WHERE id = '${b1}'`) || '') && (await bill(b1)).coded_gl_account_id === E5905);
+
+  // ---- permanent regression: the invoice-level and the line-level account change, as the routes do them (api/ap.js)
+  {
+    await db.exec(`ALTER TABLE ap_invoice_lines ADD COLUMN IF NOT EXISTS gl_account_id uuid; ALTER TABLE ap_invoice_lines ADD COLUMN IF NOT EXISTS line_number int;`);
+    const E5770 = await exp('5770');
+    const postingAccounts = async (je) => (await db.query(`SELECT l.account_id, l.debit_cents FROM journal_entry_lines l WHERE l.journal_entry_id = $1 AND l.debit_cents > 0 ORDER BY l.account_id, l.debit_cents`, [je])).rows.map((r) => `${r.account_id}:${r.debit_cents}`).join(',');
+    const lineAccounts = async (id) => (await db.query(`SELECT gl_account_id, amount_cents FROM ap_invoice_lines WHERE invoice_id = $1 ORDER BY gl_account_id, amount_cents`, [id])).rows.map((r) => `${r.gl_account_id}:${r.amount_cents}`).join(',');
+    // the split accrual exactly as postSplitAccrual builds it: one debit per line, Cr AP for the total
+    const splitAccrual = async (id, keep) => {
+      const ls = (await db.query(`SELECT gl_account_id, amount_cents FROM ap_invoice_lines WHERE invoice_id = $1 ORDER BY line_number`, [id])).rows;
+      const total = ls.reduce((t, l) => t + Number(l.amount_cents), 0);
+      return (await cgPost({ source_module: 'ap_invoice', source_reference: id, lines: [...ls.map((l) => ({ account_id: l.gl_account_id, debit_cents: Number(l.amount_cents) })), { account_id: C[2000], credit_cents: total, ap_invoice_id: id }],
+        ap: { updates: [...(keep ? [{ table: 'ap_invoices', id, set: keep }] : []), { table: 'ap_invoices', id, set: { posting_journal_entry_id: '$JE' } }] } })).entry.id;
+    };
+    // invoice level (POST /invoices/:id/code): header + every line to the new account, reverse, replacement carries the state
+    const invoiceRecode = async (id, acct) => {
+      const inv = await bill(id);
+      const keep = keptInvoiceState(inv, { coded_gl_account_id: acct });
+      await voidIt(inv.posting_journal_entry_id, 'Re-coded old -> new by staff: regression');
+      await db.query(`UPDATE ap_invoice_lines SET gl_account_id = $2 WHERE invoice_id = $1`, [id, acct]);
+      return (await accrual(id, acct, Number(inv.total_cents), keep)).entry.id;
+    };
+    // line level (POST /invoices/:id/lines/:lineId/code): one line changes, header = the biggest line, split re-posted
+    const lineRecode = async (id, lineNo, acct) => {
+      const inv = await bill(id);
+      await db.query(`UPDATE ap_invoice_lines SET gl_account_id = $3 WHERE invoice_id = $1 AND line_number = $2`, [id, lineNo, acct]);
+      const big = (await q1(`SELECT gl_account_id FROM ap_invoice_lines WHERE invoice_id = $1 ORDER BY amount_cents DESC LIMIT 1`, [id])).gl_account_id;
+      const keep = keptInvoiceState(inv, { coded_gl_account_id: big });
+      await voidIt(inv.posting_journal_entry_id, `Line ${lineNo} re-coded old -> new by staff: regression`);
+      return splitAccrual(id, keep);
+    };
+    // invoice level, on an unpaid single-line bill
+    const bI = await newBill(42000);
+    await db.query(`INSERT INTO ap_invoice_lines (invoice_id, line_number, amount_cents, gl_account_id) VALUES ($1, 1, 42000, $2)`, [bI, E5260]);
+    for (const [step, acct] of [['once', E5905], ['repeated', E5260], ['back again', E5905]]) {
+      const je = await invoiceRecode(bI, acct);
+      const x = await bill(bI); const tt = await tie();
+      check(`regression, invoice-level change (${step}): status kept, exactly one live accrual, header and line accounts match the posting, AP = GL 2000`,
+        x.status === 'awaiting_approval' && x.voided_at === null && x.posting_journal_entry_id === je && (await liveAccruals(bI)).length === 1
+        && x.coded_gl_account_id === acct && (await postingAccounts(je)) === `${acct}:42000` && (await lineAccounts(bI)) === `${acct}:42000` && tied(tt), JSON.stringify({ x, tt }));
+    }
+    // line level, on an unpaid two-line bill (600.00 on 5260 + 400.00 on 5770); change line 2, repeat, change line 1
+    const bL = (await q1(`SELECT gen_random_uuid() AS id`)).id;
+    await db.query(`INSERT INTO ap_invoice_lines (invoice_id, line_number, amount_cents, gl_account_id) VALUES ($1, 1, 60000, $2), ($1, 2, 40000, $3)`, [bL, E5260, E5770]);
+    await cgPost({ source_module: 'ap_invoice', source_reference: bL, lines: [{ account_id: E5260, debit_cents: 60000 }, { account_id: E5770, debit_cents: 40000 }, { account_id: C[2000], credit_cents: 100000, ap_invoice_id: bL }],
+      ap: { inserts: [{ table: 'ap_invoices', row: { id: bL, community_id: CG, vendor_id: VEN, total_cents: 100000, status: 'awaiting_approval', invoice_date: '2026-11-23', coded_gl_account_id: E5260 } }], updates: [{ table: 'ap_invoices', id: bL, set: { posting_journal_entry_id: '$JE' } }] } });
+    for (const [step, lineNo, acct, header] of [['line 2 changed', 2, E5905, E5260], ['line 2 changed again (repeat)', 2, E5905, E5260], ['line 1 changed', 1, E5905, E5905]]) {
+      const je = await lineRecode(bL, lineNo, acct);
+      const x = await bill(bL); const tt = await tie();
+      check(`regression, line-level change (${step}): status kept, exactly one live accrual, header = biggest line, line accounts = the posting, AP = GL 2000`,
+        x.status === 'awaiting_approval' && x.voided_at === null && x.posting_journal_entry_id === je && (await liveAccruals(bL)).length === 1
+        && x.coded_gl_account_id === header && (await postingAccounts(je)) === (await lineAccounts(bL)) && tied(tt), JSON.stringify({ x, tt, p: await postingAccounts(je), l: await lineAccounts(bL) }));
+    }
+    check('regression: the expense balances carry each bill once (5260, 5770, 5905 net of every reversal)',
+      await gl(E5770) === 0 && await gl(E5260) === 0 && await gl(E5905) === 100000 + 5000 + 42000 + 100000, JSON.stringify({ e5260: await gl(E5260), e5770: await gl(E5770), e5905: await gl(E5905) }));
+  }
+  // 3) the defect as production has it (the old route): the bill left voided with a live replacement
+  const b2 = await newBill(100000);
+  const orig2 = (await bill(b2)).posting_journal_entry_id;
+  const rep2 = await recode(b2, E5905, '5260', { oldBehaviour: true });
+  b = await bill(b2);
+  t = await tie();
+  check('620 (before): the old re-code leaves the bill voided with its replacement live, and the open bills fall short of the GL',
+    b.status === 'voided' && /^Re-coded /.test(b.voided_reason) && b.posting_journal_entry_id === rep2 && t.open === t.gl - 100000 && t.detail === t.gl, JSON.stringify({ s: b.status, t }));
+  const b3 = await newBill(62785); const rep3 = await recode(b3, E5905, '5260', { oldBehaviour: true, line: true });
+  // apply 620 through the tool
+  const plan620 = await A.planMigration({ ...ctx, filename: F11 });
+  const r620 = await A.applyMigration({ ...ctx, planToken: plan620.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+  if (process.argv.includes('--print-objects')) console.log('OBJ620', JSON.stringify(r620.detail && r620.detail.objects));
+  check('620 apply: applied and verified through the tool (no rows change)', plan620.status === 'ready' && r620.status === 'applied', JSON.stringify({ s: plan620.status, p: plan620.preflight, e: plan620.error, r: r620.status, re: r620.error, d: r620.detail && r620.detail.problems }).slice(0, 2500));
+  const repair = (id, dry = false, actor = 'ai-team:coordinator') => q1(`SELECT gl_ap_restore_recoded_status($1, $2, $3, $4::jsonb, $5) AS r`, [id, actor, 'Re-code left the bill voided; books already correct', JSON.stringify({ authorization: 'owner chat 2026-11-30 (e2e)' }), dry]);
+  const refusal = async (id) => { try { await repair(id); return null; } catch (e) { return e.message; } };
+
+  const s0 = await snap(); const rest0 = Number((await q1(`SELECT count(*)::int AS n FROM ap_invoice_restorations`)).n);
+  const dry = (await repair(b2, true)).r;
+  const s1 = await snap();
+  check('620 dry run: passes, writes nothing (bill still voided, no restoration, no entry)',
+    dry.ok && dry.dry_run && (await bill(b2)).status === 'voided' && JSON.stringify(s0) === JSON.stringify(s1) && Number((await q1(`SELECT count(*)::int AS n FROM ap_invoice_restorations`)).n) === rest0, JSON.stringify(dry).slice(0, 400));
+  const done = (await repair(b2)).r;
+  const s2 = await snap();
+  b = await bill(b2);
+  t = await tie();
+  check('620 repair: the bill is awaiting approval, void fields cleared, header account follows the posting (5905)',
+    done.ok && b.status === 'awaiting_approval' && b.voided_at === null && b.voided_reason === null && b.coded_gl_account_id === E5905 && b.posting_journal_entry_id === rep2, JSON.stringify(b));
+  check('620 repair: posts NO journal entry (entries, lines, detail, 5260, 5905 and 2000 balances unchanged)', JSON.stringify(s1) === JSON.stringify(s2), JSON.stringify({ s1, s2 }));
+  const rr = await q1(`SELECT * FROM ap_invoice_restorations WHERE invoice_id = $1`, [b2]);
+  check('620 repair: recorded in ap_invoice_restorations (actor, reason, the replacement, the voided original, evidence: posts nothing)',
+    rr && rr.actor === 'ai-team:coordinator' && rr.restoring_journal_entry_id === rep2 && rr.voided_journal_entry_id === orig2 && rr.evidence.posts_nothing === true && rr.evidence.kind === 'recode_status_repair' && /^Re-coded /.test(rr.voided_reason));
+  check('620 repair: a line re-code is repaired the same way', (await repair(b3)).r.ok && (await bill(b3)).status === 'awaiting_approval' && (await bill(b3)).posting_journal_entry_id === rep3);
+  t = await tie();
+  check('620 repair: with both bills repaired the AP subledger ties to the GL (open bills = payable detail = 2000)', tied(t), JSON.stringify(t));
+  // refusal cases
+  const bPaid = await newBill(15000); await recode(bPaid, E5905, '5260', { oldBehaviour: true });
+  await cgPost({ source_module: 'ap_invoice', lines: [{ account_id: E5905, debit_cents: 1 }, { account_id: C[2000], credit_cents: 1, ap_invoice_id: bPaid }], ap: { updates: [{ table: 'ap_invoices', id: bPaid, set: { amount_paid_cents: 500 } }] } });
+  const bApplied = await newBill(16000); await recode(bApplied, E5905, '5260', { oldBehaviour: true });
+  const pay = (await q1(`INSERT INTO ap_payments (community_id, vendor_id, amount_cents, payment_date, status) VALUES ($1, $2, 16000, '2026-11-24', 'issued') RETURNING id`, [CG, VEN])).id;
+  await db.query(`INSERT INTO ap_payment_applications (payment_id, invoice_id, applied_cents) VALUES ($1, $2, 16000)`, [pay, bApplied]);
+  const bVoidPost = await newBill(17000); await voidIt((await bill(bVoidPost)).posting_journal_entry_id, 'Re-coded 5260 -> 5905 by staff: replacement never posted');
+  const bDup = await newBill(18000); await cgPost({ source_module: 'ap_invoice', lines: [{ account_id: E5905, debit_cents: 1 }, { account_id: C[2000], credit_cents: 1, ap_invoice_id: bDup }], ap: { updates: [{ table: 'ap_invoices', id: bDup, set: { status: 'voided', voided_reason: 'Duplicate' } }] } });
+  const bTwo = await newBill(19000); await recode(bTwo, E5905, '5260', { oldBehaviour: true }); await accrual(bTwo, E5905, 19000);
+  const bAmt = await newBill(20000); await recode(bAmt, E5905, '5260', { oldBehaviour: true });
+  await cgPost({ source_module: 'ap_invoice', lines: [{ account_id: E5905, debit_cents: 1 }, { account_id: C[2000], credit_cents: 1, ap_invoice_id: bAmt }], ap: { updates: [{ table: 'ap_invoices', id: bAmt, set: { total_cents: 20001 } }] } });
+
+  const s3 = await snap();
+  check('620 repair again: refused (no longer voided)', /not_voided/.test(await refusal(b2) || ''));
+  check('620 refuses a bill with a paid amount', /paid/.test(await refusal(bPaid) || ''));
+  check('620 refuses a bill with a payment applied', /paid/.test(await refusal(bApplied) || ''));
+  check('620 refuses a bill whose posting is voided', /posting_not_live/.test(await refusal(bVoidPost) || ''));
+  check('620 refuses a bill not voided by a re-code', /not_a_recode/.test(await refusal(bDup) || ''));
+  check('620 refuses a bill with two live accruals', /not_one_accrual/.test(await refusal(bTwo) || ''));
+  check('620 refuses a bill whose total differs from its posting', /amount_mismatch/.test(await refusal(bAmt) || ''));
+  check('620 refuses without an actor, reason or evidence', /required/.test(await tryErr(`SELECT gl_ap_restore_recoded_status('${bPaid}', '', 'reason long enough', '{"a":1}'::jsonb, false)`) || '')
+    && /required/.test(await tryErr(`SELECT gl_ap_restore_recoded_status('${bPaid}', 'x', 'short', '{"a":1}'::jsonb, false)`) || '')
+    && /required/.test(await tryErr(`SELECT gl_ap_restore_recoded_status('${bPaid}', 'x', 'reason long enough', '{}'::jsonb, false)`) || ''));
+  check('620 refusals post nothing', JSON.stringify(await snap()) === JSON.stringify(s3));
+  await db.exec('SET ROLE authenticated');
+  let denied = null; try { await db.query(`SELECT gl_ap_restore_recoded_status($1, 'x', 'reason long enough', '{"a":1}'::jsonb, true)`, [b3]); } catch (e) { denied = e.message; } finally { await db.exec('RESET ROLE'); }
+  check('620: a signed-in user cannot execute the repair', /permission denied/.test(denied || ''), denied);
 }
 
 // The production smoke harness (scripts/smoke_engine_paths.sql) runs in this world too, so it is known to
