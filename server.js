@@ -1598,15 +1598,15 @@ app.use('/api/builder-applications', builderApplicationsRouter);
 // ARC fees + key fobs + builder review fees tomorrow. Per project_payment_rails.md
 // anti-commingling rule: HOA-side fees route to per-HOA connected accounts;
 // Bedrock platform fees stay on the platform. Webhook handler uses raw body.
-const { router: paymentsRouter, createAssessmentCheckout } = require('./api/payments');
+const { router: paymentsRouter } = require('./api/payments');
 app.use('/api/payments', paymentsRouter);
 
 // ---------------------------------------------------------------------------
-// Emailable homeowner payment link. /pay/:token is a STABLE link (no login) that
-// resolves the CURRENT balance and mints a fresh Stripe Checkout at click-time,
-// so an emailed link never expires and always reflects what's owed. Degrades to
-// a friendly landing page when Stripe isn't live, the community isn't onboarded,
-// the link is invalid/expired, or nothing is due. Public (homeowner-facing) —
+// Emailable homeowner payment link. /pay/:token is a STABLE link that checks the
+// token and that the lot still belongs to the owner it was issued to, then hands
+// off to /portal/pay, the one homeowner payment flow (Ed 2026-12-01; it used to
+// mint its own Stripe Checkout). Friendly landing page when the link is invalid,
+// expired or the owner has changed. Public (homeowner-facing) —
 // exempted in the staff gate allowlist above. (Ed 2026-08-08.)
 // ---------------------------------------------------------------------------
 function _payPage(title, body) {
@@ -1632,21 +1632,13 @@ app.get('/pay/:token', async (req, res) => {
     if (!cur || cur.length !== 1 || cur[0].id !== v.tenure_id) {
       return res.status(410).send(_payPage('Payment link', `<h1>This payment link is no longer valid</h1><p>The account it was issued for has changed. Please sign in to the homeowner portal or contact management for a current link.</p>`));
     }
-    const base = (process.env.APP_BASE_URL || (req.protocol + '://' + req.get('host'))).replace(/\/+$/, '');
-    const r = await createAssessmentCheckout({
-      property_id: v.property_id,
-      payment_method: (req.query.method === 'card' ? 'card' : 'ach'),
-      success_url: base + '/pay/thanks',
-      cancel_url: base + '/pay/' + encodeURIComponent(req.params.token),
-      initiated_by: 'payment_link',
-    });
-    if (r.ok && r.checkout_url) return res.redirect(302, r.checkout_url);
-    if (r.error === 'account_with_counsel' && r.legal_hold) return res.status(403).send(_payPage('Account with legal counsel', require('./lib/payments/legal_hold').counselHtml(r.legal_hold)));
-    if (r.error === 'nothing_due') return res.send(_payPage('Nothing due', `<h1>Your balance is $0</h1><p>There's nothing due right now. Thank you.</p>`));
-    if (r.error === 'payment_not_configured' || r.error === 'community_stripe_not_onboarded' || r.error === 'test_mode_sandbox_only' || r.error === 'online_payments_not_enabled') {
-      return res.send(_payPage('Online payment coming soon', `<h1>Online payment isn't available yet</h1><p>This community hasn't finished setting up online payments. Please contact management to pay by check or ACH in the meantime.</p>`));
-    }
-    return res.status(r.status || 500).send(_payPage('Payment link', `<h1>We couldn't start your payment</h1><p>Please try again shortly, or contact management.</p>`));
+    // The link no longer opens a Stripe Checkout of its own (Ed 2026-12-01): it
+    // hands off to the ONE homeowner payment flow, /portal/pay (setup / quote /
+    // confirm, fee from the association's schedule via lib/payments/fee_quote.js,
+    // amount + fee + total shown before the homeowner authorizes). The portal
+    // signs the homeowner in and re-applies every gate (scope, legal hold,
+    // payments switch, fee schedule) on the server.
+    return res.redirect(302, '/portal/pay?property_id=' + encodeURIComponent(v.property_id));
   } catch (err) {
     console.error('[pay-link] failed:', err.message);
     res.status(500).send(_payPage('Payment link', `<h1>Something went wrong</h1><p>Please try again shortly, or contact management.</p>`));
