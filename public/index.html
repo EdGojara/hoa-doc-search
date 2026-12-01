@@ -48401,8 +48401,20 @@ ${questionsPage}
               <div style="background:#f5f8fc; border-radius:6px; max-height:140px; overflow-y:auto;">
                 ${approvalsHtml || '<div style="padding:8px 12px; color:#888; font-size:12px;">No actions yet.</div>'}
               </div>
+              <h4 style="margin:12px 0 6px; color:#0B1D34;">Payment History</h4>
+              <div style="background:#f5f8fc; border-radius:6px; max-height:160px; overflow-y:auto;">
+                ${apPaymentHistoryHtml(payload.payments || [])}
+              </div>
             </div>
           </div>
+          ${payload.payment_escalation ? `
+            <div style="margin-top:12px; padding:9px 12px; border-radius:6px; background:#fef2f2; border:1px solid #fecaca; font-size:12.5px; color:#991b1b;">
+              <strong>Paid before approval: needs approval.</strong> ${apEsc(payload.payment_escalation.detail)} Approving it now records the approval as given after payment.
+            </div>` : ''}
+          ${inv.autodraft_scheduled_date && !['paid', 'voided'].includes(inv.status) ? `
+            <div style="margin-top:12px; padding:9px 12px; border-radius:6px; background:#f0fdf4; border:1px solid #bbf7d0; font-size:12.5px; color:#166534;">
+              <strong>Automatic draft scheduled for ${apEsc(apFmtDate(inv.autodraft_scheduled_date))}</strong>${inv.autodraft_scheduled_by ? ' (by ' + apEsc(inv.autodraft_scheduled_by) + ')' : ''}. Nothing has posted: cash and the payable are unchanged until the draft clears the bank.
+            </div>` : ''}
 
           ${inv.status === 'awaiting_approval' && !inv.posting_journal_entry_id ? `
             <div style="margin-top:16px; padding:8px 12px; border-radius:6px; background:#fffbeb; border:1px solid #fde047; font-size:12px; color:#92400e;">
@@ -48482,7 +48494,8 @@ ${questionsPage}
             <div style="display:flex; gap:8px;">
               <button class="secondary-btn" onclick="apCloseDetail()">Close</button>
               ${notFinal ? `<button class="secondary-btn" onclick="apVoidInvoice('${inv.id}')" style="color:#b91c1c; border-color:#fecaca;" title="Vendor sent another copy — discard this duplicate">🗑 Delete duplicate</button>` : ''}
-              ${notFinal ? `<button class="secondary-btn" onclick="apMarkPaid('${inv.id}', ${(inv.total_cents || 0) - (inv.amount_paid_cents || 0)})" title="${inv.is_ach_autopay ? 'This bill auto-drafts (ACH) — record the debit on its draft date. No check is cut.' : 'Already paid by ACH / debit card — record the entry, no check'}">${inv.is_ach_autopay ? '⚡ Record autodraft' : '💳 Already paid'}</button>` : ''}
+              ${notFinal && inv.is_ach_autopay ? `<button class="secondary-btn" onclick="apScheduleDraft('${inv.id}')" title="Set the date the vendor will draft this bill. Scheduling posts nothing: no cash, no payable change, until the draft clears the bank.">📅 Schedule draft</button>` : ''}
+              ${notFinal ? `<button class="secondary-btn" onclick="apMarkPaid('${inv.id}', ${(inv.total_cents || 0) - (inv.amount_paid_cents || 0)})" title="Record a payment that ALREADY happened (draft cleared, card charged, paid outside a check run): the actual date, the bank account and evidence. It does not approve the bill.">🧾 Record payment already made</button>` : ''}
               ${openForApproval && !mgrApproval
                 ? (isAdmin
                     // Ed asked three times where this button is, and "trust me,
@@ -48503,7 +48516,8 @@ ${questionsPage}
             </div>
           </div>
           <div id="ap-paidpanel-${inv.id}" style="display:none; margin-top:12px; padding:12px 14px; background:#f0f7ff; border:1px solid #bcdcff; border-radius:8px;">
-            <div style="font-weight:600; color:#0B1D34; margin-bottom:8px;">${inv.is_ach_autopay ? 'Record the auto-draft (ACH debit — no check)' : 'Record as already paid (no check)'}</div>
+            <div style="font-weight:600; color:#0B1D34; margin-bottom:4px;">Record a payment that already happened (no check is cut)</div>
+            <div style="font-size:11.5px; color:#475569; margin-bottom:8px;">Only for money that has already left the bank. To pay a bill, release it and use a check run. Recording a payment does not approve the bill${payload.payment_escalation || !['approved', 'partially_paid'].includes(inv.status) ? ': an unapproved bill is flagged for approval' : ''}. You are recorded as the person recording it.</div>
             <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
               <label style="font-size:12.5px;">How paid
                 <select id="ap-paid-method-${inv.id}" style="margin-left:5px; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px;">
@@ -48513,9 +48527,16 @@ ${questionsPage}
                 </select></label>
               <label style="font-size:12.5px;">Amount $
                 <input id="ap-paid-amt-${inv.id}" type="number" step="0.01" value="${(((inv.total_cents || 0) - (inv.amount_paid_cents || 0)) / 100).toFixed(2)}" style="margin-left:5px; width:110px; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px;"></label>
-              <label style="font-size:12.5px;">Paid on
-                <input id="ap-paid-date-${inv.id}" type="date" value="${apEsc(inv.draft_date || inv.due_date || '')}" style="margin-left:5px; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px;"></label>
-              ${(inv.is_ach_autopay || inv.draft_date) ? `<span style="font-size:11.5px; color:#166534;">📅 auto-filled from the bill's draft date &mdash; the ACH debit date for bank rec</span>` : `<span style="font-size:11.5px; color:#64748b;">edit if a credit/debit adjusts it</span>`}
+              <label style="font-size:12.5px;">Actually paid on
+                <input id="ap-paid-date-${inv.id}" type="date" max="${new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago' }).format(new Date())}" value="" style="margin-left:5px; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px;"></label>
+              <label style="font-size:12.5px;">From account
+                <select id="ap-paid-bank-${inv.id}" style="margin-left:5px; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px; max-width:220px;">
+                  <option value="">Choose…</option>
+                  ${(payload.bank_accounts || []).map((b) => `<option value="${apEsc(b.id)}">${apEsc(b.account_nickname || 'Account')}${b.account_last4 ? ' …' + apEsc(b.account_last4) : ''}</option>`).join('')}
+                </select></label>
+              <label style="font-size:12.5px;">Evidence: confirmation / bank ref #
+                <input id="ap-paid-conf-${inv.id}" type="text" placeholder="e.g. draft trace or card receipt #" style="margin-left:5px; width:170px; padding:6px 9px; border:1px solid #cbd5e1; border-radius:6px; font-size:13px;"></label>
+              <span style="font-size:11.5px; color:#64748b;">The date the money actually left (never a future date). A future draft: use Schedule draft.</span>
               <button class="action-btn" onclick="apRecordPaid('${inv.id}')" style="background:#0B1D34;">Record payment</button>
               <button class="secondary-btn" onclick="document.getElementById('ap-paidpanel-${inv.id}').style.display='none'">Cancel</button>
             </div>
@@ -48752,13 +48773,37 @@ ${questionsPage}
         : 'Switch this bill to check? It (and the vendor default) go back on the check-run path so you can cut a check.';
       if (!confirm(msg)) return;
       try {
-        const r = await fetch('/api/ap/invoices/' + encodeURIComponent(id) + '/payment-method', {
+        const r = await (window._authFetch || fetch)('/api/ap/invoices/' + encodeURIComponent(id) + '/payment-method', {
           method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ autopay, apply_to_vendor: true }),
         });
         const j = await r.json();
         if (!r.ok) throw new Error(j.detail || j.error || 'update failed');
         apOpenInvoice(id); apLoadList();
       } catch (e) { alert('Could not change payment method: ' + e.message); }
+    };
+
+    // Schedule an automatic draft: the date the vendor will draft it. Posts nothing (migration 622).
+    window.apScheduleDraft = async function (id) {
+      const d = prompt('Date the vendor will draft this bill (YYYY-MM-DD). Nothing posts until the draft clears the bank. Leave blank to clear the schedule.', '');
+      if (d === null) return;
+      try {
+        const r = await (window._authFetch || fetch)('/api/ap/invoices/' + encodeURIComponent(id) + '/schedule-autodraft', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ draft_date: d.trim() || null }),
+        });
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.detail || j.error || 'schedule failed');
+        apOpenInvoice(id); apLoadList();
+      } catch (e) { alert('Could not schedule the draft: ' + e.message); }
+    };
+    // Payment history: who recorded each payment, when, and its evidence (migration 622).
+    window.apPaymentHistoryHtml = function (pays) {
+      if (!pays.length) return '<div style="padding:8px 12px; color:#888; font-size:12px;">No payments recorded.</div>';
+      const who = (p) => p.actor_kind === 'unrecorded_pre_control' ? 'not recorded (before payment controls)' : (p.actor_name || 'not recorded');
+      return pays.map((p) => `
+        <div style="padding:6px 10px; border-bottom:1px solid #eee; font-size:12px;${p.status === 'voided' ? ' opacity:0.55; text-decoration:line-through;' : ''}">
+          <div style="display:flex; justify-content:space-between; gap:8px;"><strong>${apFmtCents(p.applied_cents || p.amount_cents)} ${apEsc(String(p.payment_method || '').replace(/_/g, ' '))}${p.check_number ? ' #' + apEsc(p.check_number) : ''}</strong><span style="color:#5a7390;">paid ${apEsc(apFmtDate(p.payment_date))}</span></div>
+          <div style="color:#5a7390;">${p.payment_activity === 'initiated' ? 'Initiated' : 'Recorded'} by <strong style="color:#0B1D34;">${apEsc(who(p))}</strong> on ${apEsc(new Date(p.recorded_at).toLocaleString())}${p.confirmation_ref ? ' · ref ' + apEsc(p.confirmation_ref) : ''}${p.bank_transaction_id ? ' · bank line ' + apEsc(String(p.bank_transaction_id).slice(0, 8)) : ''}${p.recorded_on_unapproved_bill ? ' · <span style="color:#b91c1c;">recorded before approval</span>' : ''}</div>
+        </div>`).join('');
     };
 
     // Already paid outside a check run — opens the inline panel (method + amount).
@@ -48771,13 +48816,19 @@ ${questionsPage}
       const amt = parseFloat((document.getElementById('ap-paid-amt-' + id) || {}).value || '0');
       if (!(amt > 0)) { alert('Enter a valid amount.'); return; }
       const amount_cents = Math.round(amt * 100);
-      const payment_date = (document.getElementById('ap-paid-date-' + id) || {}).value || undefined;
+      const payment_date = (document.getElementById('ap-paid-date-' + id) || {}).value || '';
+      const bank_account_id = (document.getElementById('ap-paid-bank-' + id) || {}).value || null;
+      const confirmation_ref = ((document.getElementById('ap-paid-conf-' + id) || {}).value || '').trim() || null;
+      if (!payment_date) { alert('Enter the date the payment actually left the bank.'); return; }
+      if (!confirmation_ref) { alert('Enter the evidence: the bank reference, draft trace or card receipt number.'); return; }
+      if (!bank_account_id && method !== 'credit_card') { alert('Choose the bank account the payment came from.'); return; }
       try {
-        const r = await fetch('/api/ap/invoices/' + encodeURIComponent(id) + '/mark-paid', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ method, amount_cents, payment_date }),
+        const r = await (window._authFetch || fetch)('/api/ap/invoices/' + encodeURIComponent(id) + '/mark-paid', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ method, amount_cents, payment_date, bank_account_id, confirmation_ref }),
         });
         const j = await r.json();
         if (!r.ok) throw new Error(j.detail || j.error || 'mark-paid failed');
+        if (j.escalation) alert('Recorded. This bill was not approved when the payment was recorded, so it is flagged for approval. Recording the payment did not approve it.');
         // Paid before the invoice month — the server booked it as a prepaid
         // asset (not a negative payable) and scheduled the expense into the
         // service month. Surface it so this is never a silent reclass.

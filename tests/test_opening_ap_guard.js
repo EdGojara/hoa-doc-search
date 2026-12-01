@@ -106,6 +106,7 @@ const guard = require('../lib/accounting/opening_ap_guard');
 const sb = fakeClient();
 // keep the stub for lazy requires inside the modules; restore at exit
 
+const STAFF = { kind: 'staff', id: '11111111-1111-1111-1111-111111111111', name: 'Test Staff' };   // the check run's signed-in actor (migration 622)
 const results = [];
 const t = (name, fn) => results.push({ name, fn });
 const clear = (invoice_id, decision = 'cleared_for_payment', at = '2026-10-10T10:00:00Z') => db.opening_ap_payment_clearances.push({ invoice_id, community_id: 'c-cg', decision, created_at: at, payment_method: decision === 'cleared_for_payment' ? 'check' : null });
@@ -153,7 +154,7 @@ t('provenance cannot be read -> the list REFUSES (never an unguarded list)', asy
 t('createCheckRun with a held opening invoice (bypassing the list) is REFUSED before any check number or write; the bill is named', async () => {
   const before = snapshot();
   await assert.rejects(
-    createCheckRun({ community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: ['cur-bam-oct', 'op-bam-jul'] }),
+    createCheckRun({ actor: STAFF, community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: ['cur-bam-oct', 'op-bam-jul'] }),
     (e) => e.code === 'opening_ap_not_cleared' && /2607CG/.test(e.message) && e.invoices.length === 1 && e.invoices[0].invoice_id === 'op-bam-jul');
   assert.strictEqual(writes.length, 0, 'no rpc (check number), no insert, no update');
   assert.strictEqual(snapshot(), before, 'the liability is exactly as converted');
@@ -161,7 +162,7 @@ t('createCheckRun with a held opening invoice (bypassing the list) is REFUSED be
 
 t('every one of Canyon Gate\'s held kinds is refused: the two no-invoice MUD bills, and the write-log-only item', async () => {
   for (const id of ['op-mud-1', 'op-mud-2', 'op-logged']) {
-    await assert.rejects(createCheckRun({ community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: [id] }), (e) => e.code === 'opening_ap_not_cleared', id);
+    await assert.rejects(createCheckRun({ actor: STAFF, community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: [id] }), (e) => e.code === 'opening_ap_not_cleared', id);
   }
   assert.strictEqual(writes.length, 0);
 });
@@ -170,11 +171,11 @@ t('after an explicit clearance the run passes the opening-AP guard (and meets th
   // GymTech360 has no address on file: the run's next control refuses it, proving the guard let the cleared bill through.
   db.ap_invoices.push({ ...db.ap_invoices.find((i) => i.id === 'op-bam-jul'), id: 'op-gym-open', vendor_id: 'v-gym', vendor_invoice_number: 'GYM-OPEN' });
   clear('op-gym-open');
-  await assert.rejects(createCheckRun({ community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: ['op-gym-open'] }), (e) => e.code === 'vendor_no_address');
+  await assert.rejects(createCheckRun({ actor: STAFF, community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: ['op-gym-open'] }), (e) => e.code === 'vendor_no_address');
 });
 
 t('ordinary current AP is not affected by the guard (reaches the same next control)', async () => {
-  await assert.rejects(createCheckRun({ community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: ['cur-gym'] }), (e) => e.code === 'vendor_no_address');
+  await assert.rejects(createCheckRun({ actor: STAFF, community_id: 'c-cg', bank_account_id: 'ba-1', payment_date: '2026-10-10', invoice_ids: ['cur-gym'] }), (e) => e.code === 'vendor_no_address');
 });
 
 // ---- recordPayment: the chokepoint behind checks, ACH mark-paid and /payments --

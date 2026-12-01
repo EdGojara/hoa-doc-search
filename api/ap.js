@@ -45,6 +45,17 @@ async function jeReference(id) {
   return data ? data.reference : null;
 }
 
+// Payment controls (Ed 2026-12-01, migration 622): every payment route takes WHO from the signed-in session
+// (Bearer token -> user_profiles), never the request body. Read-only 'assistant' accounts cannot record payments.
+// Returns the staff actor { kind: 'staff', id, name, email } or sends 403 and returns null.
+async function paymentActor(req, res) {
+  const { getAuthedUser } = require('./_require_admin');
+  const u = await getAuthedUser(req);
+  const a = require('../lib/ap/payment_controls').staffActor(u);
+  if (!a) { res.status(403).json({ error: 'sign_in_required', detail: 'Sign in as staff to record, initiate or change a payment. Who records a payment is taken from your sign-in.' }); return null; }
+  return { ...a, email: u.email || null };
+}
+
 // ---------------------------------------------------------------------------
 // Invoice extraction prompt — Claude binary PDF read
 // ---------------------------------------------------------------------------
@@ -1008,7 +1019,33 @@ router.get('/invoices/:id', async (req, res) => {
       }
     } catch (e) { console.warn('[ap] restatement classify skipped:', e.message); }
 
-    res.json({ invoice, lines: outLines, approvals: approvals || [], recurrence, policy, open_credits: openCredits, applied_credit: appliedCredit, purchase_discount: purchaseDiscount, statement, restatement, documents });
+    // Payment history with who recorded each payment (migration 622) and the unapproved-paid escalation.
+    let payments = [];
+    try {
+      const { data: apps, error: apErr } = await supabase.from('ap_payment_applications').select('payment_id, applied_cents').eq('invoice_id', id);
+      if (apErr) throw apErr;
+      const pids = [...new Set((apps || []).map((a) => a.payment_id).filter(Boolean))];
+      if (pids.length) {
+        const { data: pays, error: pErr } = await supabase.from('ap_payments').select('*').in('id', pids);
+        if (pErr) throw pErr;
+        payments = (pays || []).map((p) => ({ id: p.id, payment_date: p.payment_date, amount_cents: p.amount_cents, applied_cents: (apps.find((a) => a.payment_id === p.id) || {}).applied_cents,
+          payment_method: p.payment_method, check_number: p.check_number, bank_account_id: p.bank_account_id, status: p.status,
+          actor_kind: p.actor_kind || null, actor_name: p.actor_name || (p.actor_kind ? null : 'not recorded'), recorded_at: p.recorded_at || p.created_at, payment_activity: p.payment_activity || null,
+          bank_transaction_id: p.bank_transaction_id || null, receipt_document_id: p.receipt_document_id || null, confirmation_ref: p.confirmation_ref || null,
+          recorded_on_unapproved_bill: p.recorded_on_unapproved_bill === true })).sort((a, b) => String(a.payment_date).localeCompare(String(b.payment_date)));
+      }
+    } catch (e) { console.warn('[ap] payment history read failed', { invoice_id: id, error: e.message }); }
+    // The association's bank accounts, so "Record payment already made" names the account the money left from.
+    let bank_accounts = [];
+    try {
+      const { data: bas, error: baErr } = await supabase.from('bank_accounts').select('id, account_nickname, account_last4, gl_account_number, is_active').eq('community_id', invoice.community_id);
+      if (baErr) throw baErr;
+      bank_accounts = (bas || []).filter((b) => b.is_active !== false).sort((a, b) => String(a.account_nickname || '').localeCompare(String(b.account_nickname || '')));
+    } catch (e) { console.warn('[ap] bank accounts read failed', { invoice_id: id, error: e.message }); }
+    const paidLive = payments.some((p) => p.status !== 'voided');
+    const payment_escalation = paidLive && !require('../lib/ap/payment_controls').billApproved(invoice, approvals || [])
+      ? { needs_approval_after_payment: true, detail: 'A payment was recorded on this bill before anyone approved it. It is escalated for approval; recording the payment did not approve the bill.' } : null;
+    res.json({ invoice, lines: outLines, approvals: approvals || [], recurrence, policy, open_credits: openCredits, applied_credit: appliedCredit, purchase_discount: purchaseDiscount, statement, restatement, documents, payments, payment_escalation, bank_accounts });
   } catch (err) {
     console.error('[ap] invoice detail failed:', err);
     res.status(500).json({ error: safeErrorMessage(err) });
@@ -1213,9 +1250,10 @@ router.post('/vendor-credits', express.json({ limit: '32kb' }), async (req, res)
 router.post('/vendor-credits/:id/apply', express.json({ limit: '32kb' }), async (req, res) => {
   try {
     const b = req.body || {};
-    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
-    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const who = await paymentActor(req, res); if (!who) return;
+    const actor = who.email || who.name;
     const out = await require('../lib/accounting/ap_vendor_credits').applyVendorCredit(supabase, { vendor_credit_id: req.params.id, invoice_id: b.invoice_id, amount_cents: Number(b.amount_cents), posting_date: b.posting_date, actor, reason: b.reason, evidence: b.evidence });
+    await require('../lib/ap/payment_controls').nameEngineActor(supabase, out && out.payment_id, who);
     res.json({ ok: true, ...out });
   } catch (err) {
     const code = err.code === 'not_found' ? 404 : ['invalid_input', 'invalid_state', 'period_closed', 'control_account'].includes(err.code) ? 409 : 500;
@@ -1247,9 +1285,10 @@ router.post('/invoices/:id/restore', express.json({ limit: '32kb' }), async (req
 router.post('/payments/attach-existing', express.json({ limit: '32kb' }), async (req, res) => {
   try {
     const b = req.body || {};
-    const actor = (req.session && req.session.user && req.session.user.email) || b.actor || null;
-    if (!actor) return res.status(400).json({ error: 'actor_required' });
+    const who = await paymentActor(req, res); if (!who) return;
+    const actor = who.email || who.name;
     const out = await require('../lib/accounting/ap_restore').attachExistingPayment(supabase, { community_id: b.community_id, journal_entry_line_id: b.journal_entry_line_id, payment: b.payment || {}, applications: b.applications, actor, reason: b.reason, evidence: b.evidence });
+    await require('../lib/ap/payment_controls').nameEngineActor(supabase, out && (out.payment_id || out.id), who);
     res.json({ ok: true, ...out });
   } catch (err) {
     const code = err.code === 'invalid_input' ? 409 : 500;
@@ -1262,7 +1301,8 @@ router.post('/payments/:id/void', express.json({ limit: '8kb' }), async (req, re
   try {
     const reason = String((req.body || {}).reason || '').trim();
     if (reason.length < 5) return res.status(400).json({ error: 'reason_required' });
-    const actor = (req.session && req.session.user && req.session.user.email) || (req.body && req.body.actor) || 'staff';
+    const who = await paymentActor(req, res); if (!who) return;
+    const actor = who.email || who.name;
     const out = await require('../lib/accounting/ap_payment_void').voidPayment(supabase, { payment_id: req.params.id, reason, actor });
     res.json({ ok: true, ...out });
   } catch (err) {
@@ -1295,14 +1335,23 @@ router.post('/invoices/:id/void', express.json(), async (req, res) => {
   } catch (err) { console.error('[ap] void failed:', err); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
-// POST /invoices/:id/mark-paid — the bill was ALREADY PAID outside a check run
-// (ACH, debit/credit card, wire). Records the payment (Dr AP / Cr Cash) so the
-// expense + cash post and the payable clears — it never shows in a check run and
-// no check is cut. (Ed 2026-07-14.)
+// POST /invoices/:id/mark-paid — RECORD a payment that ALREADY HAPPENED outside a check run (ACH, automatic draft,
+// debit/credit card, wire). Records the payment (Dr AP / Cr Cash) so the payable clears; no check is cut.
+// (Ed 2026-07-14.) Payment controls (Ed 2026-12-01, migration 622):
+//   * who records it is the signed-in staff member (never the request body);
+//   * payment_date is the ACTUAL date the money moved: required, never in the future. A future automatic draft is
+//     SCHEDULED on the bill (POST /invoices/:id/schedule-autodraft) and posts nothing until it clears;
+//   * bank_account_id is required (a card payment with none named draws on the association's one debit-card
+//     account; never Operating Cash by default);
+//   * evidence is required: bank_transaction_id (the bank line), receipt_document_id, confirmation_ref or check_number;
+//   * an unapproved bill may be recorded (the money already left), and is flagged for approval: the bill is NOT
+//     approved by this, and its approval fields are never touched.
 router.post('/invoices/:id/mark-paid', express.json(), async (req, res) => {
   try {
     const { id } = req.params;
-    const method = ['ach', 'credit_card', 'wire', 'cash', 'other'].includes((req.body || {}).method) ? req.body.method : 'ach';
+    const actor = await paymentActor(req, res); if (!actor) return;
+    const b = req.body || {};
+    const method = ['ach', 'credit_card', 'wire', 'cash', 'other'].includes(b.method) ? b.method : 'ach';
     const { data: inv } = await supabase.from('ap_invoices').select('*').eq('id', id).maybeSingle();
     if (!inv) return res.status(404).json({ error: 'not_found' });
     if (inv.status === 'voided') return res.status(400).json({ error: 'voided', detail: 'This invoice was voided.' });
@@ -1310,13 +1359,21 @@ router.post('/invoices/:id/mark-paid', express.json(), async (req, res) => {
       if (!own.enabled) return res.status(409).json({ error: 'financials_not_enabled', code: own.code, detail: own.reason }); }
     const owed = (inv.total_cents || 0) - (inv.amount_paid_cents || 0);
     if (owed <= 0) return res.status(400).json({ error: 'nothing_due', detail: 'This invoice is already fully paid.' });
+    const PCm = require('../lib/ap/payment_controls');
+    const paymentDate = /^\d{4}-\d{2}-\d{2}$/.test(String(b.payment_date || '')) ? String(b.payment_date) : null;
+    if (!paymentDate) return res.status(400).json({ error: 'payment_date_required', detail: 'Enter the date the payment actually left the bank.' });
+    if (paymentDate > PCm.todayCentral()) {
+      return res.status(409).json({ error: 'future_payment_date', code: 'future_payment_date',
+        detail: `${paymentDate} has not happened yet. ${inv.is_ach_autopay ? 'Schedule the automatic draft instead: it posts nothing until the draft clears the bank.' : 'Record the payment on or after the day it is made.'}`,
+        schedule_instead: !!inv.is_ach_autopay });
+    }
     // Staff can override the amount when a credit/debit adjusts what was actually
     // paid (e.g. a vendor credit reduces the check). Defaults to the full owed.
-    const override = Number((req.body || {}).amount_cents);
+    const override = Number(b.amount_cents);
     const amt = Number.isInteger(override) && override > 0 ? override : owed;
     // The bank account the payment left: the one named, else for a card payment the association's one
     // debit-card account (never Operating Cash by default; Ed 2026-12-01: the card draws on GL 1010).
-    let bankAccountId = (req.body || {}).bank_account_id || null;
+    let bankAccountId = b.bank_account_id || null;
     if (!bankAccountId && require('../lib/ap/card_payments').isCardMethod(method)) {
       const { data: accts, error: aErr } = await supabase.from('bank_accounts').select('id, account_nickname, is_active').eq('community_id', inv.community_id);
       if (aErr) throw aErr;
@@ -1325,16 +1382,47 @@ router.post('/invoices/:id/mark-paid', express.json(), async (req, res) => {
     }
     const result = await recordPayment({
       community_id: inv.community_id, vendor_id: inv.vendor_id, amount_cents: amt,
-      payment_date: (req.body || {}).payment_date || new Date().toISOString().slice(0, 10),
+      payment_date: paymentDate, check_number: b.check_number || null,
       payment_method: method, applications: [{ invoice_id: id, applied_cents: amt }], bank_account_id: bankAccountId,
+      actor, activity: 'recorded', recorded_via: inv.is_ach_autopay ? 'mark_paid_autodraft' : 'mark_paid',
+      evidence: { bank_transaction_id: b.bank_transaction_id || null, receipt_document_id: b.receipt_document_id || null, confirmation_ref: b.confirmation_ref || null },
+      source_reference: b.bank_transaction_id ? `bank:${b.bank_transaction_id}` : null,
       notes: `Already paid via ${method} (recorded, not check-printed)${amt !== owed ? ` — adjusted from ${(owed / 100).toFixed(2)}` : ''}`,
     });
+    // The scheduled draft (if any) has now happened: clear the schedule (only when migration 622 is applied).
+    if (inv.autodraft_scheduled_date) {
+      const { error: sErr } = await supabase.from('ap_invoices').update({ autodraft_scheduled_date: null }).eq('id', id);
+      if (sErr) console.warn('[ap] clearing the draft schedule failed', { invoice_id: id, error: sErr.message });
+    }
     res.json({ ok: true, method, amount_cents: amt, ...result });
   } catch (err) {
     if (err.code === 'opening_ap_not_cleared') return res.status(409).json({ error: err.message, code: err.code, invoices: err.invoices || [] });
     if (err.code === 'invalid_input' || err.code === 'invalid_state' || err.code === 'before_gl_cutover') return res.status(400).json({ error: err.message, code: err.code });
     console.error('[ap] mark-paid failed:', err); res.status(500).json({ error: safeErrorMessage(err) });
   }
+});
+
+// POST /invoices/:id/schedule-autodraft { draft_date } — the vendor will draft this bill on draft_date. SCHEDULED
+// only: no payment row, no cash, no AP effect (Ed 2026-12-01: "Scheduled autodrafts must not reduce cash or Accounts
+// Payable before the payment occurs"). The payment is recorded when the draft clears: from its bank line (Emma's
+// automatic-draft recording) or with mark-paid on/after the date with evidence. { draft_date: null } clears it.
+router.post('/invoices/:id/schedule-autodraft', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const actor = await paymentActor(req, res); if (!actor) return;
+    const raw = (req.body || {}).draft_date;
+    const draft = raw == null || raw === '' ? null : (/^\d{4}-\d{2}-\d{2}$/.test(String(raw)) ? String(raw) : undefined);
+    if (draft === undefined) return res.status(400).json({ error: 'draft_date_invalid', detail: 'Use YYYY-MM-DD.' });
+    const { data: inv, error } = await supabase.from('ap_invoices').select('*').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
+    if (!inv) return res.status(404).json({ error: 'not_found' });
+    if (!('autodraft_scheduled_date' in inv)) return res.status(409).json({ error: 'migration_pending', detail: 'Scheduled drafts arrive with migration 622, which is not applied yet.' });
+    if (['voided', 'paid'].includes(inv.status)) return res.status(409).json({ error: 'already_settled', detail: `This bill is ${inv.status}.` });
+    if (draft && !inv.is_ach_autopay) return res.status(409).json({ error: 'not_autopay', detail: 'Only a bill paid by automatic draft can be scheduled. Switch it to ACH auto-draft first.' });
+    const { data, error: uErr } = await supabase.from('ap_invoices').update({ autodraft_scheduled_date: draft, autodraft_scheduled_by: draft ? `${actor.name} (${actor.id})` : null, autodraft_scheduled_at: draft ? new Date().toISOString() : null })
+      .eq('id', inv.id).select('id, autodraft_scheduled_date, autodraft_scheduled_by, autodraft_scheduled_at').maybeSingle();
+    if (uErr) throw uErr;
+    res.json({ ok: true, scheduled: data, posts_nothing: true });
+  } catch (err) { console.error('[ap] schedule-autodraft failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
 // POST /invoices/:id/code — manually set (or change) the GL expense account when
@@ -1380,6 +1468,7 @@ router.post('/invoices/:id/change-community', express.json(), async (req, res) =
 // vendor-level reality, and correcting one bill without the source just repeats.
 router.post('/invoices/:id/payment-method', express.json(), async (req, res) => {
   try {
+    const actor = await paymentActor(req, res); if (!actor) return;
     const { id } = req.params;
     const b = req.body || {};
     const autopay = b.autopay === true || b.autopay === 'true';
@@ -2000,9 +2089,14 @@ router.post('/credits/:id/resolve', express.json(), async (req, res) => {
   } catch (err) { res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
+// POST /payments { community_id, vendor_id, amount_cents, payment_date, payment_method, bank_account_id, check_number,
+//   applications, activity: 'initiated'|'recorded', evidence: { bank_transaction_id, receipt_document_id, confirmation_ref } }
+// The actor is the signed-in staff member; any actor / posted_by in the body is ignored (migration 622).
 router.post('/payments', express.json(), async (req, res) => {
   try {
-    const result = await recordPayment(req.body || {});
+    const actor = await paymentActor(req, res); if (!actor) return;
+    const { actor: _a, posted_by_user_id: _p, recorded_via: _r, ...body } = req.body || {};
+    const result = await recordPayment({ ...body, actor, recorded_via: 'payments_api' });
     res.json(result);
   } catch (err) {
     if (err.code === 'opening_ap_not_cleared') return res.status(409).json({ error: err.message, code: err.code, invoices: err.invoices || [] });

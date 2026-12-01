@@ -3038,7 +3038,7 @@
     // run exists, is the reliable pattern. (Ed 2026-08-14.)
     const printWin = window.open('', '_blank');
     const body={community_id:CID, bank_account_id:window._chkAcct, payment_date:$('chk-date').value, invoice_ids:ids};
-    const j = await fetch('/api/checks/run',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then((r)=>r.json());
+    const j = await fetch('/api/checks/run',{method:'POST',headers:Object.assign({'Content-Type':'application/json'}, await chkAuthHeader()),body:JSON.stringify(body)}).then((r)=>r.json());
     if (j.error) { if(printWin) printWin.close(); alert('Couldn’t create the run: '+j.error); btn.disabled=false; btn.textContent='Print checks'; return; }
     const pdfUrl = `/api/checks/run/${j.print_run_id}/pdf`;
     // Point the reserved tab at the PDF. If the browser hard-blocked even the
