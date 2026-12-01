@@ -153,6 +153,7 @@ const CHECKS = [
   'tests/test_homeowner_descriptions.js',   // homeowner-facing ledger labels (display only), statement + portal
   'tests/test_run_provenance.js',        // every accounting run names who prepared it; Kat prepares missed-month interest (Ed 2026-12-01)
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
+  'tests/test_statement_runs.js',          // statement runs in trustEd: holds, cutoff, owner-only approval, release after approval (Ed 2026-12-01)
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',
   'tests/test_legal_review_data.js',

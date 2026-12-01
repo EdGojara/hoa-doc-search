@@ -1,0 +1,124 @@
+// ============================================================================
+// api/statement_runs.js  (Ed 2026-12-01, migration 629)
+// ----------------------------------------------------------------------------
+// Finance -> Statement Runs: per-lot mailing holds, batch configs, statement builds,
+// the owner's approval package and approval, and the mailing release record.
+// Staff (signed in) record holds, configs and run requests; ONLY the owner approves a
+// run (requireOwner here, and the database checks his account again); a run is released
+// for mailing only after his approval. Nothing here mails or sends anything.
+// ============================================================================
+const express = require('express');
+const { createClient } = require('@supabase/supabase-js');
+const { requireStaff, requireOwner } = require('./_require_admin');
+const { safeErrorMessage } = require('./_safe_error');
+const SR = require('../lib/statements/statement_runs');
+
+const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const router = express.Router();
+const UUID = /^[0-9a-f-]{36}$/i;
+// A signed-in person acting in the app is a person, not an AI teammate: recorded under their email, with no AI provenance.
+const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}` });
+const fail = (res, what, err) => {
+  const code = err && err.code;
+  const status = code === 'invalid_input' || code === 'config_missing' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation'].includes(code) ? 409 : code === '42501' ? 403 : 500;
+  console.error(`[statement_runs] ${what} failed:`, err && err.message);
+  res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
+};
+router.use(async (req, res, next) => {
+  if (!(await SR.ready(supabase))) return res.status(503).json({ error: 'Statement runs need migration 629 (the owner applies it).', code: 'migration_629_not_applied' });
+  next();
+});
+
+router.get('/holds', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    if (!UUID.test(String(req.query.community_id || ''))) return res.status(400).json({ error: 'community_id is required' });
+    res.json({ holds: await SR.activeHolds(supabase, req.query.community_id, req.query.year ? Number(req.query.year) : null) });
+  } catch (err) { fail(res, 'holds', err); }
+});
+router.post('/holds', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!UUID.test(String(b.community_id || ''))) return res.status(400).json({ error: 'community_id is required' });
+    res.json(await SR.addHold(supabase, { community_id: b.community_id, account_number: b.account_number, fiscal_year: b.fiscal_year ? Number(b.fiscal_year) : null, reason_category: b.reason_category, reason: b.reason, resolution_owner: b.resolution_owner, by: staffBy(u), source: 'staff' }));
+  } catch (err) { fail(res, 'add hold', err); }
+});
+router.post('/holds/:id/release', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'hold id' });
+    res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: (req.body || {}).reason, by: staffBy(u) }));
+  } catch (err) { fail(res, 'release hold', err); }
+});
+// Import an existing held list ("account,reason" per line), attributed to the signed-in person, with the file's SHA-256.
+router.post('/holds/import', express.json({ limit: '1mb' }), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!UUID.test(String(b.community_id || ''))) return res.status(400).json({ error: 'community_id is required' });
+    res.json(await SR.importHolds(supabase, { community_id: b.community_id, fiscal_year: b.fiscal_year ? Number(b.fiscal_year) : null, text: String(b.text || ''), source_file: b.source_file, reason_category: b.reason_category || null, resolution_owner: b.resolution_owner || 'Ed', by: staffBy(u), categorize: b.reason_category ? null : SR.categorize }));
+  } catch (err) { fail(res, 'import holds', err); }
+});
+
+router.get('/config', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    res.json({ config: await SR.activeConfig(supabase, req.query.community_id, Number(req.query.year)) });
+  } catch (err) { fail(res, 'config', err); }
+});
+router.post('/config', express.json({ limit: '1mb' }), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!UUID.test(String(b.community_id || '')) || !Number(b.fiscal_year)) return res.status(400).json({ error: 'community_id and fiscal_year are required' });
+    res.json(await SR.saveConfig(supabase, { community_id: b.community_id, fiscal_year: Number(b.fiscal_year), params: b.params, note: b.note || null, by: staffBy(u) }));
+  } catch (err) { fail(res, 'save config', err); }
+});
+
+router.post('/runs', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!UUID.test(String(b.community_id || '')) || !Number(b.fiscal_year)) return res.status(400).json({ error: 'community_id and fiscal_year are required' });
+    const r = await SR.requestRun(supabase, { community_id: b.community_id, fiscal_year: Number(b.fiscal_year), mode: b.mode || 'final', balance_cutoff: b.balance_cutoff, by: staffBy(u) });
+    if (r.run) setImmediate(() => SR.executeRun(supabase, r.run.id).catch((e) => console.error('[statement_runs] background build failed:', e.message)));
+    res.json(r.run ? { run_id: r.run.id, status: 'requested', note: 'Building now; the package updates when it is built.' } : r);
+  } catch (err) { fail(res, 'request run', err); }
+});
+router.get('/runs/:id', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    const { data, error } = await supabase.from('statement_runs').select('*').eq('id', req.params.id).single();
+    if (error) throw error;
+    res.json({ run: data });
+  } catch (err) { fail(res, 'run', err); }
+});
+router.get('/runs/:id/file', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    res.json({ url: await SR.signedUrl(supabase, req.params.id, String(req.query.name || '')) });
+  } catch (err) { fail(res, 'file', err); }
+});
+
+// The approval package for the owner (everyone on staff can read it; only the owner approves).
+router.get('/package', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    res.json(await SR.approvalPackage(supabase, { fiscal_year: Number(req.query.year) || new Date().getFullYear() + 1 }));
+  } catch (err) { fail(res, 'package', err); }
+});
+router.post('/runs/:id/approve', express.json(), async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    res.json(await SR.approveRun(supabase, { run_id: req.params.id, user_id: u.user && u.user.id, email: u.email, note: (req.body || {}).note || null }));
+  } catch (err) { fail(res, 'approve', err); }
+});
+router.post('/runs/:id/release', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    res.json(await SR.releaseRun(supabase, { run_id: req.params.id, by: staffBy(u), note: (req.body || {}).note || null }));
+  } catch (err) { fail(res, 'release', err); }
+});
+
+module.exports = router;
