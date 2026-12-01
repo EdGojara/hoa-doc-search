@@ -60,7 +60,9 @@ const db = {
   journal_entries: [],
   // A stale snapshot on a lot with ledger rows: the ledger balance wins (resolve_current_ar),
   // the same figure the portal home shows.
-  owner_ar_snapshots: [{ id: 'snap-a', property_id: P_A, snapshot_date: '2026-06-02', balance_total: 4321.00 }],
+  // A lot with only a snapshot (no ledger rows): the snapshot is the balance, as on the portal home.
+  owner_ar_snapshots: [{ id: 'snap-a', property_id: P_A, snapshot_date: '2026-06-02', balance_total: 4321.00 },
+    { id: 'snap-sold', property_id: P_SOLD, snapshot_date: '2026-06-02', balance_total: 300.00 }],
   homeowner_transactions: [],
   identity_verifications: [],
   ownership_tenures: [
@@ -345,6 +347,15 @@ async function check(name, fn) {
       assert.strictEqual(s.status, 409);
     });
 
+    await check('snapshot-only lot: the home card\'s balance, no history, no statement that would disagree', async () => {
+      const r = await call(U_BUYER, `/api/portal/account?property_id=${P_SOLD}`);
+      assert.strictEqual(r.json.balance.balance_cents, 30000);
+      assert.deepStrictEqual(r.json.history, []);
+      assert.strictEqual(r.json.statement_available, false);
+      assert.strictEqual((await call(U_BUYER, `/api/portal/account/statement?property_id=${P_SOLD}`)).status, 409);
+      const a = await call(U_MULTI, `/api/portal/account?property_id=${P_A}`);
+      assert.strictEqual(a.json.statement_available, true);
+    });
     await check('upcoming assessment: shown separately, not billed, never added to the balance', async () => {
       const r = await call(U_MULTI, `/api/portal/account?property_id=${P_A}`);
       assert.ok(r.json.upcoming, 'no upcoming line');
