@@ -687,6 +687,16 @@ router.post('/request-link', express.json({ limit: '8kb' }), async (req, res) =>
         console.warn('[portal] request-link open-association check failed (no email sent):', e.message);
         return res.json({ ok: true });
       }
+    } else {
+      // Board / builder accounts (Ed 2026-12-01): one whose only reach is homeowner
+      // lots in a held association is held exactly like a homeowner. With board
+      // access the link is for the board portal; held lots stay inert at read time
+      // (lib/portal/launch_hold.js heldLotIdsForUser). Same silent answer.
+      const chk = await require('../lib/portal/launch_hold').checkUserLinkAllowed(supabase, { id: user.id, role: user.role, email: user.email });
+      if (!chk.ok) {
+        console.log(`[portal] request-link: launch hold on for ${user.role} ${user.id.slice(0, 8)} (homeowner lots only); no email sent`);
+        return res.json({ ok: true });
+      }
     }
 
     // Issue token

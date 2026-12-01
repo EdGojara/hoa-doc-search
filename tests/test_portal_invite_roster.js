@@ -226,7 +226,9 @@ const { router } = require('../api/portal_admin');
     const { openPropertyIds } = require('../lib/portal/portal_open');
     // portal_user_properties: one grant per user, so the multi-lot check (lib/portal/multi_lot_access.js) passes it through.
     const oneGrant = { eq: () => ({ is: async () => ({ data: [{ property_id: 'p1', granted_at: null }], error: null }) }) };
-    const gateDb = { from: (t) => (t === 'portal_user_properties' ? { select: () => oneGrant }
+    // portal_users: a homeowner (the board-lot hold, lib/portal/launch_hold.js, applies to other roles only).
+    const homeownerRow = { eq: (_c, id) => ({ maybeSingle: async () => ({ data: { id, role: 'homeowner' }, error: null }) }) };
+    const gateDb = { from: (t) => (t === 'portal_user_properties' ? { select: () => oneGrant } : t === 'portal_users' ? { select: () => homeownerRow }
       : { select: () => ({ in: async (_c, ids) => ({ data: ids.map((id) => ({ id, communities: db.communities[0] })), error: null }) }) }) };
     assert.deepStrictEqual([...await openPropertyIds(gateDb, ['p1'], pilotUser.id)], ['p1'], 'pilot user sees their lot while portal_active is false');
     assert.strictEqual((await openPropertyIds(gateDb, ['p8'], 'someone-else')).size, 0, 'a non-pilot user of the same association does not');
