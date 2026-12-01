@@ -1,6 +1,10 @@
 // tests/test_character_registry.js — Trusted Character System, Phase A (migration 467).
 // Pure checks always run. Live checks run against the registry when migration 467
 // is applied (they read, re-hash stored files, and confirm direct writes are refused).
+// Production safety (Ed 2026-12-01): the refused-write probe runs only against a
+// non-production database (TEST_SUPABASE_URL in npm test). The read checks run there
+// or under `npm run verify:prod` (read-only client). With production credentials and
+// no read-only guard, the live section is skipped.
 // Run: node tests/test_character_registry.js
 require('dotenv').config({ quiet: true });
 const assert = require('assert');
@@ -187,13 +191,15 @@ t('divergence before any promotion reports "no current release", not drift', () 
 
 // ---- live registry -----------------------------------------------------------------
 async function live() {
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_KEY) { console.log('SKIP  live registry checks (no Supabase credentials)'); return; }
+  const mode = require('../lib/testing/prod_guard').liveMode();
+  if (mode === 'none') { console.log('SKIP  live registry checks (no Supabase credentials)'); return; }
+  if (mode === 'production') { console.log('SKIP  live registry checks (production database; run `npm run verify:prod` for the read-only checks)'); return; }
   const registry = require('../lib/characters/registry');
   const probe = await registry.db().from('characters').select('character_id').limit(1);
   if (probe.error && /does not exist|schema cache/i.test(probe.error.message)) {
     console.log('SKIP  live registry checks (migration 467 not applied yet)'); return;
   }
-  t('live: direct writes to the registry are refused, even for the service role', async () => {
+  if (mode === 'test-db') t('live: direct writes to the registry are refused, even for the service role', async () => {
     const db = registry.db();
     const a = await db.from('characters').insert({ character_slug: 'zz_direct', display_name: 'X', created_by: 'test' });
     assert.ok(a.error && /not allowed/i.test(a.error.message), `direct insert allowed: ${a.error ? a.error.message : 'no error'}`);

@@ -117,7 +117,8 @@ const line = (id, annual, monthly) => ({ account_id: id, fund_id: 'F', annual_am
   });
 
   // ---- live LOPF (read-only) ----
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_KEY) { console.log('      (live checks skipped: no Supabase env)'); return done(); }
+  // Live LOPF reads run only under `npm run verify:prod` (read-only client + network guard).
+  if (require('../lib/testing/prod_guard').liveMode() !== 'verify-prod') { console.log('      (live checks skipped: run `npm run verify:prod` for the read-only LOPF checks)'); return done(); }
   const { createClient } = require('@supabase/supabase-js');
   const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
   const { data: comm, error: cErr } = await sb.from('communities').select('id').eq('name', 'Lakes of Pine Forest').maybeSingle();
@@ -176,6 +177,7 @@ const line = (id, annual, monthly) => ({ account_id: id, fund_id: 'F', annual_am
     const sbjs = require('@supabase/supabase-js'); const real = sbjs.createClient; const writes = [];
     sbjs.createClient = (...a) => { const c = real(...a); const from = c.from.bind(c);
       c.from = (tb) => { const q = from(tb); for (const w of ['insert', 'update', 'upsert', 'delete']) q[w] = () => { writes.push(tb + '.' + w); throw new Error('write blocked in test: ' + tb + '.' + w); }; return q; };
+      c.rpc = async (fn) => { writes.push('rpc.' + fn); return { data: null, error: { code: 'XX', message: 'blocked' } }; };
       c.storage = { from: () => ({ upload: async () => { writes.push('storage'); return { error: { message: 'blocked' } }; } }) }; return c; };
     delete require.cache[require.resolve('../api/books.js')];
     const { router } = require('../api/books.js'); sbjs.createClient = real;

@@ -127,7 +127,8 @@ const sum = (m) => m.reduce((s, v) => s + v, 0);
   });
 
   // ---- live ----
-  if (!process.env.SUPABASE_URL || !process.env.SUPABASE_KEY) { console.log('      (live checks skipped)'); return done(); }
+  // Live LOPF reads run only under `npm run verify:prod` (read-only client + network guard).
+  if (require('../lib/testing/prod_guard').liveMode() !== 'verify-prod') { console.log('      (live checks skipped: run `npm run verify:prod`)'); return done(); }
   const { createClient } = require('@supabase/supabase-js');
   const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
   const { data: comm, error: cErr } = await sb.from('communities').select('id').eq('name', 'Lakes of Pine Forest').maybeSingle();

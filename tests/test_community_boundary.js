@@ -8,14 +8,22 @@
 // All fixtures are created and DELETED in a finally block; nothing persists.
 // Requires migration 441 applied (before it, the MultiPolygon set + CHECK
 // rejections do not hold and this suite fails — by design).
+//
+// The database part WRITES (a fixture community), so it runs ONLY against a
+// non-production database (Ed 2026-12-01): set TEST_SUPABASE_URL /
+// TEST_SUPABASE_KEY for npm test (e.g. a local `supabase start` with the
+// migrations applied). Against production, or with no database, it is skipped
+// and only the source guards run. It is never part of `npm run verify:prod`.
 // Run: node tests/test_community_boundary.js
 // ============================================================================
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 const fs = require('fs');
 const path = require('path');
-const { createClient } = require('@supabase/supabase-js');
-const { DEMO_MGMT_CO_ID } = require('../lib/company');
-const sb = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const { liveMode } = require('../lib/testing/prod_guard');
+const MODE = liveMode();
+const sb = MODE === 'test-db'
+  ? require('@supabase/supabase-js').createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY)
+  : null;
 
 let fails = 0;
 const ok = (c, m) => { console.log(`${c ? '  ok  ' : ' FAIL '} ${m}`); if (!c) fails++; };
@@ -31,7 +39,27 @@ const setB = (id, wkt) => sb.rpc('community_boundary_set', { p_community_id: id,
 const getB = async (id) => (await sb.rpc('community_boundary_geojson', { p_community_id: id })).data;
 const finite = (c) => !!c && Number.isFinite(c.lat) && Number.isFinite(c.lng);
 
+function sourceGuards() {
+  // 5/6 source guard: neither consumer traverses GeoJSON rings for the center
+  // anymore; both use the RPC-provided center. Prevents regressing the exact
+  // Polygon-only assumption this work removed.
+  const portalSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
+  const reserveSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'reserve_studies.js'), 'utf8');
+  ok(!/boundary\.coordinates\??\.\[0\]/.test(portalSrc) && /bData\.center/.test(portalSrc),
+    '5. api/portal.js uses RPC center, no coordinates[0] ring traversal');
+  ok(!/boundary\.coordinates\??\.\[0\]/.test(reserveSrc) && /bData\.center/.test(reserveSrc),
+    '6. api/reserve_studies.js uses RPC center, no coordinates[0] ring traversal');
+}
+
+if (!sb) {
+  sourceGuards();
+  console.log(`  SKIP  database contract checks (${MODE === 'none' ? 'no database configured' : 'SUPABASE_URL is production and this check writes a fixture'}; set TEST_SUPABASE_URL to a non-production database to run them)`);
+  console.log(fails ? `\n✗ community-boundary: ${fails} failure(s)` : '\n✓ community-boundary: source guards verified; database checks skipped');
+  process.exit(fails ? 1 : 0);
+}
+
 (async () => {
+  const { DEMO_MGMT_CO_ID } = require('../lib/company');
   let communityId = null;
   try {
     const slug = 'zztest-boundary-' + Date.now();
@@ -85,15 +113,7 @@ const finite = (c) => !!c && Number.isFinite(c.lat) && Number.isFinite(c.lng);
     ok(!s8.error && g8 && g8.boundary && g8.boundary.type === 'Polygon' && finite(g8.center),
       '8. write+read RPC paths operational after type change (round trips both subtypes)');
 
-    // 5/6 source guard: neither consumer traverses GeoJSON rings for the center
-    // anymore; both use the RPC-provided center. Prevents regressing the exact
-    // Polygon-only assumption this work removed.
-    const portalSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
-    const reserveSrc = fs.readFileSync(path.join(__dirname, '..', 'api', 'reserve_studies.js'), 'utf8');
-    ok(!/boundary\.coordinates\??\.\[0\]/.test(portalSrc) && /bData\.center/.test(portalSrc),
-      '5. api/portal.js uses RPC center, no coordinates[0] ring traversal');
-    ok(!/boundary\.coordinates\??\.\[0\]/.test(reserveSrc) && /bData\.center/.test(reserveSrc),
-      '6. api/reserve_studies.js uses RPC center, no coordinates[0] ring traversal');
+    sourceGuards();
 
   } catch (e) {
     console.error('ERROR', e.message); fails++;

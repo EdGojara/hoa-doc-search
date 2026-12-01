@@ -23,6 +23,7 @@ if (fs.existsSync(CONFIG_PATH)) { try { cfg = JSON.parse(fs.readFileSync(CONFIG_
 const batches = cfg.stored_batches || {};
 if (!batches.cg && !batches.qr) { console.log('SKIP  stored-batch normalize proof (no stored_batches in the local config)'); process.exit(0); }
 if (!process.env.SUPABASE_URL || !process.env.SUPABASE_KEY) { console.log('SKIP  stored-batch normalize proof (no database credentials)'); process.exit(0); }
+if (require('../lib/testing/prod_guard').liveMode() === 'production') { console.log('SKIP  stored-batch normalize proof (production; run `npm run verify:prod`)'); process.exit(0); }
 const { createClient } = require('@supabase/supabase-js');
 const { readOnlyClient } = require('../lib/onboarding/write_gate');
 const E = require('../lib/onboarding/engine');

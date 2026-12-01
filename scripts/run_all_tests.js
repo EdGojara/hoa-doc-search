@@ -31,15 +31,52 @@
 //   npm test                 run everything
 //   npm test -- --bail       stop at the first failure (old behaviour)
 //   npm test -- --only=board run just the checks whose name matches
+//
+// PRODUCTION SAFETY (Ed 2026-12-01). A development test run never touches the
+// production database. Before any check starts this runner refuses to run if
+// SUPABASE_URL (or DATABASE_URL, TEST_SUPABASE_URL, ...) points at production,
+// unless ALLOW_PROD_ENV_IN_TESTS=1 is set; and every child gets a scrubbed
+// environment (no Supabase/Anthropic/OpenAI/Graph/... keys, nothing named
+// like a secret) plus scripts/test_env_preload.js, which makes dotenv a no-op
+// and refuses network calls to Supabase hosts. A test database is passed
+// only as TEST_SUPABASE_URL / TEST_SUPABASE_KEY and only if it is not
+// production. Read-only production checks: `npm run verify:prod`.
+// See lib/testing/prod_guard.js.
 // ============================================================================
 const { spawnSync } = require('child_process');
 const path = require('path');
 
 const ROOT = path.resolve(__dirname, '..');
+const guard = require('../lib/testing/prod_guard');
+
+// ---- production guard: runs before anything else -------------------------------
+const prodTargets = guard.productionTargets(process.env, { root: ROOT });
+if (prodTargets.length && process.env.ALLOW_PROD_ENV_IN_TESTS !== '1') {
+  console.error('\n  npm test refused: ' + prodTargets.join(', ') + ' points at the PRODUCTION database.');
+  console.error('  Development tests must not run against production. Unset it, or use a local');
+  console.error('  database via TEST_SUPABASE_URL / TEST_SUPABASE_KEY. Read-only production');
+  console.error('  checks are `npm run verify:prod`. (ALLOW_PROD_ENV_IN_TESTS=1 lets the run start;');
+  console.error('  the children still receive no production credentials.)\n');
+  process.exit(2);
+}
+let CHILD_ENV;
+try {
+  const scrubbed = guard.childTestEnv(process.env, { root: ROOT });
+  CHILD_ENV = scrubbed.env;
+  if (scrubbed.removed.length) console.log(`[test guard] ${scrubbed.removed.length} secret env var(s) withheld from test processes`);
+  console.log(scrubbed.testDb ? '[test guard] test database: TEST_SUPABASE_URL (non-production)'
+    : '[test guard] no database credentials passed to tests; .env files are not loaded');
+} catch (e) {
+  console.error('\n  npm test refused: ' + e.message + '\n');
+  process.exit(2);
+}
 
 // Order preserved from the original chain: cheap static checks first, then
 // fixtures, then the live-data checks.
 const CHECKS = [
+  // Production safety first: npm test refuses a production URL, children get no secrets,
+  // verify:prod is read-only (Ed 2026-12-01).
+  'tests/test_prod_test_guard.js',
   'scripts/check_constraint_values.js',
   // AI decision layer — all OFFLINE/deterministic (no API): the router safety
   // gate, the ACC contract semantics, the six adjudicated ACC fixtures, the
@@ -579,7 +616,7 @@ for (const rel of queue) {
   process.stdout.write(`\n──────── ${label} ────────\n`);
   const t0 = Date.now();
   const r = spawnSync(process.execPath, [path.join(ROOT, rel)], {
-    cwd: ROOT, stdio: 'inherit', env: process.env,
+    cwd: ROOT, stdio: 'inherit', env: CHILD_ENV,
   });
   const ms = Date.now() - t0;
   const ok = r.status === 0;
