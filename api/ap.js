@@ -932,10 +932,14 @@ router.get('/invoices/:id', async (req, res) => {
     // to chase a credit that's on the invoice in front of him is how a control
     // gets ignored. (Ed 2026-07-15.)
     let appliedCredit = null;
+    // A discount printed on the order (free shipping, a promotion) reduces the purchase.
+    // It is shown as a discount, never as a credit the vendor owes us. (Ed 2026-12-01.)
+    let purchaseDiscount = null;
     try {
       const { detectAppliedCredits } = require('../lib/ap/credit_match');
       const r = detectAppliedCredits(lines || [], openCredits);
       if (r.applied) appliedCredit = r;
+      if (r.discount_lines && r.discount_lines.length) purchaseDiscount = { cents: r.discount_cents, note: r.discount_note, lines: r.discount_lines.map((l) => ({ line_number: l.line_number, description: l.description, amount_cents: l.amount_cents })) };
     } catch (e) { console.warn('[ap] applied-credit check skipped:', e.message); }
     // Which approval path: consistent + recurring -> Ed releases directly;
     // anything else (or an owed credit) -> a manager vouches first. (Ed 2026-07-15.)
@@ -1004,7 +1008,7 @@ router.get('/invoices/:id', async (req, res) => {
       }
     } catch (e) { console.warn('[ap] restatement classify skipped:', e.message); }
 
-    res.json({ invoice, lines: outLines, approvals: approvals || [], recurrence, policy, open_credits: openCredits, applied_credit: appliedCredit, statement, restatement, documents });
+    res.json({ invoice, lines: outLines, approvals: approvals || [], recurrence, policy, open_credits: openCredits, applied_credit: appliedCredit, purchase_discount: purchaseDiscount, statement, restatement, documents });
   } catch (err) {
     console.error('[ap] invoice detail failed:', err);
     res.status(500).json({ error: safeErrorMessage(err) });

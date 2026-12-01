@@ -76,10 +76,10 @@ check('ensureVendorForInvoice without dryRun still CREATES (intake behavior unch
 });
 check('intake and the dry run share ONE vendor-resolution function', () => {
   const i = src('lib/ap/intake.js');
-  assert.ok(/const v = await resolveInvoiceVendor\(\{ extracted, vendorIdHint, directives \}\);/.test(i));
+  assert.ok(/const v = await resolveInvoiceVendor\(\{ extracted, vendorIdHint, directives, context: \{ filename, subject: emailSubject \|\| '', senderEmail: staffSenderEmail \|\| '', text: achHintText \|\| '' \} \}\);/.test(i));
   assert.strictEqual((i.match(/ensureVendorForInvoice\(\{ extracted/g) || []).length, 1, 'only resolveInvoiceVendor calls ensureVendorForInvoice');
   const s = src('scripts/ap_replay_emails.js');
-  assert.ok(/resolveInvoiceVendor\(\{ extracted: x, vendorIdHint: m\.resolved_vendor_id \|\| null, directives, dryRun: true \}\)/.test(s));
+  assert.ok(/resolveInvoiceVendor\(\{ extracted: x, vendorIdHint: m\.resolved_vendor_id \|\| null, directives, dryRun: true, context: \{ filename: f\.name,/.test(s), 'the dry run hands the same Amazon-marketplace context (file name, subject, sender, text)');
 });
 const { predictOutcome } = require('../lib/ap/replay_emails');
 const NEW_ZOO = { name: 'Happy Hooves Petting Zoo' };
