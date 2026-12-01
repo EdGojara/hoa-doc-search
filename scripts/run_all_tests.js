@@ -210,6 +210,7 @@ const CHECKS = [
   'tests/sql/630_owner_of_record_correction_sets_e2e.mjs',          // owner-of-record correction sets: a swap applied atomically under one owner authorization (2026-12-01)
   'tests/test_interest_catchup.js',
   'tests/test_interest_posting_pause.js',
+  'tests/test_interest_unidentified_receipts.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
