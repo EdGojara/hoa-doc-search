@@ -208,6 +208,7 @@ const CHECKS = [
   'tests/sql/627_reese_pending_transfers_e2e.mjs',              // Reese prepares pending transfers (617 + 627, 625 superseded); a person approves, in app or verified chat (2026-12-01)
   'tests/sql/626_owner_of_record_corrections_e2e.mjs',            // owner-of-record corrections: propose, owner authorization, apply, invariants (2026-12-01)
   'tests/test_interest_catchup.js',
+  'tests/test_interest_posting_pause.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
