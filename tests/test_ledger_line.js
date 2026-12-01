@@ -20,8 +20,9 @@ const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'homeowner.htm
 const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const money = (c) => { c = Number(c) || 0; return (c < 0 ? '-' : '') + '$' + (Math.abs(c) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }); };
 const d10 = (s) => (s ? String(s).slice(0, 10) : '');
-const rowLine = html.split('\n').find((l) => l.includes('(d.ar.transactions||[]).slice(0,8)'));
-const renderRows = (txns, ledgerLine) => new Function('d', 'esc', 'money', 'd10', 'LedgerLine', `return ${rowLine.trim().replace(/^\$\{/, '').replace(/\}$/, '')};`)({ ar: { transactions: txns } }, esc, money, d10, ledgerLine);
+// The selected property's activity rows (Ed 2026-12-01: one property's ledger at a time).
+const rowLine = html.split('\n').find((l) => l.includes('const txRows=(ar.transactions||[]).map('));
+const renderRows = (txns, ledgerLine) => new Function('ar', 'esc', 'money', 'd10', 'LedgerLine', `return ${rowLine.trim().replace(/^const txRows=/, '').replace(/;\s*$/, '')};`)({ transactions: txns }, esc, money, d10, ledgerLine);
 const text = (h) => h.replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 
 t('label: a row with a description reads as its description, invoice number included', () => {
