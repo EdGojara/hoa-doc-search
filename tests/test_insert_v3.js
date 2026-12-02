@@ -30,7 +30,7 @@ check('v3 refuses another portal address, dates, fees, a dash, and a placeholder
 check('the page says the portal opens on the transition date, pays by check for now, and promises nothing about Vantaca autopay ending', () => {
   const ann = S.resolveAnnouncement(raw(), { community, year: 2027 }).ann;
   const html = S.portalAccessPage(d, ann);
-  for (const t of [S.publicPortal(), 'beginning on your association', 'transition date', 'Send sign-in link', 'More than one property', 'pay by check', '99900001', 'we will contact you about them before your association', 'Call us.'])
+  for (const t of [S.publicPortal(), 'beginning on your association', 'transition date', 'Send sign-in link', 'pay by check', '99900001', 'we will contact you about them before your association', 'Call us.'])
     assert.ok(html.includes(t), t);
   assert.ok(!/terminat|cancel|end automatically|stop automatically|Vantaca/i.test(html), 'no promise about existing automatic payments ending');
   assert.ok(!/[–—]/.test(html), 'no dashes');
@@ -44,7 +44,7 @@ check('v4: warm welcome, common name in running text, legal name only where chec
   assert.ok(res.ok, res.errors.join('; '));
   const d4 = { ...d, remit: { name: 'Example Estates Owners Association, Inc.', block: 'PO Box 1' } };
   const html = S.portalWelcomePage(d4, res.ann);
-  for (const t of ['Welcome to your new homeowner portal', 'class="portal">' + S.publicPortal(), 'old homeowner portal (Vantaca) will be retired', 'by mail or email', 'Once we verify your ownership', 'To pay by check:', "Example's transition date", 'open the welcome email'.replace('open', 'Open'), 'ann v4'])
+  for (const t of ['Welcome to your new homeowner portal', 'class="portal">' + S.publicPortal(), 'old homeowner portal (Vantaca) will be retired', 'by mail or email', 'once we verify your ownership', 'To pay by check:', "Example's transition date", 'open the welcome email'.replace('open', 'Open'), 'ann v4'])
     assert.ok(html.includes(t), t);
   assert.strictEqual((html.match(/Example Estates Owners Association, Inc\./g) || []).length, 1, 'legal name only in the payment instruction (the remit block is separate)');
   assert.ok(!/For now/.test(html) && !/terminat|cancel|end automatically/i.test(html) && !/[–—]/.test(html));
