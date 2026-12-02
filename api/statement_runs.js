@@ -20,7 +20,7 @@ const UUID = /^[0-9a-f-]{36}$/i;
 const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}` });
 const fail = (res, what, err) => {
   const code = err && err.code;
-  const status = code === 'invalid_input' || code === 'config_missing' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation'].includes(code) ? 409 : code === '42501' ? 403 : 500;
+  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation'].includes(code) ? 409 : code === '42501' || code === 'owner_approval_required' ? 403 : 500;
   console.error(`[statement_runs] ${what} failed:`, err && err.message);
   res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
 };
@@ -44,12 +44,24 @@ router.post('/holds', express.json(), async (req, res) => {
     res.json(await SR.addHold(supabase, { community_id: b.community_id, account_number: b.account_number, fiscal_year: b.fiscal_year ? Number(b.fiscal_year) : null, reason_category: b.reason_category, reason: b.reason, resolution_owner: b.resolution_owner, by: staffBy(u), source: 'staff' }));
   } catch (err) { fail(res, 'add hold', err); }
 });
+// Release with evidence (Ed 2026-12-01, migration 636). Staff: evidence_type + evidence_id; the database validates them
+// against the lot and refuses a restricted hold without the owner's approval.
 router.post('/holds/:id/release', express.json(), async (req, res) => {
   try {
     const u = await requireStaff(req, res); if (!u) return;
     if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'hold id' });
-    res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: (req.body || {}).reason, by: staffBy(u) }));
+    const b = req.body || {};
+    if (b.evidence_type === 'owner_in_app') return res.status(400).json({ error: 'owner_in_app is the owner release route' });
+    res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: b.reason, evidence_type: b.evidence_type, evidence_id: b.evidence_id, by: staffBy(u) }));
   } catch (err) { fail(res, 'release hold', err); }
+});
+// The owner releases a hold himself (counsel, ownership, his reserved decisions): his signed-in release is the approval.
+router.post('/holds/:id/owner-release', express.json(), async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'hold id' });
+    res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: (req.body || {}).reason, evidence_type: 'owner_in_app', evidence_id: u.user && u.user.id, by: { who: u.email, provenance: null } }));
+  } catch (err) { fail(res, 'owner release hold', err); }
 });
 // Import an existing held list ("account,reason" per line), attributed to the signed-in person, with the file's SHA-256.
 router.post('/holds/import', express.json({ limit: '1mb' }), async (req, res) => {

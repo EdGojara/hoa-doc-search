@@ -107,6 +107,8 @@ async function loadPackage(){
         +'<details><summary>Held and exception accounts</summary><div class="scroll"><table><tr><th>Account</th><th>Why</th><th class="num">Amount</th></tr>'
         +[...(a.detail.deferred||[]).map(x=>[x.account,x.reason,x.pay_this_amount]),...(a.detail.counsel||[]).map(x=>[x.account,x.reason,x.pay_this_amount]),...(a.detail.exceptions||[]).map(x=>[x.account,(x.reasons||[]).join('; '),x.pay_this_amount])]
           .map(r=>'<tr><td>'+esc(r[0])+'</td><td>'+esc(r[1])+'</td><td class="num">'+usd(r[2])+'</td></tr>').join('')+'</table></div></details>'
+        +'<details><summary>Mailing holds: '+((a.holds||{}).outstanding||[]).length+' outstanding, '+((a.holds||{}).released||[]).length+' released</summary><div class="scroll"><table><tr><th>Account</th><th>Status</th><th>Category</th><th>Reason</th><th>Recorded by</th><th>Released by, evidence</th></tr>'
+        +[...((a.holds||{}).outstanding||[]),...((a.holds||{}).released||[])].map(h=>'<tr><td>'+esc(h.account)+'</td><td>'+esc(h.status)+'</td><td>'+esc(h.category.replace(/_/g,' '))+(h.restricted?' (owner approval)':'')+'</td><td>'+esc(h.reason)+'</td><td>'+esc(h.recorded_by)+(h.recorded_provenance?' ('+esc(h.recorded_provenance.replace(/_/g,' '))+')':'')+'</td><td>'+(h.released?esc(h.released.by)+(h.released.provenance?' ('+esc(h.released.provenance.replace(/_/g,' '))+')':'')+', '+esc((h.released.evidence||{}).type||'')+' '+esc((h.released.evidence||{}).id||'')+': '+esc(h.released.how||''):'')+'</td></tr>').join('')+'</table></div></details>'
         +(files?'<details><summary>Files</summary><div class="k">'+files+'</div></details>':'')
         +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;">'+release+approve+'</div></div>';
     }).join('');
@@ -125,10 +127,26 @@ async function loadHolds(){
   const c=$('community').value; $('addHold').hidden=!c; if(!c){ $('holds').innerHTML=''; return; }
   const r=await af('/api/statement-runs/holds?community_id='+encodeURIComponent(c)+'&year='+encodeURIComponent($('year').value)); const d=await r.json().catch(()=>({}));
   if(!r.ok){ $('holds').innerHTML='<div class="card" style="color:#991b1b;">'+esc(d.error||'Could not load holds')+'</div>'; return; }
-  $('holds').innerHTML='<div class="card scroll"><table><tr><th>Account</th><th>Category</th><th>Reason</th><th>Resolves it</th><th>Recorded by</th><th></th></tr>'
-    +(d.holds.length?d.holds.map(h=>'<tr><td>'+esc(h.account_number)+'</td><td>'+esc(h.reason_category.replace(/_/g,' '))+'</td><td>'+esc(h.reason)+'</td><td>'+esc(h.resolution_owner)+'</td><td>'+esc(h.created_by)+(h.source==='import'?' (import of '+esc(h.source_file)+')':'')+'</td><td><button class="btn ghost" onclick="releaseHold(\''+h.id+'\')">Release</button></td></tr>').join(''):'<tr><td colspan="6" class="k">No active holds.</td></tr>')+'</table></div>';
+  const RESTR=['legal','counsel_review','ownership','owner_decision'];
+  $('holds').innerHTML='<div class="card scroll"><table><tr><th>Account</th><th>Category</th><th>Reason</th><th>Resolves it</th><th>Assigned</th><th>Follow up by</th><th>Recorded by</th><th></th></tr>'
+    +(d.holds.length?d.holds.map(h=>{ const r=RESTR.includes(h.reason_category)||h.reserved_for_owner; return '<tr><td>'+esc(h.account_number)+'</td><td>'+esc(h.reason_category.replace(/_/g,' '))+(r?' <span class="pill warn">owner approval</span>':'')+'</td><td>'+esc(h.reason)+'</td><td>'+esc(h.resolution_owner)+'</td><td>'+esc(h.assigned_to||'')+'</td><td>'+esc(h.follow_up_due||'')+'</td><td>'+esc(h.created_by)+(h.source==='import'?' (import of '+esc(h.source_file)+')':'')+'</td><td><button class="btn ghost" onclick="releaseHold(\''+h.id+'\','+(r?'true':'false')+')">Release</button></td></tr>'; }).join(''):'<tr><td colspan="8" class="k">No active holds.</td></tr>')+'</table></div>';
 }
-async function releaseHold(id){ const reason=prompt('Why is this lot released for mailing?'); if(!reason) return; try{ await jpost('/api/statement-runs/holds/'+id+'/release',{reason}); say('Hold released.'); loadHolds(); }catch(e){ say(e.message,true); } }
+// A release needs evidence that the issue is resolved (the database checks it concerns this lot). A counsel, legal,
+// ownership or owner-decision hold releases only on the owner's approval: the owner releases it here himself, or
+// cites the correction, transfer, posted run or owner authorization he already approved.
+async function releaseHold(id, restricted){
+  const ownerOwn = restricted && confirm('This hold needs the owner\'s approval. Are you the owner releasing it yourself? (Cancel to cite an approval already on record.)');
+  const reason=prompt('How was the issue resolved?'); if(!reason) return;
+  try{
+    if(ownerOwn){ await jpost('/api/statement-runs/holds/'+id+'/owner-release',{reason}); }
+    else {
+      const type=prompt('Evidence type: email, audit_event, document, owner_of_record_correction, owner_of_record_correction_set, ownership_transfer, accounting_run or owner_authorization'); if(!type) return;
+      const eid=prompt('Evidence id (the record that shows it is resolved):'); if(!eid) return;
+      await jpost('/api/statement-runs/holds/'+id+'/release',{reason, evidence_type:type.trim(), evidence_id:eid.trim()});
+    }
+    say('Hold released.'); loadHolds(); loadPackage();
+  }catch(e){ say(e.message,true); }
+}
 $('hAdd').onclick=async()=>{ try{ await jpost('/api/statement-runs/holds',{ community_id:$('community').value, account_number:$('hAcct').value.trim(), fiscal_year:Number($('year').value), reason_category:$('hCat').value, reason:$('hReason').value.trim(), resolution_owner:$('hOwner').value.trim() }); say('Hold recorded.'); $('hAcct').value=''; $('hReason').value=''; loadHolds(); }catch(e){ say(e.message,true); } };
 $('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
 $('reload').onclick=()=>{ loadPackage(); loadHolds(); };
