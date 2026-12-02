@@ -1,0 +1,102 @@
+{
+  "migration": "633_assessment_due_date_rules.sql",
+  "summary": "One source of truth for assessment due dates (Ed 2026-12-01): assessment_due_date_rules (per association or section, provision quoted, source document), property_assessment_sections (each lot's section from its county legal description) and the resolver assessment_due_date(property, fiscal_year). Canyon Gate: Sections 1-7 due January 15, Section 8 due January 1 (Article VI, Section 3 of each Declaration); 721 lots mapped. Changes no charge, due date, journal entry, ledger row or balance.",
+  "requires": [],
+  "preflight": [
+    {
+      "name": "the eight Canyon Gate section Declarations are in the governing-document library",
+      "sql": "SELECT count(*)::int FROM library_documents WHERE id IN ('44dab952-6ae9-4c02-aecd-cd89d1b7e5ec','a59a44c0-1f45-42f6-ae72-64995d6b44c0','56bb44ee-72a7-408b-81a7-367d30b889ee','2bd20aac-631c-43b0-a217-fcbaea595f3f','eb2cce77-56ce-4613-8ee6-db666ca1af3f','3650094b-b227-47d1-af9c-c05806db0d2e','f1d03992-c653-4c1d-a2cc-aea7baefc8fe','b0fdd29d-047d-4193-8771-7464c0a4fd17')",
+      "expect": 8
+    },
+    {
+      "name": "no due-date rule table exists yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('assessment_due_date_rules','property_assessment_sections')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "New tables assessment_due_date_rules and property_assessment_sections (service_role only), and the function assessment_due_date(uuid, integer).",
+    "8 Canyon Gate rules (Sections 1-7: January 15; Section 8: January 1) and 721 Canyon Gate lot sections.",
+    "No charge, due date, journal entry, ledger row or balance changes."
+  ],
+  "objects": {
+    "added": [
+      "column:assessment_due_date_rules.community_id",
+      "column:assessment_due_date_rules.created_at",
+      "column:assessment_due_date_rules.due_day",
+      "column:assessment_due_date_rules.due_month",
+      "column:assessment_due_date_rules.effective_from_year",
+      "column:assessment_due_date_rules.id",
+      "column:assessment_due_date_rules.provision",
+      "column:assessment_due_date_rules.recorded_by",
+      "column:assessment_due_date_rules.section",
+      "column:assessment_due_date_rules.source_library_document_id",
+      "column:property_assessment_sections.block",
+      "column:property_assessment_sections.community_id",
+      "column:property_assessment_sections.county_ref",
+      "column:property_assessment_sections.created_at",
+      "column:property_assessment_sections.legal_description",
+      "column:property_assessment_sections.lot",
+      "column:property_assessment_sections.property_id",
+      "column:property_assessment_sections.recorded_by",
+      "column:property_assessment_sections.section",
+      "column:property_assessment_sections.source",
+      "column:property_assessment_sections.updated_at",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_community_id_fkey",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_due_day_check",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_due_month_check",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_effective_from_year_check",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_pkey",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_provision_check",
+      "constraint:assessment_due_date_rules.assessment_due_date_rules_source_library_document_id_fkey",
+      "constraint:property_assessment_sections.property_assessment_sections_community_id_fkey",
+      "constraint:property_assessment_sections.property_assessment_sections_pkey",
+      "constraint:property_assessment_sections.property_assessment_sections_property_id_fkey",
+      "constraint:property_assessment_sections.property_assessment_sections_section_check",
+      "function:assessment_due_date",
+      "index:assessment_due_date_rules_one_per_scope",
+      "index:assessment_due_date_rules_pkey",
+      "index:property_assessment_sections_community",
+      "index:property_assessment_sections_pkey",
+      "table:assessment_due_date_rules",
+      "table:property_assessment_sections",
+      "trigger:property_assessment_sections.trg_property_assessment_sections_updated_at"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "assessment_due_date_rules": 8,
+    "property_assessment_sections": 721,
+    "homeowner_transactions": 0,
+    "journal_entries": 0
+  },
+  "protected": [
+    {
+      "table": "homeowner_transactions",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "Canyon Gate rules: Sections 1-7 on January 15, Section 8 on January 1, each with its quoted provision and source Declaration",
+      "sql": "SELECT count(*)::int FROM assessment_due_date_rules WHERE community_id = 'a0000000-0000-4000-8000-000000000003' AND due_month = 1 AND source_library_document_id IS NOT NULL AND provision LIKE '%Article VI, Section 3: \"The annual periods for which maintenance charges shall be levied shall be January 1 through December 31, with payment being due by January %' AND ((section IN ('1','2','3','4','5','6','7') AND due_day = 15 AND provision LIKE '%due by January 15, of each year.\"') OR (section = '8' AND due_day = 1 AND provision LIKE '%due by January 1 of each year.\"'))",
+      "expect": 8
+    },
+    {
+      "name": "721 Canyon Gate lots carry a section; every Canyon Gate property has one",
+      "sql": "SELECT count(*)::int FROM properties p JOIN property_assessment_sections s ON s.property_id = p.id AND s.community_id = p.community_id WHERE p.community_id = 'a0000000-0000-4000-8000-000000000003'",
+      "expect": 721
+    },
+    {
+      "name": "section counts: 1:150, 2:210, 3:117, 4:72, 5:73, 6:39, 7:56, 8:4",
+      "sql": "SELECT count(*)::int FROM (SELECT section, count(*) n FROM property_assessment_sections WHERE community_id = 'a0000000-0000-4000-8000-000000000003' GROUP BY section) x WHERE (section, n) IN (('1',150),('2',210),('3',117),('4',72),('5',73),('6',39),('7',56),('8',4))",
+      "expect": 8
+    },
+    {
+      "name": "the resolver: 717 Canyon Gate lots due 2027-01-15 and 4 due 2027-01-01, none unresolved",
+      "sql": "SELECT (count(*) FILTER (WHERE assessment_due_date(id, 2027) = DATE '2027-01-15') = 717 AND count(*) FILTER (WHERE assessment_due_date(id, 2027) = DATE '2027-01-01') = 4 AND count(*) FILTER (WHERE assessment_due_date(id, 2027) IS NULL) = (count(*) - 721))::int FROM properties WHERE community_id = 'a0000000-0000-4000-8000-000000000003'",
+      "expect": 1
+    }
+  ]
+}

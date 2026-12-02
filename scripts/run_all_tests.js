@@ -214,6 +214,7 @@ const CHECKS = [
   'tests/sql/630_owner_of_record_correction_sets_e2e.mjs',          // owner-of-record correction sets: a swap applied atomically under one owner authorization (2026-12-01)
   'tests/sql/635_owner_of_record_proposal_provenance_e2e.mjs',      // owner-of-record proposals record who prepared them (claude_code_* never as a teammate) (2026-12-01)
   'tests/sql/632_qr_interest_ten_percent_e2e.mjs',               // 632 Quail Ridge interest 12% -> 10% through the apply tool: net 0 rows, other rows unchanged (2026-12-01)
+  'tests/sql/633_assessment_due_date_rules_e2e.mjs',             // 633 assessment due-date rules (Canyon Gate per section) through the apply tool; the resolver (2026-12-01)
   'tests/test_interest_catchup.js',
   'tests/test_interest_posting_pause.js',
   'tests/test_interest_unidentified_receipts.js',
