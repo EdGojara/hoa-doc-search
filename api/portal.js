@@ -451,14 +451,18 @@ let _rateLimitLastPrune = Date.now();
 /** Check whether `key` has exceeded `limit` hits within the rolling window.
  *  Returns { allowed: bool, retryAfterSeconds: number }. Increments the
  *  count if allowed (side-effecting on purpose — simpler call sites). */
-// The caller's address for rate limits. Render's edge proxy appends the real client
-// address as the LAST X-Forwarded-For entry (a client can prepend fake entries,
-// never append after Render's), and 'trust proxy' is not set on this app, so req.ip
-// is Render's proxy node: per-IP limits keyed on req.ip spread across proxy nodes
-// and did not hold (found 12/2 in the registration test). (Ed 2026-12-02)
+// The caller's address for rate limits (Ed 2026-12-02). Render serves this app
+// behind Cloudflare: Cloudflare sets True-Client-IP / CF-Connecting-IP to the real
+// visitor (it overwrites any value a client sends), while req.ip is a Render proxy
+// node and the last X-Forwarded-For entry is a Cloudflare edge, both of which vary
+// per request (measured 12/2 with /api/portal-admin/request-ip-headers). Limits
+// keyed on either never held.
 function _clientIp(req) {
-  const parts = String((req.headers && req.headers['x-forwarded-for']) || '').split(',').map((x) => x.trim()).filter(Boolean);
-  return parts.length ? parts[parts.length - 1] : (req.ip || 'unknown');
+  const h = (req && req.headers) || {};
+  const v = String(h['true-client-ip'] || h['cf-connecting-ip'] || '').trim();
+  if (v) return v;
+  const parts = String(h['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return parts.length ? parts[0] : (req.ip || 'unknown');
 }
 
 function _consumeRateLimit(key, limit) {
