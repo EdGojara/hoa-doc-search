@@ -56,10 +56,10 @@ check('monthly statements print without a notes page by default; the statement P
   assert.ok(api.includes("req.query.download ? 'attachment' : 'inline'"), 'download=1 saves the file');
 });
 
-check('printed statements say they are unaudited management statements, with no audit-style assurances', () => {
+check('printed statements carry the standard attribution, no unaudited/preliminary disclaimer (Ed 2026-12-02), and no audit-style assurances', () => {
   const ex = fs.readFileSync(path.join(__dirname, '..', 'lib/statements/export.js'), 'utf8');
   const r = fs.readFileSync(path.join(__dirname, '..', 'lib/statements/render.js'), 'utf8');
-  assert.ok(ex.includes('Unaudited management financial statements') && r.includes('Unaudited management financial statements'));
+  assert.ok(!/Unaudited management financial statements|PERIOD NOT CLOSED/.test(ex + r) && ex.includes("require('./attribution').html()") && r.includes('ATTR.html('));
   assert.ok(!/audited by|independent auditor|reasonable assurance/i.test(r + ex));
 });
 

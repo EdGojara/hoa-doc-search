@@ -39,9 +39,10 @@ const find = (model, num) => { for (const s of model.sections) for (const g of s
   check('assets total includes Unmapped', bs.totals.assets.current === bs.sections[0].groups.reduce((t, g) => t + g.values.current, 0));
   check('unmapped accounts raise a warning; mapping is not complete', bs.warnings.some((w) => w.code === 'unmapped_accounts' && w.count === 2) && bs.mapping.mapping_complete === false && bs.mapping.unmapped.length === 2);
   check('categories come only from APPROVED mappings (the proposal does not group)', !bs.sections[0].groups.some((g) => g.kind === 'category' && g.lines.some((l) => l.account_number === '1405')));
-  check('lifecycle: September is DRAFT, closed through 8/31', bs.lifecycle.status === 'draft' && /DRAFT/.test(bs.lifecycle.label) && /8\/31\/2026/.test(bs.lifecycle.note));
+  // Ed 2026-12-02 reporting standard: DRAFT is the only printed designation; the close facts stay on the model.
+  check('lifecycle: September is DRAFT (the only designation), closed through 8/31 kept for the controls', bs.lifecycle.status === 'draft' && bs.lifecycle.label === 'DRAFT' && !bs.lifecycle.note && bs.lifecycle.closed_through === '2026-08-31');
   const aug = await M.buildBalanceSheetModel(sb, { community_id: F.CID, as_of: '2026-08-31', now: NOW });
-  check('lifecycle: August is closed, with who and when from the close record', aug.lifecycle.status === 'closed' && aug.lifecycle.label === 'Closed through 8/31/2026' && aug.lifecycle.closed_by === 'Association Manager' && aug.lifecycle.closed_at);
+  check('lifecycle: August is closed (no printed designation), with who and when from the close record', aug.lifecycle.status === 'closed' && aug.lifecycle.label === '' && aug.lifecycle.closed_by === 'Association Manager' && aug.lifecycle.closed_at);
   const fv = await M.buildBalanceSheetModel(sb, { community_id: F.CID, as_of: '2026-09-30', view: 'fund', now: NOW });
   check('fund view: a column per fund plus total; funds add to the total and tie to the engine', fv.columns.map((c) => c.key).join() === 'fund:OPR,fund:RES,total' && fv.totals.assets['fund:OPR'] + fv.totals.assets['fund:RES'] === fv.totals.assets.total && fv.engine_tie.every((t) => t.ties));
   check('the snapshot hash is stable across a JSON round trip (what a packet stores re-verifies)', M.modelSha(JSON.parse(JSON.stringify(bs))) === bs.snapshot_sha256);
@@ -66,7 +67,7 @@ const find = (model, num) => { for (const s of model.sections) for (const g of s
   check('web: every account line carries its drill target', (web.match(/data-drill=/g) || []).length > 20 && /&quot;level&quot;:&quot;account&quot;/.test(web));
   check('print: categories only, but unmapped accounts are always listed', /Utility Deposits/.test(pr) && /Gate Project Escrow/.test(pr) && !/Operating Checking/.test(pr));
   check('the rendered statement carries its model version and snapshot', web.includes(`data-snapshot="${bs.snapshot_sha256}"`) && web.includes('data-model-version="trusted.statement.v1"'));
-  check('draft banner on an open period', /DRAFT – PERIOD NOT CLOSED/.test(pr));
+  check('an open period prints DRAFT only: no unclosed-period or unaudited language', /<b>DRAFT<\/b>/.test(pr) && !/PERIOD NOT CLOSED|still open|unaudited|preliminary/i.test(pr));
   const doc = R.renderDocument([bs, ib]);
   check('the PDF document is the same renderer (print mode), Letter, one statement per page', /@page\{size:Letter/.test(doc) && /class="pb"/.test(doc) && doc.includes(bs.snapshot_sha256));
 
@@ -299,7 +300,7 @@ const find = (model, num) => { for (const s of model.sections) for (const g of s
     // bs / ib were built on the fresh fixture at the top of this file. Pinned content hashes: the
     // income statement is unchanged since #109; the balance sheet changed exactly once, when its
     // mapping state key was renamed final_ready -> mapping_complete (Ed 2026-10-10).
-    check('Drama Creek (converted): statement content hashes are the pinned values (income re-pinned 2026-10-13: title "vs. Budget" and the prior-year note reads "September 2025"; no amount changed; balance sheet unchanged)', bs.snapshot_sha256.startsWith('87999b8f716a') && ib.snapshot_sha256.startsWith('7735b864c024') && bs.period.books_start === '2026-01-01', `${bs.snapshot_sha256} ${ib.snapshot_sha256}`);
+    check('Drama Creek (converted): statement content hashes are the pinned values (income re-pinned 2026-10-13: title "vs. Budget" and the prior-year note reads "September 2025"; no amount changed; balance sheet unchanged)', bs.snapshot_sha256.startsWith('98d3f3d41cab') && ib.snapshot_sha256.startsWith('c29b0b45c533') && bs.period.books_start === '2026-01-01', `${bs.snapshot_sha256} ${ib.snapshot_sha256}`);
   }
 
   console.log('balance-sheet subcategories and interfund elimination');
@@ -565,7 +566,7 @@ const find = (model, num) => { for (const s of model.sections) for (const g of s
     check('a recorded basis prints with its calculation and the review note', lineP(po, '4200').values.basis === 'Contract: Acme: $5,200/mo x 12. Needs review: Renewal not yet received.', lineP(po, '4200').values.basis);
     check('summary: no Basis column (category totals only)', !ps.columns.some((c) => c.key === 'basis'));
     const htm = R.renderHtml(po, { mode: 'print', noStyle: true });
-    check('printed: draft lifecycle label, year bands, no variance legend', /DRAFT – PROPOSED, NOT APPROVED/.test(htm) && /<th colspan="3">2026<\/th>/.test(htm) && !/Variance: favorable/.test(R.renderDocument([po])));
+    check('printed: DRAFT only, year bands, no variance legend', /<b>DRAFT<\/b>/.test(htm) && !/NOT APPROVED|not been adopted/i.test(htm) && /<th colspan="3">2026<\/th>/.test(htm) && !/Variance: favorable/.test(R.renderDocument([po])));
   }
 
   console.log('prior-period items recorded this month (conversion re-posts and flagged entries)');
