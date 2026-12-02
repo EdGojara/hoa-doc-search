@@ -119,6 +119,7 @@ const CHECKS = [
   // A grant is history, not ownership: a former owner is refused on every owner route (Ed 2026-12-01).
   'tests/test_former_owner_portal_access.js',
   'tests/test_portal_board_lot_hold.js',         // a board account's homeowner lots honor the hold on every path; board-only access unaffected
+  'tests/test_portal_access_request.js', // first-time registration: no association list, unique lot by account + address, code to the phone on file, no enumeration, owner-of-record grants, launch hold; portal.bedrocktx.com redirect
   'tests/test_portal_launch_hold.js',            // the public launch hold on every invitation / sign-in-link path; owner-only release
   'tests/test_portal_multi_lot_access.js',       // second+ lots need a verified identity link; unverified lots inert, nothing changed
   'tests/test_portal_upcoming_assessment.js',    // upcoming assessment line, separate from the balance, never posted

@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Request Access · Homeowner Portal · Bedrock</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600;700&display=swap">
+<style>
+  * { box-sizing: border-box; }
+  :root { --navy: #0B1D34; --gold: #D4AF37; --cream-soft: #F5F4ED; --ink: #1a1a1a; --ink-soft: #4a4a4a; --ink-faint: #7a7a7a; --rule: #E5E3DA; --err: #b42318;
+    --font-serif: 'Cormorant Garamond', Georgia, serif; --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+  html, body { margin: 0; padding: 0; background: var(--cream-soft); color: var(--ink); font-family: var(--font-sans); font-size: 15px; line-height: 1.5; }
+  .wrap { display: flex; flex-direction: column; min-height: 100vh; align-items: center; padding: 32px 16px; }
+  .card { width: 100%; max-width: 480px; background: #fff; border: 1px solid var(--rule); border-radius: 14px; padding: 28px 24px; box-shadow: 0 8px 24px rgba(11,29,52,.06); }
+  h1 { font-family: var(--font-serif); font-weight: 500; font-size: 28px; margin: 0 0 6px; color: var(--navy); text-align: center; }
+  .sub { text-align: center; color: var(--ink-soft); margin: 0 0 18px; }
+  label { display: block; font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-soft); margin: 14px 0 5px; }
+  .opt { text-transform: none; letter-spacing: 0; font-weight: 400; color: var(--ink-faint); }
+  input, select { width: 100%; padding: 11px 12px; border: 1px solid var(--rule); border-radius: 8px; font: inherit; background: #fff; }
+  input:focus, select:focus { outline: 2px solid var(--gold); border-color: var(--gold); }
+  .hint { font-size: 12.5px; color: var(--ink-faint); margin-top: 4px; }
+  button { width: 100%; margin-top: 20px; padding: 13px; border: 0; border-radius: 8px; background: var(--navy); color: #fff; font: 600 15px var(--font-sans); cursor: pointer; }
+  button[disabled] { opacity: .6; cursor: default; }
+  .err { color: var(--err); font-size: 13.5px; margin-top: 10px; min-height: 1em; }
+  .msg { background: #f6f3ea; border: 1px solid #e8dfc3; border-radius: 8px; padding: 14px; margin: 6px 0 0; }
+  .hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+  .hidden { display: none; }
+  .foot { text-align: center; font-size: 13px; color: var(--ink-faint); margin-top: 16px; }
+  a { color: var(--navy); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>Request portal access</h1>
+    <p class="sub">For homeowners with no email address on file, or whose email has changed.</p>
+
+    <form id="formStep" autocomplete="on" novalidate>
+      <label for="name">Your full name</label>
+      <input id="name" name="name" autocomplete="name" required>
+      <label for="address">Property address</label>
+      <input id="address" name="address" autocomplete="street-address" placeholder="1234 Example Drive" required>
+      <label for="acct">Account number</label>
+      <input id="acct" name="acct" inputmode="numeric" required>
+      <div class="hint">Printed on your statement.</div>
+      <label for="email">Email address to use for the portal</label>
+      <input id="email" name="email" type="email" autocomplete="email" required>
+      <label for="phone">Phone <span class="opt">(optional)</span></label>
+      <input id="phone" name="phone" type="tel" autocomplete="tel">
+      <div class="hp" aria-hidden="true"><label for="website">Website</label><input id="website" name="website" tabindex="-1" autocomplete="off"></div>
+      <button type="submit" id="btnSubmit">Request access</button>
+      <div class="err" id="errForm"></div>
+    </form>
+
+    <div id="codeStep" class="hidden">
+      <p class="msg" id="codeMsg"></p>
+      <label for="code">Six digit code</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+      <button id="btnVerify">Verify</button>
+      <div class="err" id="errCode"></div>
+      <p class="foot"><a href="#" id="btnResend">Send a new code</a></p>
+    </div>
+
+    <div id="doneStep" class="hidden">
+      <p class="msg" id="doneMsg"></p>
+      <p class="foot" id="doneLink" ><a href="/portal-login.html">Go to the sign-in page</a></p>
+    </div>
+
+    <p class="foot">Questions? Call (832) 588-2485 or email <a href="mailto:info@bedrocktx.com">info@bedrocktx.com</a>.<br><a href="/portal-login.html">Back to sign in</a></p>
+  </div>
+</div>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  const show = (id) => ['formStep', 'codeStep', 'doneStep'].forEach((s) => $(s).classList.toggle('hidden', s !== id));
+  const ERR = {
+    name_required: 'Please enter your full name.',
+    address_required: 'Please enter the property address.', account_number_required: 'Please enter the account number from your statement.',
+    email_invalid: 'Please enter a valid email address.', too_many_requests: 'Too many requests. Please try again later or call (832) 588-2485.',
+  };
+  let requestId = null;
+  async function post(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' });
+    let j = {}; try { j = await r.json(); } catch (_) { j = {}; }
+    return { status: r.status, j };
+  }
+  function done(msg, signIn) {
+    $('doneMsg').textContent = msg;
+    $('doneLink').classList.toggle('hidden', !signIn);
+    show('doneStep');
+  }
+  $('formStep').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    $('errForm').textContent = '';
+    $('btnSubmit').disabled = true;
+    try {
+      const { status, j } = await post('/api/portal/access-request', {
+        name: $('name').value, address: $('address').value, account_number: $('acct').value,
+        email: $('email').value, phone: $('phone').value, website: $('website').value,
+      });
+      if (status !== 200 || !j.ok) { $('errForm').textContent = ERR[j.error] || j.detail || 'Something went wrong. Please try again or call (832) 588-2485.'; return; }
+      requestId = j.request_id || null;
+      $('codeMsg').textContent = j.message;
+      show('codeStep');
+    } catch (_) { $('errForm').textContent = 'Something went wrong. Please try again or call (832) 588-2485.'; }
+    finally { $('btnSubmit').disabled = false; }
+  });
+  $('btnResend').addEventListener('click', async (e) => {
+    e.preventDefault();
+    $('errCode').textContent = '';
+    try {
+      const { j } = await post('/api/portal/access-request/send-code', { request_id: requestId });
+      $('codeMsg').textContent = j.message || $('codeMsg').textContent;
+    } catch (_) { $('errCode').textContent = 'Something went wrong. Please try again.'; }
+  });
+  $('btnVerify').addEventListener('click', async () => {
+    $('errCode').textContent = ''; $('btnVerify').disabled = true;
+    try {
+      const { status, j } = await post('/api/portal/access-request/verify', { request_id: requestId, code: $('code').value });
+      if (status !== 200 || !j.ok) { $('errCode').textContent = j.detail || 'That code was not accepted.'; return; }
+      done(j.message, j.next === 'sign_in');
+    } catch (_) { $('errCode').textContent = 'Something went wrong. Please try again.'; }
+    finally { $('btnVerify').disabled = false; }
+  });
+})();
+</script>
+</body>
+</html>

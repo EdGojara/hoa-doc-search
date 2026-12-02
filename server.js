@@ -398,6 +398,16 @@ ${scopeContent}`
 }
 
 const app = express();
+// portal.bedrocktx.com, the permanent homeowner address (Ed 2026-12-02): every
+// request on that host is redirected to the app host (lib/portal/public_host.js,
+// /public and old bookmarks to /portal). First middleware, so nothing else runs.
+// Inert until cutover: the host reaches this server only after its DNS points here.
+app.use((req, res, next) => {
+  const r = require('./lib/portal/public_host').redirectFor(req.get('host'), req.originalUrl);
+  if (!r) return next();
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  return res.redirect(r.status, r.location);
+});
 // Global JSON body parser — but NOT for the Stripe webhook, which needs the
 // raw, unparsed body to verify the request signature. If express.json()
 // consumes the stream first, the raw bytes are gone and every real webhook
@@ -498,6 +508,7 @@ const _STAFF_GATE_PUBLIC = [
   /^\/agent-training\.html$/,                 // admin-only AI training console — admin check happens inside the page
   /^\/portal$/,                             // homeowner portal landing — auth checked client-side, ?demo=1 supported
   /^\/portal-login\.html$/,                 // magic-link entry page
+  /^\/portal-register\.html$/,              // first-time registration / no email on file (Ed 2026-12-02); verified access only (lib/portal/access_request.js)
   /^\/inspector-voice(\.html)?$/,           // Voice DRV inspector (auth inside page)
   /^\/portal\/.+/,                          // future portal sub-pages (e.g., /portal/property, /portal/balance)
   /^\/builder-dashboard\.html$/,            // DRB Group-facing portal — auth checked via portal cookie inside the page
@@ -539,6 +550,7 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/builder-applications\/portal\/my-submissions$/,  // builder-dashboard.html bootstrap; auth via portal cookie inside
   /^\/api\/master-plan-submissions\/public\b/, // builder-facing intake (POST /public) + community lookup. Staff list/detail/finalize stay at the bare path and require staff cookie.
   /^\/api\/portal\/request-link$/,             // POST magic-link send (anti-enumeration)
+  /^\/api\/portal\/access-request(\/send-code|\/verify)?$/, // registration request; rate-limited; access only after verification on non-public data
   /^\/api\/portal\/consume$/,                  // POST magic-link consume + cookie set
   /^\/api\/portal\/me$/,                       // GET portal context (gated by cookie, not staff)
   /^\/api\/portal\/logout$/,                   // POST clear cookie
