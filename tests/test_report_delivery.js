@@ -182,6 +182,19 @@ function deps(o = {}) {
     }
   });
 
+  await check('the consistency review reads the JSON through the shared reader, retries ONE truncated answer, and never passes an unreadable one', async () => {
+    const docs2 = [{ name: 'A.pdf', text: 'x' }];
+    const answers = [{ content: [{ type: 'text', text: 'Let me compare the documents carefully. First the balance sheet' }], stop_reason: 'max_tokens' }, { content: [{ type: 'text', text: '{"consistent": true, "issues": []}' }] }];
+    let calls = 0;
+    const r = await RD.consistencyReview(docs2, { client: { messages: { create: async (req) => { calls++; assert.strictEqual(req.max_tokens, 3000); return answers.shift(); } } } });
+    assert.deepStrictEqual([r.ok, r.attempts, calls], [true, 2, 2]);
+    let n = 0;
+    const bad = await RD.consistencyReview(docs2, { client: { messages: { create: async () => { n++; return { content: [{ type: 'text', text: 'analysis without an answer' }], stop_reason: 'max_tokens' }; } } } });
+    assert.strictEqual(bad.ok, false); assert.ok(/unreadable twice/.test(bad.issues[0])); assert.strictEqual(n, 2);
+    const contra = await RD.consistencyReview(docs2, { client: { messages: { create: async () => ({ content: [{ type: 'text', text: '{"consistent": false, "issues": ["A.pdf vs B.pdf"]}' }] }) } } });
+    assert.strictEqual(contra.ok, false);
+  });
+
   await check('the cover-note prompt asks for results, budget assumptions and open items from the documents only, and no tool names', async () => {
     const p = RD.draftPrompt({ t: { name: 'Kat Reed', title: 'Accounting Manager' }, d: obj().subject_refs.delivery, ownerWords: 'x' });
     assert.ok(/financial results/.test(p) && /budget assumptions/.test(p) && /outstanding accounting issues/.test(p) && /ONLY figures/.test(p) && /Never mention software, tools, AI/.test(p));
