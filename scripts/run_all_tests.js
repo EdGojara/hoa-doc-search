@@ -219,6 +219,7 @@ const CHECKS = [
   'tests/test_interest_posting_pause.js',
   'tests/test_interest_unidentified_receipts.js',
   'tests/test_receipt_accounts_scope.js',
+  'tests/test_assessment_due_date_consumers.js',
   'tests/test_autopay_open_payable.js',
   'tests/test_vendor_payment_paid_in_payables.js',
   'tests/test_shared_inbox_and_accounting_bills.js',
