@@ -148,7 +148,7 @@ check('a new backlog review item fires the on-demand hook once; an existing item
 });
 
 // ---- Amanda's release pass ----------------------------------------------------------------------------------------------
-check('Amanda\'s pass releases only drafts Reese reviewed (current text); title-company drafts stay for a person', async () => {
+check('Amanda\'s pass verifies only drafts Reese reviewed (current text) and SENDS NOTHING; release stays a person\'s act', async () => {
   const body = 'Hi Sam, the resale certificate is on file now.';
   const sha = RB.bodySha(body);
   const t = { outbound_email_drafts: [
@@ -158,22 +158,26 @@ check('Amanda\'s pass releases only drafts Reese reviewed (current text); title-
   ], audit_events: [
     { id: 'rv1', entity_type: 'outbound_email_drafts', entity_id: uid(601), action: 'backlog_reply.reviewed', actor_persona: 'reese', new_value: { body_sha256: sha }, created_at: '1' },
     { id: 'rv3', entity_type: 'outbound_email_drafts', entity_id: uid(603), action: 'backlog_reply.reviewed', actor_persona: 'reese', new_value: { body_sha256: sha }, created_at: '1' },
-  ], email_messages: [] };
+  ], email_messages: [{ id: uid(701), extracted: { backlog_review: {} } }], library_documents: [] };
   const db = fakeDb(t);
-  const called = [];
-  const r = await RB.amandaReleasePass(db, { deps: { verifyAndRelease: async (_s, { draftId }) => { called.push(draftId); return draftId === uid(603) ? { ok: false, error: 'person_required' } : { ok: true, sent: true }; } } });
-  assert.deepStrictEqual(called, [uid(601), uid(603)], 'the draft without Reese\'s review is not touched');
-  assert.deepStrictEqual([r.released, r.waiting_review, r.person], [1, 1, 1]);
-  // Through the real path: without Reese's review the release refuses; a title-company draft stays held.
-  const real = await RB.verifyAndRelease(db, { draftId: uid(602) });
-  assert.strictEqual(real.error, 'reese_review_required');
-  t.outbound_email_drafts.find((d) => d.id === uid(601)).status = 'sent';
-  t.audit_events.push({ id: 'v3', entity_type: 'outbound_email_drafts', entity_id: uid(603), action: 'backlog_reply.verified', actor_persona: 'amanda', new_value: { body_sha256: sha, reese_review_audit_id: 'rv3' }, created_at: '2' });
-  const again = await RB.amandaReleasePass(db, { deps: { verifyAndRelease: async (_s, { draftId }) => { called.push(`again:${draftId}`); return { ok: false, error: 'person_required' }; } } });
-  assert.ok(!called.includes(`again:${uid(603)}`), 'a verified outside reply is left for a person, not retried'); assert.strictEqual(again.person, 1);
-  assert.strictEqual(t.outbound_email_drafts.find((d) => d.id === uid(603)).status, 'draft');
+  const r = await RB.amandaVerifyPass(db);
+  assert.deepStrictEqual([r.verified, r.waiting_review], [2, 1], 'the draft without Reese\'s review is not verified');
+  assert.deepStrictEqual(t.audit_events.filter((e) => e.action === 'backlog_reply.verified').map((e) => [e.entity_id, e.actor_persona]).sort(), [[uid(601), 'amanda'], [uid(603), 'amanda']]);
+  assert.ok(t.outbound_email_drafts.every((d) => d.status === 'draft'), 'nothing sent');
+  assert.ok(!RB.isReleased(t.email_messages[0]));
+  const again = await RB.amandaVerifyPass(db);
+  assert.deepStrictEqual([again.verified, again.ready_for_person], [0, 2], 'verified once; then it waits for a person');
+  // The release itself: refused without Reese's review; a title-company draft stays held for a person even verified.
+  assert.strictEqual((await RB.verifyAndRelease(db, { draftId: uid(602) })).error, 'reese_review_required');
+  let sends = 0;
+  const gate = { handleInternal: async () => { sends++; return { action: 'sent' }; }, handleExternal: async () => { sends++; return { action: 'sent' }; } };
+  assert.strictEqual((await RB.releaseBacklogReply(db, { draftId: uid(603), deps: { internalReplies: gate } })).error, 'person_required');
+  assert.strictEqual(sends, 0);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'team', 'reese_backlog.js'), 'utf8');
+  const pass = src.slice(src.indexOf('async function amandaVerifyPass'), src.indexOf('module.exports'));
+  assert.ok(!/verifyAndRelease|releaseBacklogReply|handleInternal|handleExternal/.test(pass), 'the automatic pass cannot release');
   const sched = fs.readFileSync(path.join(__dirname, '..', 'lib', 'scheduler.js'), 'utf8');
-  assert.ok(/amandaReleasePass\(supabase\)/.test(sched), 'in Amanda\'s oversight sweep');
+  assert.ok(/amandaVerifyPass\(supabase\)/.test(sched), 'in Amanda\'s oversight sweep');
 });
 
 // ---- the buttons ------------------------------------------------------------------------------------------------------------
