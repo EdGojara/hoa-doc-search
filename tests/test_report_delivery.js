@@ -146,6 +146,28 @@ function deps(o = {}) {
     assert.ok(r.error); assert.strictEqual(db.updates.length, 0);
   });
 
+  await check('the drafter reads every text block through the shared JSON reader and retries ONE unreadable answer', async () => {
+    const t = { name: 'Kat Reed', first: 'Kat', title: 'Accounting Manager' };
+    const d = obj().subject_refs.delivery;
+    const files = [{ name: 'Summary.pdf', mime: 'application/pdf', buf: Buffer.from('%PDF x') }];
+    const answers = [{ content: [], stop_reason: 'end_turn' }, { content: [{ type: 'text', text: 'Here it is:\n{"subject":"S","body":"Hi Ed,\nAttached are the files.","figures_used":["a"]}' }] }];
+    let calls = 0;
+    const client = { messages: { create: async (req) => { calls++; assert.strictEqual(req.max_tokens, 3000); return answers.shift(); } } };
+    const r = await RD.draftCover({ t, d, files, ownerWords: 'x' }, { client });
+    assert.strictEqual(calls, 2); assert.strictEqual(r.attempts, 2); assert.ok(/Attached are the files/.test(r.body));
+    let n = 0;
+    const bad = { messages: { create: async () => { n++; return { content: [{ type: 'text', text: 'no json here' }] }; } } };
+    const e = await RD.draftCover({ t, d, files, ownerWords: 'x' }, { client: bad });
+    assert.ok(e.error && /unreadable twice/.test(e.error)); assert.strictEqual(n, 2);   // never a third call
+  });
+
+  await check('the consistency review asks the workbook to agree with the PDF line for line', async () => {
+    let prompt = '';
+    const client = { messages: { create: async (req) => { prompt = req.messages[0].content; return { content: [{ type: 'text', text: '{"consistent": true, "issues": []}' }] }; } } };
+    const r = await RD.consistencyReview([{ name: 'Budget.pdf', text: 'x' }, { name: 'Budget.xlsx', workbookText: 'y' }], { client });
+    assert.strictEqual(r.ok, true); assert.ok(/workbook must agree with the PDF line for line/.test(prompt));
+  });
+
   await check('the cover-note prompt asks for results, budget assumptions and open items from the documents only, and no tool names', async () => {
     const p = RD.draftPrompt({ t: { name: 'Kat Reed', title: 'Accounting Manager' }, d: obj().subject_refs.delivery, ownerWords: 'x' });
     assert.ok(/financial results/.test(p) && /budget assumptions/.test(p) && /outstanding accounting issues/.test(p) && /ONLY figures/.test(p) && /Never mention software, tools, AI/.test(p));
