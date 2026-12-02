@@ -76,7 +76,7 @@ router.post('/holds/:id/owner-release', express.json(), async (req, res) => {
   try {
     const u = await requireOwner(req, res); if (!u) return;
     if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'hold id' });
-    res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: (req.body || {}).reason, evidence_type: 'owner_in_app', evidence_id: u.user && u.user.id, by: { who: u.email, provenance: null } }));
+    res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: (req.body || {}).reason, evidence_type: 'owner_in_app', evidence_id: u.user && u.user.id, by: { who: u.email, provenance: null }, supporting: Array.isArray((req.body || {}).supporting) ? req.body.supporting.slice(0, 10) : [] }));
   } catch (err) { fail(res, 'owner release hold', err); }
 });
 // Import an existing held list ("account,reason" per line), attributed to the signed-in person, with the file's SHA-256.

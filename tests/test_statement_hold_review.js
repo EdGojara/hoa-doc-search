@@ -83,6 +83,20 @@ check('a reclassification goes through statement_hold_reclassify (stricter only,
   assert.strictEqual(call[0], 'statement_hold_reclassify'); assert.strictEqual(call[1].p_reserved_for_owner, true);
   await assert.rejects(SR.reclassifyHold({ rpc: async () => ({ data: null, error: { code: '42501', message: 'a restricted hold is never reclassified to a routine one' } }) }, { hold_id: 'h', category: 'address', resolution_owner: 'staff', why: 'make it routine again', by: { who: 'Amanda (AI COO)', provenance: 'teammate_independent' } }), (e) => e.code === 'stricter_only');
 });
+check('a hold reserved for the owner is never released automatically, even when a correction he approved applies', async () => {
+  const db = fakeDb({ owner_of_record_corrections: [{ id: 'set-applied', property_id: 'p9', status: 'applied', applied_at: '2026-12-02T00:00:00Z' }], ownership_change_proposals: [] });
+  assert.strictEqual(await R.ownerApprovedResolution(db, { reason_category: 'ownership', property_id: 'p9', created_at: '2026-12-01T00:00:00Z', reserved_for_owner: true }), null);
+  assert.ok(await R.ownerApprovedResolution(db, { reason_category: 'ownership', property_id: 'p9', created_at: '2026-12-01T00:00:00Z', reserved_for_owner: false }));
+});
+check('the owner\'s own release of a reserved hold needs supporting evidence, each checked against the lot', async () => {
+  const reserved = { from: () => ({ select() { return this; }, eq() { return this; }, maybeSingle: async () => ({ data: { id: 'h', reserved_for_owner: true }, error: null }) }), rpc: async () => { throw new Error('should not release'); } };
+  await assert.rejects(SR.releaseHold(reserved, { hold_id: 'h', reason: 'ownership and addresses fixed', evidence_type: 'owner_in_app', evidence_id: 'u', by: { who: 'egojara@bedrocktx.com', provenance: null } }), (e) => e.code === 'evidence_required');
+  const calls = [];
+  const ok = { rpc: async (fn, a) => { calls.push([fn, a]); return fn === 'statement_hold_evidence_check' ? { data: [{ problem: null, owner_ok: true }], error: null } : { data: { id: 'h', status: 'released' }, error: null }; } };
+  await SR.releaseHold(ok, { hold_id: 'h', reason: 'ownership and addresses fixed', evidence_type: 'owner_in_app', evidence_id: 'u', by: { who: 'egojara@bedrocktx.com', provenance: null }, supporting: [{ type: 'owner_of_record_correction_set', id: 'set' }, { type: 'audit_event', id: 'addr' }] });
+  assert.deepStrictEqual(calls.map((c) => c[0]), ['statement_hold_evidence_check', 'statement_hold_evidence_check', 'statement_hold_release']);
+  assert.ok(/evidence: owner_of_record_correction_set set; audit_event addr/.test(calls[2][1].p_reason));
+});
 check('wired: the review is a business-day scheduler job, amanda_statement_hold_review', () => {
   assert.ok(/name: 'amanda_statement_hold_review',\s*targetHour: 8,\s*businessDaysOnly: true,/.test(src('lib/scheduler.js')));
 });
