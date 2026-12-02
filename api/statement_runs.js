@@ -17,10 +17,10 @@ const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY
 const router = express.Router();
 const UUID = /^[0-9a-f-]{36}$/i;
 // A signed-in person acting in the app is a person, not an AI teammate: recorded under their email, with no AI provenance.
-const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}` });
+const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}`, user_id: u.user && u.user.id });
 const fail = (res, what, err) => {
   const code = err && err.code;
-  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation'].includes(code) ? 409 : code === '42501' || code === 'owner_approval_required' ? 403 : 500;
+  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation'].includes(code) ? 409 : code === '42501' || code === 'owner_approval_required' || code === 'stricter_only' ? 403 : 500;
   console.error(`[statement_runs] ${what} failed:`, err && err.message);
   res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
 };
@@ -54,6 +54,22 @@ router.post('/holds/:id/release', express.json(), async (req, res) => {
     if (b.evidence_type === 'owner_in_app') return res.status(400).json({ error: 'owner_in_app is the owner release route' });
     res.json(await SR.releaseHold(supabase, { hold_id: req.params.id, reason: b.reason, evidence_type: b.evidence_type, evidence_id: b.evidence_id, by: staffBy(u) }));
   } catch (err) { fail(res, 'release hold', err); }
+});
+// Reserve a hold for the owner's decision, or reclassify it toward stricter (Ed 2026-12-01, migrations 636 / 637).
+router.post('/holds/:id/reserve', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'hold id' });
+    res.json(await SR.reserveHoldForOwner(supabase, { hold_id: req.params.id, why: (req.body || {}).why, by: staffBy(u) }));
+  } catch (err) { fail(res, 'reserve hold', err); }
+});
+router.post('/holds/:id/reclassify', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'hold id' });
+    const b = req.body || {};
+    res.json(await SR.reclassifyHold(supabase, { hold_id: req.params.id, category: b.category, reserved_for_owner: b.reserved_for_owner === true, resolution_owner: b.resolution_owner, why: b.why, by: staffBy(u) }));
+  } catch (err) { fail(res, 'reclassify hold', err); }
 });
 // The owner releases a hold himself (counsel, ownership, his reserved decisions): his signed-in release is the approval.
 router.post('/holds/:id/owner-release', express.json(), async (req, res) => {
