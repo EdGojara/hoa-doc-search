@@ -35,6 +35,21 @@ check('the page says the portal opens on the transition date, pays by check for 
   assert.strictEqual(S.couponInstructions(d, ann), S.couponInstructions(d, S.resolveAnnouncement({ ...raw(), schema: 'trusted.statement_announcement.v2', portal_url: undefined, no_email_steps: undefined }, { community }).ann || ann), 'coupon wording unchanged');
 });
 
+check('v4: warm welcome, common name in running text, legal name only where checks are payable, Vantaca retired, date by mail or email, ownership verified', () => {
+  const r4 = { ...raw(), schema: 'trusted.statement_announcement.v4', common_name: 'Example', registration_steps: ['Go to the portal.', 'Open the welcome email and select the secure sign-in link.'] };
+  delete r4.no_email_steps;
+  const res = S.resolveAnnouncement(r4, { community, year: 2027 });
+  assert.ok(res.ok, res.errors.join('; '));
+  const d4 = { ...d, remit: { name: 'Example Estates Owners Association, Inc.', block: 'PO Box 1' } };
+  const html = S.portalWelcomePage(d4, res.ann);
+  for (const t of ['Welcome to your new homeowner portal', 'class="portal">portal.bedrocktx.com', 'old homeowner portal (Vantaca) will be retired', 'by mail or email', 'Once we verify your ownership', 'To pay by check:', "Example's transition date", 'open the welcome email'.replace('open', 'Open'), 'ann v4'])
+    assert.ok(html.includes(t), t);
+  assert.strictEqual((html.match(/Example Estates Owners Association, Inc\./g) || []).length, 1, 'legal name only in the payment instruction (the remit block is separate)');
+  assert.ok(!/For now/.test(html) && !/terminat|cancel|end automatically/i.test(html) && !/[–—]/.test(html));
+  assert.ok(!S.resolveAnnouncement({ ...r4, common_name: '' }, { community }).ok, 'common name required');
+  assert.ok(!S.resolveAnnouncement({ ...r4, registration_steps: '[[pending]]' }, { community }).ok, 'placeholder refused outside a preview');
+});
+
 (async () => {
   let fail = 0;
   for (const [name, fn] of tests) { try { await fn(); console.log(`  ok  ${name}`); } catch (e) { fail += 1; console.log(`  FAIL ${name}\n       ${String(e.stack).split('\n').slice(0, 3).join('\n       ')}`); } }
