@@ -602,6 +602,7 @@ const CHECKS = [
   'tests/test_close_controls.js',
   'tests/test_statement_review.js',
   'tests/test_statement_review_on_demand.js',
+  'tests/test_report_attribution.js',
   'tests/test_ap_check_voided.js',
   'tests/test_void_redate.js',
   'tests/test_subledger_control.js',
