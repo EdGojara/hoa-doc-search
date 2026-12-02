@@ -279,5 +279,27 @@ check('the statement package has no separate all-funds statement of revenues and
   assert.ok(!ui.includes('funds=active,all') && /if \(list\.length > 1\) list = list\.filter\(\(x\) => x !== 'all'\)/.test(api));
 });
 
-console.log(`\n${pass} passed, ${fail} failed`);
-process.exit(fail ? 1 : 0);
+console.log('two instances (migration 640 claims)');
+(async () => {
+  // A shared claims table: the primary key lets exactly one insert win (ignoreDuplicates returns only new rows).
+  const claims = new Map();
+  const fake = { from: () => { let op = null; let rows = null; const api = {
+    upsert(rs) { op = 'upsert'; rows = rs; return api; }, select() { return api; }, eq() { return api; }, in() { return api; }, is() { return api; }, update() { op = 'update'; return api; },
+    then(res, rej) { let data = [];
+      if (op === 'upsert') { for (const r of rows) { const k = `${r.community_id}|${r.process}|${r.item_id}`; if (!claims.has(k)) { claims.set(k, { ...r, run_id: null, claimed_at: new Date().toISOString() }); data.push({ item_id: r.item_id, claimed_by: r.claimed_by }); } } }
+      else if (op === null) data = [...claims.values()].map((c) => ({ item_id: c.item_id, run_id: 'live-run', claimed_at: c.claimed_at }));
+      return Promise.resolve({ data, error: null }).then(res, rej); } }; return api; } };
+  const items = review.findings.flatMap((x) => (x.correction ? x.correction.items : []));
+  const { claimItems } = SR._test;
+  const [a, b] = await Promise.all([claimItems(fake, { community_id: 'c-test', period_month: '2026-10-01', items, holder: 'instance-a' }), claimItems(fake, { community_id: 'c-test', period_month: '2026-10-01', items, holder: 'instance-b' })]);
+  check('two instances preparing the same review: every item is claimed exactly once', () => {
+    assert.ok(a.ready && b.ready);
+    for (const i of items) assert.strictEqual(Number(a.mine.has(i.id)) + Number(b.mine.has(i.id)), 1, i.id);
+  });
+  check('the scheduler runs Kat\'s close review and monthly accounting on one instance at a time (lease)', () => {
+    const sched = fs.readFileSync(path.join(__dirname, '..', 'lib/scheduler.js'), 'utf8');
+    assert.ok(/name: 'kat_close_review',[\s\S]{0,200}lease: 3600/.test(sched) && /name: 'kat_monthly_accounting',[\s\S]{0,80}lease: 3600/.test(sched) && /scheduler_try_lease/.test(sched));
+  });
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();
