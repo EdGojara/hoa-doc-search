@@ -7,13 +7,15 @@ const tests = [];
 const check = (name, fn) => tests.push([name, fn]);
 const community = { name: 'Example Estates', portal_module_config: {} };
 const raw = (over = {}) => ({ schema: 'trusted.statement_announcement.v3', community: 'Example Estates', year: 2027, notice_text: 'Your 2027 annual assessment is due January 1, 2027.',
-  support: { email: 'info@example.com', phone: '(555) 555-0100' }, portal_url: 'portal.bedrocktx.com', no_email_steps: ['Call us.', 'We confirm your identity.'], ...over });
+  support: { email: 'info@example.com', phone: '(555) 555-0100' }, portal_url: S.publicPortal(), no_email_steps: ['Call us.', 'We confirm your identity.'], ...over });
 const d = { association: { name: 'Example Estates' }, mgmt: { name: 'Example Management', line1: '1 Main St', city: 'Town, TX' }, account_number: '99900001', remit: { name: 'Example Estates', block: 'PO Box 1\nTown, TX 00000' } };
 
 check('v3 resolves with the permanent public portal address and verified no-email steps', () => {
   const r = S.resolveAnnouncement(raw(), { community, year: 2027 });
   assert.ok(r.ok, r.errors.join('; '));
-  assert.strictEqual(r.ann.portal, 'portal.bedrocktx.com');
+  assert.strictEqual(r.ann.portal, 'portal.bedrocktxai.com', 'Ed 12/2: the official homeowner address');
+  assert.ok(!S.resolveAnnouncement(raw({ portal_url: 'app.bedrocktxai.com/portal' }), { community }).ok, 'an internal host is never printed');
+  assert.strictEqual(S.publicPortal({ PORTAL_PUBLIC_ADDRESS: 'https://portal.example.com/' }), 'portal.example.com', 'one config value');
   assert.strictEqual(r.ann.kind, 'transition', 'same coupon wording as the transition insert');
 });
 check('v3 refuses another portal address, dates, fees, a dash, and a placeholder outside a preview', () => {
@@ -28,7 +30,7 @@ check('v3 refuses another portal address, dates, fees, a dash, and a placeholder
 check('the page says the portal opens on the transition date, pays by check for now, and promises nothing about Vantaca autopay ending', () => {
   const ann = S.resolveAnnouncement(raw(), { community, year: 2027 }).ann;
   const html = S.portalAccessPage(d, ann);
-  for (const t of ['portal.bedrocktx.com', 'beginning on your association', 'transition date', 'Send sign-in link', 'More than one property', 'pay by check', '99900001', 'we will contact you about them before your association', 'Call us.'])
+  for (const t of [S.publicPortal(), 'beginning on your association', 'transition date', 'Send sign-in link', 'More than one property', 'pay by check', '99900001', 'we will contact you about them before your association', 'Call us.'])
     assert.ok(html.includes(t), t);
   assert.ok(!/terminat|cancel|end automatically|stop automatically|Vantaca/i.test(html), 'no promise about existing automatic payments ending');
   assert.ok(!/[–—]/.test(html), 'no dashes');
@@ -42,7 +44,7 @@ check('v4: warm welcome, common name in running text, legal name only where chec
   assert.ok(res.ok, res.errors.join('; '));
   const d4 = { ...d, remit: { name: 'Example Estates Owners Association, Inc.', block: 'PO Box 1' } };
   const html = S.portalWelcomePage(d4, res.ann);
-  for (const t of ['Welcome to your new homeowner portal', 'class="portal">portal.bedrocktx.com', 'old homeowner portal (Vantaca) will be retired', 'by mail or email', 'Once we verify your ownership', 'To pay by check:', "Example's transition date", 'open the welcome email'.replace('open', 'Open'), 'ann v4'])
+  for (const t of ['Welcome to your new homeowner portal', 'class="portal">' + S.publicPortal(), 'old homeowner portal (Vantaca) will be retired', 'by mail or email', 'Once we verify your ownership', 'To pay by check:', "Example's transition date", 'open the welcome email'.replace('open', 'Open'), 'ann v4'])
     assert.ok(html.includes(t), t);
   assert.strictEqual((html.match(/Example Estates Owners Association, Inc\./g) || []).length, 1, 'legal name only in the payment instruction (the remit block is separate)');
   assert.ok(!/For now/.test(html) && !/terminat|cancel|end automatically/i.test(html) && !/[–—]/.test(html));
