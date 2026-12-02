@@ -1661,6 +1661,18 @@ router.post('/community/:communityId/pilot', async (req, res) => {
 //   POST /api/portal-admin/access-requests/:id/approve  { verified_fact, contact_id? }
 //   POST /api/portal-admin/access-requests/:id/decline  { reason }
 // ============================================================================
+// GET /api/portal-admin/request-ip-headers (staff): which proxy headers carry the
+// caller's address on this host, so rate limits key on the right one. Values are
+// the caller's own request headers. (Diagnostic, Ed 2026-12-02.)
+router.get('/request-ip-headers', async (req, res) => {
+  const { requireStaff } = require('./_require_admin');
+  const staff = await requireStaff(req, res);
+  if (!staff) return;
+  const h = req.headers || {};
+  res.json({ ok: true, req_ip: req.ip, remote: req.socket && req.socket.remoteAddress, x_forwarded_for: h['x-forwarded-for'] || null,
+    x_real_ip: h['x-real-ip'] || null, true_client_ip: h['true-client-ip'] || null, cf_connecting_ip: h['cf-connecting-ip'] || null, x_render_proxy: Object.keys(h).filter((k) => /render|forwarded|client|cf-/.test(k)) });
+});
+
 router.get('/access-requests', async (req, res) => {
   try {
     const { requireStaff } = require('./_require_admin');
