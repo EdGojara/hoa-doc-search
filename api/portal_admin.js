@@ -1668,7 +1668,7 @@ router.get('/access-requests', async (req, res) => {
     const staff = await requireStaff(req, res);
     if (!staff) return;
     const AR = require('../lib/portal/access_request');
-    res.json({ ok: true, requests: await AR.listOpen(supabase, { communityId: req.query.community_id || null }) });
+    res.json({ ok: true, requests: await AR.listOpen(supabase, { communityId: req.query.community_id || null, includeClosed: req.query.all === '1' }) });
   } catch (err) {
     console.error('[portal_admin] access requests list failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
@@ -1687,6 +1687,71 @@ router.post('/access-requests/:id/approve', async (req, res) => {
     res.json(r);
   } catch (err) {
     console.error('[portal_admin] access request approve failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// The welcome email on a request (lib/portal/welcome_email.js), for Claire and staff:
+//   GET  /api/portal-admin/access-requests/:id/welcome         status; asks Resend for the
+//                                                             latest delivery event on demand
+//   POST /api/portal-admin/access-requests/:id/welcome/resend  a fresh link, audited; refused
+//                                                             (queued) while the launch hold is on
+router.get('/access-requests/:id/welcome', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const staff = await requireStaff(req, res);
+    if (!staff) return;
+    const AR = require('../lib/portal/access_request');
+    const obj = await AR.loadRequest(supabase, req.params.id);
+    if (!obj) return res.status(404).json({ error: 'not_found' });
+    const w = (obj.subject_refs || {}).welcome || null;
+    let delivery = null;
+    if (w && w.message_id) delivery = await require('../lib/portal/welcome_email').deliveryStatus(w.message_id);
+    res.json({ ok: true, request_state: (obj.subject_refs || {}).state || null, welcome: w, delivery });
+  } catch (err) {
+    console.error('[portal_admin] welcome status failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+router.post('/access-requests/:id/welcome/resend', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const staff = await requireStaff(req, res);
+    if (!staff) return;
+    const AR = require('../lib/portal/access_request');
+    const obj = await AR.loadRequest(supabase, req.params.id);
+    if (!obj) return res.status(404).json({ error: 'not_found' });
+    const r = await require('../lib/portal/welcome_email').sendWelcome(supabase, obj, { actor: staff.email || 'staff', resend: true });
+    res.status(r.ok || r.state === 'queued_launch_hold' || r.state === 'suppressed_demo' ? 200 : 409).json(r);
+  } catch (err) {
+    console.error('[portal_admin] welcome resend failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /api/portal-admin/community/:communityId/access-request-welcomes/send  (OWNER ONLY)
+// After the owner releases an association's launch hold, this sends the welcome
+// emails queued for it while it was held. A release never sends them by itself.
+router.post('/community/:communityId/access-request-welcomes/send', async (req, res) => {
+  try {
+    const { requireOwner } = require('./_require_admin');
+    const owner = await requireOwner(req, res);
+    if (!owner) return;
+    const LH = require('../lib/portal/launch_hold');
+    if ((await LH.heldCommunityIds(supabase, [req.params.communityId])).size) return res.status(409).json({ error: 'launch_hold_on', detail: LH.HOLD_DETAIL });
+    const AR = require('../lib/portal/access_request');
+    const list = await AR.listOpen(supabase, { communityId: req.params.communityId, includeClosed: true });
+    const queued = list.filter((x) => x.welcome && x.welcome.state === 'queued_launch_hold');
+    const out = [];
+    for (const q of queued) {
+      const obj = await AR.loadRequest(supabase, q.request_id);
+      if (obj) out.push({ request_id: q.request_id, ...(await require('../lib/portal/welcome_email').sendWelcome(supabase, obj, { actor: owner.email || 'owner' })) });
+    }
+    await logAudit('access_request_welcomes_sent', { resource_type: 'community', resource_id: req.params.communityId, performed_by: owner.email || owner.id, notes: `queued=${queued.length} sent=${out.filter((x) => x.ok).length}` });
+    res.json({ ok: true, queued: queued.length, results: out });
+  } catch (err) {
+    console.error('[portal_admin] queued welcomes failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });
