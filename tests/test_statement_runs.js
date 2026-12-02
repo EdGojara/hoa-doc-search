@@ -58,12 +58,23 @@ check('a run is released for mailing only after approval, and releasing sends no
   const at = lib.indexOf('async function releaseRun'); const body = lib.slice(at, at + 900);
   assert.ok(/\.eq\('status', 'approved'\)/.test(body) && !/sendMail|graph|newfirst/i.test(body));
 });
+check('a held list attached as a CSV with account_number and hold_reason becomes account,reason lines (multi-line quoted fields)', () => {
+  const W = require('../lib/team/work_tools');
+  const csv = 'account_number,property,owner,mail_street,mail_cityline,pay_this_amount,hold_reason\n"10110854","5 Lane","A B","1 St\nApt 2","Richmond, TX","615.00","Mailing-address correction, pending"\n"10110939","x","y","z","w","615.00","Ed open decision"';
+  assert.strictEqual(W.holdListText(csv), '10110854,Mailing-address correction; pending\n10110939,Ed open decision');
+  assert.strictEqual(W.holdListText('10516749,ownership mapping under review'), '10516749,ownership mapping under review');
+});
+check('Amanda reads held lists and batch inputs from the files attached to the request, with each file SHA-256 and email', async () => {
+  const W = require('../lib/team/work_tools');
+  const files = await W.attachedTextFiles({ sourceEmail: { id: 'm1', has_attachments: true, graph_id: 'g' }, deps: { listAttachments: async () => [{ name: 'cg_holds.txt', buffer: Buffer.from('10516749,ownership mapping under review'), isInline: false }, { name: 'scan.pdf', buffer: Buffer.from('x'), isInline: false }] } });
+  assert.strictEqual(files.length, 1); assert.ok(/cg_holds\.txt \(sha256 [0-9a-f]{12}, email m1\)/.test(files[0].source));
+});
 check('Amanda coordinates the mailing with her own tools and can never approve', () => {
   const caps = require('../lib/team/capabilities');
-  const names = ['statement_mailing_status', 'record_statement_hold', 'release_statement_hold', 'request_statement_run', 'record_statement_mailing_release'];
+  const names = ['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'];
   const W = require('../lib/team/work_tools');
   for (const n of names) assert.ok(W.isWorkTool(n), n);
-  assert.ok(/amanda: \{[^\n]*work_tools: \['statement_mailing_status', 'record_statement_hold', 'release_statement_hold', 'request_statement_run', 'record_statement_mailing_release'\]/.test(src('lib/team/capabilities.js')));
+  assert.ok(/amanda: \{[^\n]*work_tools: \['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'\]/.test(src('lib/team/capabilities.js')));
   assert.ok(!Object.keys(W.TOOLS).some((n) => /approve_statement/.test(n)));
   assert.ok(caps);
 });
