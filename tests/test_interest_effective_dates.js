@@ -35,8 +35,8 @@ t('a credit that does not say what it corrects, or an opening credit, holds the 
   const i = run([...open, row('2026-07-31', 'other', -30000, { txn_type: 'credit' })]); assert.ok(has(i, 'unapplied_credit') && i.exception);
   assert.ok(!run(open).exception);
 });
-t('at legal or in bankruptcy: held for review', () => {
-  const legal = run(open, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.ok(has(legal, 'attorney') && legal.exception);
+t('at legal is noted and charged (Ed 2026-12-02); bankruptcy is held for review', () => {
+  const legal = run(open, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.ok(has(legal, 'attorney') && !legal.exception && legal.interest_cents === 1000);
   const bk = run(open, { enforcement: [{ property_id: 'p', state: 'in_bankruptcy' }] }); assert.ok(has(bk, 'bankruptcy') && bk.exception);
 });
 t('a payment plan is charged under the policy (Ed 2026-11-29): noted, never held', () => {
@@ -46,9 +46,9 @@ t('a payment plan is charged under the policy (Ed 2026-11-29): noted, never held
   const ps = run(open, { enforcement: [{ property_id: 'p', state: 'on_payment_plan' }] }); assert.ok(has(ps, 'payment_plan') && !ps.exception);
   assert.ok(!has(run(open, { plans: [{ property_id: 'p', status: 'completed' }] }), 'payment_plan'));
 });
-t('a plan does not lift the other holds: plan + legal, plan + bankruptcy, plan + returned payment stay held', () => {
+t('a plan does not lift the other holds: plan + bankruptcy, plan + returned payment stay held; plan + legal is charged', () => {
   const plan = [{ property_id: 'p', status: 'active' }];
-  assert.ok(run(open, { plans: plan, enforcement: [{ property_id: 'p', state: 'at_legal' }] }).exception);
+  assert.ok(!run(open, { plans: plan, enforcement: [{ property_id: 'p', state: 'at_legal' }] }).exception);
   assert.ok(run(open, { plans: plan, enforcement: [{ property_id: 'p', state: 'in_bankruptcy' }] }).exception);
   const rp = run([...open, pay('2026-08-15', 30000), row('2026-08-20', 'payment_reversal', 30000)], { plans: plan }); assert.ok(has(rp, 'returned_payment') && rp.exception);
 });

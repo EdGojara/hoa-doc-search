@@ -194,7 +194,7 @@ check('resume: the reply re-runs the engine on the request (summary + what was a
   assert.ok(/CONTINUES AN OPEN REQUEST/.test(q) && /You asked them for: a scan or photo of the check/.test(q) && /Sorry, attached/.test(q));
   assert.strictEqual(db.tables.objectives.length, 1);
   const r = o.subject_refs.request;
-  assert.strictEqual(r.state, 'awaiting_authorization'); assert.ok(r.asked.answered_at, 'the ask is marked answered'); assert.strictEqual(o.next_action_due, null);
+  assert.strictEqual(r.state, 'awaiting_authorization'); assert.ok(r.asked.answered_at, 'the ask is marked answered'); assert.ok(o.next_action_due && o.next_action_due > new Date().toISOString(), 'the follow-up clock is replaced by the step own due date (Ed 2026-12-02)');
   assert.ok(r.records.receipt_ids.includes('r9'));
   assert.ok(d.answer_engine.request.resumed);
 });
@@ -542,7 +542,7 @@ check('capability gap: the request stays the teammate\'s (blocked, not waiting o
   assert.deepStrictEqual(d.needs_from_them, []);
   const r = db.tables.objectives[0].subject_refs.request;
   assert.strictEqual(r.state, 'blocked'); assert.ok(!r.asked || !(r.asked.items || []).length, 'nothing asked of the sender');
-  assert.ok(!db.tables.objectives[0].next_action_due, 'no follow-up clock');
+  assert.ok(!r.asked && db.tables.objectives[0].next_action_due, 'no follow-up clock to the sender; the blocked work carries its own due date (Ed 2026-12-02)');
   assert.strictEqual(gaps.length, 1); assert.strictEqual(gaps[0].persona, 'kat'); assert.ok(/manual charge posting/.test(gaps[0].capability) && !/who will/i.test(gaps[0].capability));
 });
 
