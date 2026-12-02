@@ -12122,6 +12122,9 @@ httpServer.listen(3000, () => {
   // left mid-send is only verified in Sent Items, never sent again.
   try { require('./lib/team/report_delivery').startReportDeliveryPickup(supabase); }
   catch (e) { console.error('[report_delivery] boot pickup failed to start:', e.message); }
+  // Ed 2026-12-02: Amanda's statement-preparation requests (lib/team/statement_prep_request) are picked up after a start too.
+  try { require('./lib/team/statement_prep_request').startStatementPrepPickup(supabase); }
+  catch (e) { console.error('[statement_prep] boot pickup failed to start:', e.message); }
   // Ed 2026-12-02: Kat works staff charge requests never worked by her charge path (lib/team/kat_charge_requests), once
   // after a start, single-runner through the scheduler lease; afterwards Amanda's oversight sweep hands stalled ones back.
   try { require('./lib/team/kat_charge_requests').startPickup(supabase); }
