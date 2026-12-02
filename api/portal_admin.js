@@ -476,18 +476,8 @@ router.post('/users/:id/revoke-property', async (req, res) => {
     const { property_id, revoked_by } = req.body || {};
     if (!property_id) return res.status(400).json({ error: 'property_id required' });
 
-    await supabase
-      .from('portal_user_properties')
-      .update({ revoked_at: new Date().toISOString(), revoked_by: revoked_by || null })
-      .eq('portal_user_id', req.params.id)
-      .eq('property_id', property_id);
-
-    await logAudit('property_revoked', {
-      portal_user_id: req.params.id,
-      resource_type: 'property',
-      resource_id: property_id,
-      performed_by: revoked_by,
-    });
+    // The one revoke path (lib/portal/owner_access.revokePropertyGrant): the grant and its portal audit row.
+    await require('../lib/portal/owner_access').revokePropertyGrant(supabase, { portalUserId: req.params.id, propertyId: property_id, revokedBy: revoked_by || null, onlyOpen: false });
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: err.message });
