@@ -261,6 +261,79 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
     AR._lotSends.clear();
   });
 
+  // ---- welcome email ----
+  const W = require('../lib/portal/welcome_email');
+  function fakeSender() { const sent = []; return { sent, send: async (m) => { sent.push(m); return { ok: true, vendor: 'resend', vendor_message_id: `msg-${sent.length}` }; } }; }
+
+  await t('welcome: sent on the grant (released association), first name, confirm-page link, no dashes', async () => {
+    process.env.RESEND_FROM_EMAIL = 'Bedrock Association Management <notices@bedrocktx.com>';
+    AR._lotSends.clear();
+    const sb = fakeDb(seed()); const tw = fakeTwilio(); const mail = fakeSender();
+    const r = await AR.submitRequest(sb, form(), { deps: { fetchImpl: tw.fetchImpl, awaitSend: true } });
+    const v = await AR.verifyCode(sb, r.request_id, '123456', { deps: { fetchImpl: tw.fetchImpl, sendEmail: mail.send } });
+    assert.ok(v.ok && v.welcome && v.welcome.state === 'sent', JSON.stringify(v.welcome));
+    assert.strictEqual(mail.sent.length, 1);
+    const m = mail.sent[0];
+    assert.strictEqual(m.to, 'new@example.com');
+    assert.ok(m.text.startsWith('Hello Patricia,'));
+    assert.ok(/\/portal-login\.html\?token=[0-9a-f]{64}/.test(m.text), 'the link opens the confirm page');
+    assert.ok(/\(832\) 588-2485/.test(m.text) && /info@bedrocktx\.com/.test(m.text));
+    assert.ok(!/[–—]/.test(m.text + m.html), 'no en or em dashes');
+    assert.ok(!/claude|\bAI\b|anthropic/i.test(m.text + m.html), 'no AI branding');
+    const w = sb.db.objectives[0].subject_refs.welcome;
+    assert.strictEqual(w.state, 'sent'); assert.strictEqual(w.message_id, 'msg-1');
+    assert.strictEqual(sb.db.portal_magic_links.length, 1);
+    assert.strictEqual(sb.db.portal_magic_links[0].purpose, 'invite');
+  });
+
+  await t('welcome: resend issues a fresh link, supersedes the old one, audited', async () => {
+    const sb = fakeDb(seed()); const mail = fakeSender();
+    const r = await AR.submitRequest(sb, form({ name: 'Lee Example', address: '400 Ash Way', account_number: '1009001004' }));
+    await AR.staffApprove(sb, r.request_id, { staffEmail: 'staff@example.com', fact: 'Confirmed the October payment amount', sendEmail: mail.send });
+    const obj = await AR.loadRequest(sb, r.request_id);
+    const again = await W.sendWelcome(sb, obj, { actor: 'staff@example.com', resend: true, sendEmail: mail.send });
+    assert.ok(again.ok);
+    assert.strictEqual(mail.sent.length, 2);
+    assert.strictEqual(sb.db.portal_magic_links.filter((l) => !l.used_at).length, 1, 'only the newest link works');
+    assert.strictEqual(sb.db.objectives[0].subject_refs.welcome.attempts, 2);
+    assert.ok(sb.db.portal_audit_log.some((a) => a.action === 'welcome_email_resent' && a.performed_by === 'staff@example.com'));
+  });
+
+  await t('welcome: held association queues and sends nothing, even on resend', async () => {
+    AR._lotSends.clear();
+    const sb = fakeDb(seed()); const tw = fakeTwilio(); const mail = fakeSender();
+    const r = await AR.submitRequest(sb, form({ address: '300 Pine Court', account_number: '1009002003' }), { deps: { fetchImpl: tw.fetchImpl, awaitSend: true } });
+    const v = await AR.verifyCode(sb, r.request_id, '123456', { deps: { fetchImpl: tw.fetchImpl, sendEmail: mail.send } });
+    assert.strictEqual(v.welcome.state, 'queued_launch_hold');
+    const obj = await AR.loadRequest(sb, r.request_id);
+    assert.strictEqual((await W.sendWelcome(sb, obj, { resend: true, sendEmail: mail.send })).state, 'queued_launch_hold');
+    assert.strictEqual(mail.sent.length, 0);
+    assert.strictEqual((sb.db.portal_magic_links || []).length, 0, 'no sign-in link is even created while held');
+  });
+
+  await t('welcome: a sender that is not bedrocktx.com fails visibly, nothing sent', async () => {
+    process.env.RESEND_FROM_EMAIL = 'notices@bedrocktxai.com';
+    const sb = fakeDb(seed()); const mail = fakeSender();
+    const r = await AR.submitRequest(sb, form({ name: 'Lee Example', address: '400 Ash Way', account_number: '1009001004' }));
+    const v = await AR.staffApprove(sb, r.request_id, { staffEmail: 'staff@example.com', fact: 'Confirmed the October payment amount', sendEmail: mail.send });
+    assert.strictEqual(v.welcome.state, 'not_sent');
+    assert.strictEqual(v.welcome.error, 'sender_not_bedrocktx');
+    assert.strictEqual(sb.db.objectives[0].subject_refs.welcome.error, 'sender_not_bedrocktx');
+    assert.strictEqual(mail.sent.length, 0);
+    process.env.RESEND_FROM_EMAIL = 'Bedrock Association Management <notices@bedrocktx.com>';
+  });
+
+  await t('welcome greeting: an entity or unknown name gets a neutral Hello,', () => {
+    assert.ok(W.renderWelcome({ personName: 'Lennar Homes of Texas', associationName: 'X', email: 'a@b.co', link: 'https://x' }).text.startsWith('Hello,\n'));
+    assert.ok(W.renderWelcome({ personName: null, associationName: 'X', email: 'a@b.co', link: 'https://x' }).text.startsWith('Hello,\n'));
+  });
+
+  await t('welcome delivery status asks Resend on demand', async () => {
+    const d = await W.deliveryStatus('msg-1', { env: { RESEND_API_KEY: 'k' }, fetchImpl: async () => ({ ok: true, json: async () => ({ last_event: 'delivered' }) }) });
+    assert.strictEqual(d.last_event, 'delivered');
+    assert.strictEqual((await W.deliveryStatus('msg-1', { env: {} })).error, 'not_configured');
+  });
+
   await t('portal.bedrocktx.com redirects: root, /public, deep paths; sign-in token kept', () => {
     const env = {};
     assert.deepStrictEqual(PH.redirectFor('portal.bedrocktx.com', '/', env), { status: 301, location: 'https://app.bedrocktxai.com/portal' });
