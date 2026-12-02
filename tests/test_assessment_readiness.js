@@ -102,6 +102,27 @@ check('a built run waits on the owner; an approved one raises the portal release
   assert.strictEqual(rowOf(assoc(r, 'LOPF'), 'run').owner, 'Amanda');
   assert.ok(r.ed_items.some((i) => i.key === 'portal:LOPF'));
 });
+check('the bank approval comes from the recorded mail, and the teammate objective left open is flagged for Amanda', () => {
+  const evidence = {
+    mail: [
+      { id: 'm-approve', conversation_id: 'conv1', sender_email: 'onboarding@newfirst.com', subject: 'RE: 2027 statements lockbox format validation', body_preview: 'All coupons have been tested and approved.', received_at: '2026-12-01T14:06:00Z' },
+      { id: 'm-cg', conversation_id: 'conv1', sender_email: 'onboarding@newfirst.com', subject: 'RE: 2027 statements lockbox format validation', body_preview: 'Canyon Gate coupons did not have the MICR line', received_at: '2026-11-30T15:00:00Z' },
+    ],
+    objectives: [{ id: 'obj-lockbox', community_id: null, title: 'NewFirst: lockbox read test of the WV, LOPF and SCR 2027 coupons', status: 'waiting_third_party', owner_persona: 'amanda', opened_at: '2026-11-28T00:00:00Z' }],
+    events: [{ objective_id: 'obj-lockbox', at: '2026-11-30T00:00:00Z', kind: 'note', summary: 'sent corrected coupons' }],
+  };
+  const r = RD.assess(baseFacts({ evidence }));
+  for (const k of ['WV', 'LOPF', 'CG', 'SCR']) {
+    const lb = rowOf(assoc(r, k), 'lockbox');
+    assert.strictEqual(lb.state, 'complete', k);
+    assert.ok(/message m-approve/.test(lb.detail), `${k}: cites the approval message`);
+  }
+  const st = rowOf(assoc(r, 'WV'), 'stale_objectives');
+  assert.ok(st && st.owner === 'Amanda' && /obj-lockbox/.test(st.detail) && /m-approve/.test(st.detail));
+  assert.ok(!rowOf(assoc(r, 'CG'), 'stale_objectives'), 'the WV/LOPF/SCR objective is not attributed to CG');
+  assert.ok(/sent corrected coupons/.test(rowOf(assoc(r, 'WV'), 'lockbox').related[0].last_event));
+  assert.strictEqual(RD.bankApproval({ mail: evidence.mail.slice(1), objectives: [] }, 'WV'), null, 'no approval message, no approval');
+});
 check('Eaglewood is never part of the report', () => {
   assert.ok(!RD.ASSOCIATIONS.some((a) => /eaglewood/i.test(a.name)));
 });
