@@ -56,10 +56,10 @@
     <div class="muted">Amount due to <span id="assocName"></span></div>
     <div class="amount" id="dueAmt"></div>
     <p class="muted">How would you like to pay?</p>
-    <label class="choice" id="chCard"><input type="radio" name="kind" value="card"><b>Card</b>
-      <div class="sub" id="feeCard"></div></label>
     <label class="choice" id="chBank"><input type="radio" name="kind" value="us_bank_account"><b>Bank account (ACH)</b>
       <div class="sub" id="feeAch"></div></label>
+    <label class="choice" id="chCard"><input type="radio" name="kind" value="card"><b>Card</b>
+      <div class="sub" id="feeCard"></div></label>
     <div id="peWrap" class="hidden">
       <div id="pe"></div>
       <p class="muted">The fee for your card type is shown on the next screen, before you pay.</p>
@@ -293,6 +293,10 @@
     $('btnPay').addEventListener('click', pay);
     $('btnChange').addEventListener('click', () => { show('stepMethod'); if (kind) mountElement(); });
     show('stepMethod');
+    // Bank account (ACH) is the default: the lower fee for nearly every assessment.
+    // The homeowner can still pick a card; each fee is shown before authorizing.
+    const ach = document.querySelector('input[name="kind"][value="us_bank_account"]');
+    if (ach) { ach.checked = true; choose('us_bank_account'); }
   }
   start();
 })();

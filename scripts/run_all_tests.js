@@ -158,6 +158,8 @@ const CHECKS = [
   'tests/test_run_provenance.js',        // every accounting run names who prepared it; Kat prepares missed-month interest (Ed 2026-12-01)
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_statement_hold_review.js',
+  'tests/test_assessment_readiness.js',
+  'tests/test_local_statement_render.js',
   'tests/test_county_deed.js',
   'tests/test_reese_work_tools.js',
   'tests/test_reese_backlog.js',
@@ -165,6 +167,9 @@ const CHECKS = [
   'tests/test_reese_needs_reply.js',
   'tests/test_reese_revoke_access.js',
   'tests/test_reese_historical_correction.js',
+  'tests/test_reese_follow_through.js',
+  'tests/test_reese_conversion_transfer.js',
+  'tests/test_reese_post_correction.js',
   'tests/test_statement_hold_requirements_db.js', // release requirements, reclassify, evidence release in real Postgres (PGlite), migrations 629/636/637/638   // hold release needs evidence; owner approval for restricted holds; Amanda's review (Ed 2026-12-01)
   'tests/test_statement_runs.js',          // statement runs in trustEd: holds, cutoff, owner-only approval, release after approval (Ed 2026-12-01)
   'tests/test_community_archived.js',
@@ -434,6 +439,7 @@ const CHECKS = [
   'tests/test_autopay_intent.js',         // autopay on the one-time path: platform enrollment, off-session destination charge, notice fee+total, switch, in-flight
   'tests/test_payment_quote.js',          // funding-aware fees: credit-only surcharge cap, server-side confirm, PI webhook settlement
   'tests/test_homeowner_pay_paths.js',    // every homeowner pay entry (home, balance page, pay link) -> /portal/pay; fee only from the schedule, fail-closed; fee never on the ledger
+  'tests/test_payments_go_live.js', // per-association go-live gates (Online Payments, readiness report); ACH preselected; payments switch refuses when payments cannot post to the books
   'tests/test_stripe_live_activation.js', // live activation: stored account must exist in this Stripe mode (E1); owner's $1 live verification + auto-refund (E2)
   'tests/test_payout_bank_check.js',      // Online payments: Stripe payout bank last 4 = operating account, charges/payouts enabled (read-only)
   'tests/test_payment_receipts.js',       // receipt + ACH submitted email once per payment: confirmation number, replay/concurrency, refunds/disputes never send
@@ -494,6 +500,7 @@ const CHECKS = [
   'tests/test_time_attendance_api.js',
   'tests/sql/548_user_profiles_lockdown_e2e.mjs',
   'tests/sql/549_mailing_address_e2e.mjs',
+  'tests/sql/643_teammate_contact_details_e2e.mjs',
   'tests/sql/550_vault_documents_e2e.mjs',
   'tests/sql/553_ownership_start_dates_e2e.mjs',
   'tests/test_vault_documents.js',
@@ -534,6 +541,7 @@ const CHECKS = [
   'tests/test_ops_feed_phase1.js',
   'tests/test_amanda_request.js',
   'tests/test_amanda_conversation.js',     // Talk to Amanda (2026-11-26): brain, token, policy invariant, measurements
+  'tests/test_amanda_greeting.js',         // Amanda greets naturally, lets Ed lead, sounds like a person (Ed 2026-12-02)
   'tests/test_shared_lookups.js',          // Shared records lookups (2026-11-27): access by principal in code, dispatch, completion
   'tests/test_team_answer_engine.js',     // The AI team's shared questions + work requests (2026-11-28): search_ledger, engine, ask_teammate, request ledger, send gate. Offline
   'tests/test_evidence_reconciliation.js', // Evidence reconciliation (2026-11-28): a reader misread the account number and the request correct is matched without asking; money-order dates; no-date = received date; a true conflict asks one question; resume uses the existing receipt. Offline, synthetic

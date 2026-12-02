@@ -20,13 +20,37 @@ const UUID = /^[0-9a-f-]{36}$/i;
 const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}`, user_id: u.user && u.user.id });
 const fail = (res, what, err) => {
   const code = err && err.code;
-  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation'].includes(code) ? 409 : code === '42501' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
+  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation', 'final_gate'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
   console.error(`[statement_runs] ${what} failed:`, err && err.message);
   res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
 };
 router.use(async (req, res, next) => {
   if (!(await SR.ready(supabase))) return res.status(503).json({ error: 'Statement runs need migration 629 (the owner applies it).', code: 'migration_629_not_applied' });
   next();
+});
+
+// Amanda's assessment readiness report (Ed 2026-12-02, lib/statements/readiness): a hold, config or run change refreshes
+// it (debounced); reading it never computes it.
+const RD = require('../lib/statements/readiness');
+router.use((req, res, next) => {
+  if (req.method === 'POST' && !/^\/readiness/.test(req.path)) res.on('finish', () => { if (res.statusCode < 400) RD.refreshSoon(supabase, `statement-runs ${req.path}`); });
+  next();
+});
+router.get('/readiness', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    res.json(await RD.stored(supabase, { year: Number(req.query.year) || RD.YEAR }));
+  } catch (err) { fail(res, 'readiness', err); }
+});
+let _lastManual = 0;
+router.post('/readiness/refresh', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    if (Date.now() - _lastManual < 60000) return res.status(429).json({ error: 'The report was refreshed less than a minute ago.' });
+    _lastManual = Date.now();
+    const r = await RD.refresh(supabase, { year: Number((req.query || {}).year) || RD.YEAR });
+    res.json({ ok: true, as_of: r.as_of, associations: r.associations.map((a) => ({ code: a.code, status: a.status, objective_id: a.objective_id })), portfolio_objective_id: r.portfolio && r.portfolio.objective_id });
+  } catch (err) { fail(res, 'readiness refresh', err); }
 });
 
 router.get('/holds', async (req, res) => {
@@ -139,9 +163,11 @@ router.post('/runs', express.json(), async (req, res) => {
     const u = await requireStaff(req, res); if (!u) return;
     const b = req.body || {};
     if (!UUID.test(String(b.community_id || '')) || !Number(b.fiscal_year)) return res.status(400).json({ error: 'community_id and fiscal_year are required' });
-    const r = await SR.requestRun(supabase, { community_id: b.community_id, fiscal_year: Number(b.fiscal_year), mode: b.mode || 'final', balance_cutoff: b.balance_cutoff, by: staffBy(u) });
-    if (r.run) setImmediate(() => SR.executeRun(supabase, r.run.id).catch((e) => console.error('[statement_runs] background build failed:', e.message)));
-    res.json(r.run ? { run_id: r.run.id, status: 'requested', note: 'Building now; the package updates when it is built.' } : r);
+    const sample = b.mode === 'preview' ? { count: Number(b.sample_count) || 5, property_ids: Array.isArray(b.sample_property_ids) ? b.sample_property_ids : [] } : null;
+    const r = await SR.requestRun(supabase, { community_id: b.community_id, fiscal_year: Number(b.fiscal_year), mode: b.mode || 'final', balance_cutoff: b.balance_cutoff, by: staffBy(u), sample });
+    const font = r.run ? await SR.fontAvailable(supabase) : true;
+    if (r.run && font) setImmediate(() => SR.executeRun(supabase, r.run.id).catch((e) => console.error('[statement_runs] background build failed:', e.message)));
+    res.json(r.run ? { run_id: r.run.id, status: 'requested', note: font ? 'Building now; the package updates when it is built.' : 'Requested. The server has no licensed OCR-A font yet, so this run waits to be rendered locally through this same run (scripts/render_statement_run_local.js); it then appears here for approval.' } : r);
   } catch (err) { fail(res, 'request run', err); }
 });
 router.get('/runs/:id', async (req, res) => {

@@ -680,6 +680,19 @@ router.post('/community/:communityId/homeowner-payments', async (req, res) => {
     if (curErr) throw curErr;
     if (!current) return res.status(404).json({ error: 'community_not_found' });
     const by = owner.email || owner.id;
+    // A homeowner payment must post to the books: GL cutover set and both payment
+    // account roles assigned (the same rule payment_store.postPayment applies).
+    // Otherwise the money settles to the association and the payment sits
+    // blocked, off the owner ledger. Refused before the switch, not after.
+    if (on) {
+      const GL = require('../lib/payments/go_live');
+      const { data: cut, error: cutErr } = await supabase.from('communities').select('gl_cutover_date').eq('id', communityId).maybeSingle();
+      if (cutErr) throw cutErr;
+      const inputs = await GL.loadGoLiveInputs(supabase, [communityId]);
+      const books = GL.goLiveChecklist({ community: { ...current, gl_cutover_date: cut && cut.gl_cutover_date }, mode: 'test',
+        roles: inputs[communityId].roles }).gates.books;
+      if (!books.done) return res.status(409).json({ error: 'books_not_ready', detail: books.detail });
+    }
     const next = fa.paymentsSwitchConfig(current.portal_module_config, { on, by, at: new Date().toISOString() });
     if (!next.ok) return res.status(409).json({ error: next.error });
     const { error: upErr } = await supabase.from('communities').update({ portal_module_config: next.cfg }).eq('id', communityId);

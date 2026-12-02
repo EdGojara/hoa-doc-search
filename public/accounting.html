@@ -3269,7 +3269,7 @@
         : '';
       return `<tr${here}><td style="padding:6px 8px;">${esc(c.name)}${c.id===CID?' <span class="muted">(current)</span>':''}${deadEnd}</td>
         <td style="padding:6px 8px;">${b}</td>
-        <td style="padding:6px 8px; text-align:right;"><button style="${GHOST}" onclick="opConnectFor('${c.id}','${esc((c.name||'').replace(/'/g,''))}')">${act} →</button></td></tr>`;
+        <td style="padding:6px 8px; text-align:right;"><button style="${GHOST}" onclick="opConnectFor('${c.id}','${esc((c.name||'').replace(/'/g,''))}')">${act} →</button></td></tr>${opGoLiveRow(c.go_live)}`;
     }).join('');
     // Loud when a live portal is showing owners a balance it can't collect.
     const staleCount = (pf && pf.summary && pf.summary.not_in_current_mode) || 0;
@@ -3317,6 +3317,20 @@
       </div>` : ''}`;
     const s = $('opSearch');
     if (s) { let t; s.addEventListener('input', (e)=>{ clearTimeout(t); t=setTimeout(()=>opSearch(e.target.value), 250); }); }
+  }
+  // Go-live gates for one association (GET /connect/portfolio-status go_live; read-only).
+  // Each gate in Ed's order, done or not, with the next step named.
+  function opGoLiveRow(g) {
+    if (!g || !g.order) return '';
+    const chips = g.order.map((k) => {
+      const x = g.gates[k] || {};
+      const st = x.done ? 'background:#dcfce7; color:#166534;' : 'background:#f1f5f9; color:#475569;';
+      return `<span title="${esc(x.detail || 'Done')}" style="display:inline-block; margin:2px 4px 2px 0; padding:2px 8px; border-radius:10px; font-size:11.5px; ${st}">${x.done ? '✓' : '○'} ${esc(g.labels[k] || k)}</span>`;
+    }).join('');
+    const status = g.launched ? '<b style="color:#166534;">Open to homeowners</b>'
+      : g.payable ? '<b style="color:#166534;">Homeowners can pay</b>'
+      : `Next: ${esc(g.next_action || '')}`;
+    return `<tr><td colspan="3" style="padding:0 8px 10px; border-bottom:1px solid var(--rule);">${chips}<div class="muted" style="font-size:12px; margin-top:2px;">${status}</div></td></tr>`;
   }
   // Payout bank check (read-only): Stripe's payout bank last 4 vs the operating account.
   function opPayoutBankRow(pb, kv) {
