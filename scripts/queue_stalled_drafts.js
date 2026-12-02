@@ -68,10 +68,13 @@ const SINCE = sinceArg || new Date(Date.now() - 14 * 864e5).toISOString();
     if (lastSent && lastSent > m.received_at) { out.results.answered_in_sent_items = (out.results.answered_in_sent_items || 0) + 1; out.items.push({ email_id: m.id, persona: d.persona || Cap.inboxPersona(m.mailbox), received_at: m.received_at, from: m.sender_email, subject: String(m.subject || '').slice(0, 80), action: 'answered_in_sent_items', replied_at: lastSent }); continue; }
     if (out.sent_items_errors[m.mailbox] && APPLY) { out.results.skipped_sent_items_unreadable = (out.results.skipped_sent_items_unreadable || 0) + 1; continue; }
     const persona = d.persona || Cap.inboxPersona(m.mailbox);
-    const reason = m.classification === 'internal'
+    // Internal by the SENDER's address (Ed 2026-12-01): Martha forwarding a homeowner message is staff mail even when
+    // the content classifier said 'other'.
+    const fromStaff = m.classification === 'internal' || require('../lib/email/recipients').isInternal(m.sender_email);
+    const reason = fromStaff
       ? `internal reply held by the send gate: ${((x.amanda_internal && x.amanda_internal.reasons) || ['not sent']).join('; ').slice(0, 300)}`
       : `reply to ${m.sender_email} (outside Bedrock); external mail needs approval`;
-    const r = await HR.queueForApproval(sb, { email: m, draft: { subject: d.subject, body: d.body, persona, cc: d.cc || [] }, persona, kind: m.classification === 'internal' ? 'held' : 'external', reasons: [reason, 'queued by the stalled-draft backfill'], dryRun: !APPLY, createdBy: `${persona} (AI teammate, stalled-draft backfill)` });
+    const r = await HR.queueForApproval(sb, { email: m, draft: { subject: d.subject, body: d.body, persona, cc: d.cc || [] }, persona, kind: fromStaff ? 'held' : 'external', reasons: [reason, 'queued by the stalled-draft backfill'], dryRun: !APPLY, createdBy: `${persona} (AI teammate, stalled-draft backfill)` });
     if (r.action === 'already_replied') { out.results[r.action] = (out.results[r.action] || 0) + 1; continue; }
     out.stalled++; out.by_teammate[persona] = (out.by_teammate[persona] || 0) + 1;
     out.results[r.action] = (out.results[r.action] || 0) + 1;

@@ -2896,8 +2896,13 @@ app.post('/acc-review/letter', upload.any(), async (req, res) => {
       };
       if (reuseId) {
         // An open case only (checked above / in the match): never a decided one.
+        // A RENDER IS A DRAFT (Ed 2026-12-01, A6): re-rendering a letter on an open case never rewrites what the case
+        // records as sent (decision_type, letter_body: finalize writes those), and a field the caller left out is not
+        // blanked. Scar STI-ARC-2026-0005: a re-render with no decision_type cleared the case's request_more_info.
+        const { decision_type: _dt, letter_body: _lb, ...reuseFields } = fields;
+        for (const k of Object.keys(reuseFields)) if (reuseFields[k] == null || reuseFields[k] === '') delete reuseFields[k];
         const { error: updErr } = await supabase.from('acc_decisions')
-          .update({ ...fields, updated_at: new Date().toISOString() }).eq('id', reuseId)
+          .update({ ...reuseFields, updated_at: new Date().toISOString() }).eq('id', reuseId)
           .in('status', ['pending_review', 'awaiting_info']);
         if (updErr) throw updErr;
         decisionId = reuseId;
@@ -3839,7 +3844,13 @@ async function _accFinalizeHandler(req, res) {
         if (contact && contact.ambiguous) contact = null;
       } catch (e) { console.warn('[acc-finalize] resolve for log failed:', e.message); }
 
-      try {
+      // ONE outbound row per send (Ed 2026-12-01, E4): a threaded reply through the receipt engine (lib/email/reply)
+      // already records the sent message on the record; this log row is only for a fresh send it did not record.
+      let _alreadyLogged = !!(emailResult.reply_receipt_id);
+      if (!_alreadyLogged && emailResult.message_id) {
+        try { const { data: ex } = await supabase.from('email_messages').select('id').eq('internet_message_id', emailResult.message_id).eq('direction', 'outbound').limit(1); _alreadyLogged = !!(ex && ex.length); } catch (_) {}
+      }
+      if (!_alreadyLogged) try {
         const annie = require('./lib/email/graph_send').ANNIE_MAILBOX;
         const verb = decisionType.startsWith('approved') ? 'Approved'
                    : decisionType === 'denied' ? 'Decision'

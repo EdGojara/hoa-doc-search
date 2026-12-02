@@ -23,7 +23,9 @@ const base = (o) => ({ id: 'c1', status: 'pending_review', created_at: '2026-11-
   current_letter_body: 'Your application is approved subject to the conditions below.', ...o });
 function fakeDb(rows, delegations = { [WV]: DELEGATION }) {
   return { from(table) {
-    const q = { _t: table, _id: null, select() { return q; }, eq(k, v) { q._id = v; return q; },
+    // List reads (newer homeowner replies, the requirement tracker): none on these cases.
+    const q = { _t: table, _id: null, select() { return q; }, eq(k, v) { q._id = v; return q; }, in() { return q; }, gte() { return q; }, order() { return q; }, limit() { return q; }, like() { return q; },
+      then(res, rej) { return Promise.resolve({ data: [], error: null }).then(res, rej); },
       async maybeSingle() {
         if (table === 'acc_decisions') return { data: rows[q._id] || null, error: null };
         if (table === 'communities') return { data: { acc_delegation: delegations[q._id] || null }, error: null };
