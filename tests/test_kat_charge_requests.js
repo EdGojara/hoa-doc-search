@@ -160,6 +160,18 @@ t('wiring: the completion hook on every posting channel, the sweep in the existi
   for (const n of ['prepare_owner_charge', 'present_interest_runs', 'prepare_legal_billback']) assert.ok(kat.includes(n) && require('../lib/team/work_tools').isWorkTool(n), n);
 });
 
+t('balance cutoff: confirmed only when receipts, adjustments and interest are complete through the cutoff', () => {
+  const BC = require('../lib/accounting/balance_cutoff');
+  const runs = [{ id: 'i1', process: 'interest', status: 'posted', run_date: '2026-11-01' }, { id: 'j1', process: 'journal_entry', status: 'posted', period_month: '2026-11-01', preview: {} },
+    { id: 'i2', process: 'interest', status: 'posted', run_date: '2026-12-01' }, { id: 'later', process: 'interest', status: 'prepared', run_date: '2027-01-01' }];
+  const ok = BC.evaluate({ cutoff_date: '2026-12-15', runs, openReceipts: [], latestReceipt: '2026-12-14' });
+  assert.deepStrictEqual([ok.state, ok.receipts_through, ok.interest_run_ids, ok.adjustment_run_ids], ['confirmed', '2026-12-14', ['i1', 'i2'], ['j1']]);
+  const no = BC.evaluate({ cutoff_date: '2026-12-15', runs: [...runs, { id: 'i3', process: 'interest', status: 'prepared', run_date: '2026-12-01' }, { id: 'c1', process: 'journal_entry', status: 'prepared', period_month: '2026-08-01', preview: { submitted: [{ id: 'icu-1', homeowner: { charge_category: 'interest', corrects_month: '2026-08' } }] } }], openReceipts: [{ id: 'r', status: 'exception', received_date: '2026-12-10' }] });
+  assert.strictEqual(no.state, 'not_ready');
+  assert.deepStrictEqual(no.open_items.map((i) => i.code).sort(), ['interest_run_open', 'interest_run_open', 'receipt_open']);
+  assert.strictEqual(BC.keyOf('c-1', 2027), 'balance_cutoff:c-1:2027');
+});
+
 (async () => {
   for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 3).join('\n    ')}`); } }
   console.log(`\n${pass} passed, ${fail} failed`);
