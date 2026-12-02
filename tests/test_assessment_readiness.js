@@ -202,8 +202,8 @@ check('Vantaca transition: objectives opened once per association item, owned by
   const facts = baseFacts({ golive: { [C.WV]: { verified: false, next_action: 'Run the live $1.00 verification on a lot' } }, transition: [] });
   await RD.refresh(db, { deps: { facts, request }, logger: { error() {} } });
   const tr = T.objectives.filter((o) => o.subject_key.startsWith('vantaca_transition:'));
-  assert.strictEqual(tr.length, 5 * RD.TRANSITION.length, 'WV, LOPF, CG, SCR, QR; never AM');
-  assert.ok(!tr.some((o) => o.community_id === C.AM));
+  assert.strictEqual(tr.length, 6 * RD.TRANSITION.length, 'every association, AM included (Vantaca is discontinued entirely)');
+  assert.ok(/Prerequisites before Vantaca access ends/.test(RD.assess(facts).associations[0].transition.find((x) => x.key === 'vantaca:shutdown_date').detail));
   await RD.refresh(db, { deps: { facts, request }, logger: { error() {} } });
   assert.strictEqual(T.objectives.filter((o) => o.subject_key.startsWith('vantaca_transition:')).length, tr.length, 'never opened twice');
   facts.transition.find((o) => o.subject_key === `vantaca_transition:${C.WV}:records_export`).status = 'resolved';
