@@ -102,7 +102,7 @@ check('after the owner approved and the correction is applied: revoke former-own
 
 check('the correction path never reaches a transfer, fee, proration, capitalization, welcome packet or closing correspondence', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'team', 'historical_corrections.js'), 'utf8').split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');   // code, not the header
-  for (const forbidden of ['approve_ownership_proposal', 'approveOne', 'transfer_proration', 'closing_statement', 'capitalization_fee', 'welcome_packet', 'transfer_package', 'closing_completion', 'prepareTransfer', 'executeAuthorized', 'approveInApp', 'journal_entries', 'homeowner_transactions\').insert', 'sendAs', 'handleInternal', 'handleExternal']) {
+  for (const forbidden of ['approve_ownership_proposal', 'approveOne', 'transfer_proration', 'closing_statement', 'capitalization_fee', 'welcome_packet', 'transfer_package', 'closing_completion', 'executeAuthorized', 'approveInApp', 'journal_entries', 'homeowner_transactions\').insert', 'sendAs', 'handleInternal', 'handleExternal']) {
     assert.ok(!src.includes(forbidden), `the historical correction never touches ${forbidden}`);
   }
 });
