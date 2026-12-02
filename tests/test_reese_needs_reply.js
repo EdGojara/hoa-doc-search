@@ -63,7 +63,7 @@ check('a matter already answered in the thread (any mailbox) is already_addresse
   const copied = ask({ extracted: { recipients: { to: [{ address: AMANDA }], cc: [{ address: REESE }] } } });
   assert.strictEqual(classify(copied, [copied]).decision, 'no_response_needed', 'Reese only copied');
   assert.strictEqual(classify(e, [e]).decision, 'outstanding', 'no reply yet');
-  const followUp = ask({ id: uid(9), mailbox: AMANDA, body_full: 'Any update?', received_at: '2099-01-15T19:30:00Z', internet_message_id: '<f@x>' });
+  const followUp = ask({ id: uid(9), mailbox: AMANDA, body_full: 'Any update?', received_at: '2099-01-15T19:30:00Z', internet_message_id: '<f@x>', extracted: { recipients: { to: [{ address: AMANDA }], cc: [{ address: REESE }] } } });
   assert.strictEqual(classify(e, [e, done, followUp], `document ${DOC} filed: resale certificate`).decision, 'outstanding', 'the requester wrote again after the completion reply');
 });
 
@@ -86,8 +86,23 @@ check('only the latest message from Reese\'s mailbox in a thread gets the one re
   const second = ask({ id: uid(4), body_full: 'Please see attached as well.', received_at: '2099-01-15T19:20:00Z', internet_message_id: '<ask-2@example.test>' });
   const claim = reply({ id: uid(3), body_full: 'Reese has applied the $350.00 transfer fee check.', received_at: '2099-01-15T19:24:00Z' });
   const a = classify(first, [first, second, claim]);
-  assert.strictEqual(a.decision, 'already_addressed'); assert.ok(/superseded/.test(a.reason));
+  assert.strictEqual(a.decision, 'already_addressed'); assert.ok(/passed on/.test(a.reason));
   assert.strictEqual(classify(second, [first, second, claim]).decision, 'outstanding', 'the correction goes on the latest message');
+});
+
+check('pass-on rule v3: a later Cc-only message keeps the ask on the original; a later To-Reese message takes it; the requester\'s own answer closes it', () => {
+  const first = ask();
+  const ccOnly = ask({ id: uid(11), body_full: 'Please see attached as well.', received_at: '2099-01-15T19:20:00Z', internet_message_id: '<cc@x>', extracted: { recipients: { to: [{ address: AMANDA }], cc: [{ address: REESE }] } } });
+  const o1 = classify(first, [first, ccOnly]);
+  assert.strictEqual(o1.decision, 'outstanding', 'the original gets the reply');
+  assert.strictEqual(classify(ccOnly, [first, ccOnly]).decision, 'no_response_needed', 'Reese only copied on the later one');
+  const toReese = ask({ id: uid(12), body_full: 'Please also add the statement.', received_at: '2099-01-15T19:25:00Z', internet_message_id: '<to@x>' });
+  const o2 = classify(first, [first, toReese]);
+  assert.deepStrictEqual([o2.decision, /passed on/.test(o2.reason)], ['already_addressed', true]);
+  assert.strictEqual(classify(toReese, [first, toReese]).decision, 'outstanding');
+  const own = ask({ id: uid(13), body_full: 'Never mind, I took care of it.', received_at: '2099-01-15T19:40:00Z', internet_message_id: '<own@x>', extracted: { recipients: { to: [{ address: AMANDA }] } } });
+  const o3 = classify(first, [first, own]);
+  assert.deepStrictEqual([o3.decision, /answered the ask themselves/.test(o3.reason)], ['already_addressed', true]);
 });
 
 // ---- through the backlog run --------------------------------------------------------------------------------------------
