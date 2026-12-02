@@ -69,6 +69,20 @@ check('Amanda\'s review: an open routine hold is assigned, given a deadline and 
   assert.strictEqual(opened[0].ownerPersona, 'reese'); assert.ok(/Release with evidence/.test(opened[0].nextAction));
   assert.deepStrictEqual(out.overdue.map((x) => x.hold_id), ['h3']); assert.ok(/OVERDUE since 2026-12-01/.test(advanced[0][1].nextAction));
 });
+check('a hold is reserved for the owner through the production path, attributed (provenance note for AI or Claude Code)', async () => {
+  const notes = []; const updates = [];
+  const db = { from: (t) => { const q = { update(p) { updates.push(p); return q; }, eq() { return q; }, select() { return Promise.resolve({ data: [{ id: 'h', account_number: '10110577', reason_category: 'address', reserved_for_owner: true }], error: null }); },
+    insert(row) { notes.push([t, row]); return { select: () => ({ single: async () => ({ data: { id: 'n' }, error: null }) }) }; } }; return q; } };
+  const r = await SR.reserveHoldForOwner(db, { hold_id: 'h', why: 'Ed 12/1: ownership correction requiring my approval', by: { who: 'Claude Code (engineering), per Ed 12/1', provenance: 'claude_code_direct' } });
+  assert.deepStrictEqual(updates[0], { reserved_for_owner: true }); assert.ok(r.hold.reserved_for_owner);
+  assert.strictEqual(notes[0][0], 'record_provenance_notes'); assert.strictEqual(notes[0][1].provenance, 'claude_code_direct');
+});
+check('a reclassification goes through statement_hold_reclassify (stricter only, enforced by the database)', async () => {
+  let call = null;
+  await SR.reclassifyHold({ rpc: async (fn, a) => { call = [fn, a]; return { data: { id: 'h' }, error: null }; } }, { hold_id: 'h', category: 'ownership', reserved_for_owner: true, resolution_owner: 'Ed', why: 'ownership correction requiring the owner', by: { who: 'Claude Code (engineering)', provenance: 'claude_code_direct' } });
+  assert.strictEqual(call[0], 'statement_hold_reclassify'); assert.strictEqual(call[1].p_reserved_for_owner, true);
+  await assert.rejects(SR.reclassifyHold({ rpc: async () => ({ data: null, error: { code: '42501', message: 'a restricted hold is never reclassified to a routine one' } }) }, { hold_id: 'h', category: 'address', resolution_owner: 'staff', why: 'make it routine again', by: { who: 'Amanda (AI COO)', provenance: 'teammate_independent' } }), (e) => e.code === 'stricter_only');
+});
 check('wired: the review is a business-day scheduler job, amanda_statement_hold_review', () => {
   assert.ok(/name: 'amanda_statement_hold_review',\s*targetHour: 8,\s*businessDaysOnly: true,/.test(src('lib/scheduler.js')));
 });
