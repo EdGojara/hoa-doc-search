@@ -129,10 +129,13 @@ t('listPending: an open request is listed with who is named now and after (a new
     owner_authorizations: [{ id: A1, scope: 'owner_of_record_corrections', subject: 'Owner authorization ABCD1234: owner-of-record correction', summary: 's', status: 'requested',
       requested_at: '2026-12-01T00:00:00Z', expires_at: '2099-01-01T00:00:00Z', requested_by: 'ai-team:reese', items: [{ correction_id: C1, fingerprint: FP, address: '1 Test Lane' }] }],
     owner_of_record_corrections: [{ id: C1, operation: 'reassign_tenure_owner', reason: 'r', evidence: { deed_instrument: 'X' }, provenance: null, planned: {
-      before: { ownerships: [{ contact_id: K }], balances: { t: 100 }, ledger: [{}] }, after: { ownerships: [{ contact_id: K, end_date: '2022-03-28' }, { contact_id: N, start_date: '2022-03-29' }], balances: { t: 100 } },
+      before: { ownerships: [{ contact_id: K, tenure_id: 't' }], balances: { t: 100 }, ledger: [{ id: 'h1' }] }, after: { ownerships: [{ contact_id: K, tenure_id: 'p', end_date: '2022-03-28' }, { contact_id: N, tenure_id: 't', start_date: '2022-03-29' }], balances: { t: 100 }, ledger: [{ id: 'h1', resolved_owner: 't' }] },
       writes: [{ table: 'contacts', op: 'insert', id: N, full_name: 'Buyer Person' }, { table: 'homeowner_transactions', op: 'restamp' }] } }],
     contacts: [{ id: K, full_name: 'Seller Person' }],
     record_provenance_notes: [{ subject_id: C1, provenance: 'claude_code_direct', note: 'n' }],
+    homeowner_transactions: [{ id: 'h0', transaction_date: '2026-01-01', amount_cents: 50, description: 'old import', tenure_id: 't', source_batch_id: 'b0' },
+      { id: 'h1', transaction_date: '2026-07-31', amount_cents: 100, description: 'opening', tenure_id: 't', source_batch_id: 'b1' }],
+    transaction_upload_batches: [{ id: 'b0', status: 'reverted', period_label: 'old' }, { id: 'b1', status: 'committed', period_label: 'conversion' }],
   };
   const selects = [];
   const sb = {
@@ -148,6 +151,11 @@ t('listPending: an open request is listed with who is named now and after (a new
   assert.deepStrictEqual(r.lots[0].before.map((x) => x.name), ['Seller Person']);
   assert.deepStrictEqual(r.lots[0].after.map((x) => x.name), ['Seller Person', 'Buyer Person (new contact)']);
   assert.strictEqual(r.lots[0].restamps, 1); assert.strictEqual(r.provenance_notes.length, 1);
+  // Every row on the lot is shown: the ledger of record with whose period it is after, and superseded history marked.
+  assert.deepStrictEqual(r.lots[0].ledger.map((x) => [x.id, x.in_ledger, x.owner_after]), [['h0', false, null], ['h1', true, 'Buyer Person (new contact)']]);
+  assert.strictEqual(r.lots[0].history_rows, 1);
+  assert.deepStrictEqual(r.lots[0].balance_owners_before, [{ period: 't', owners: 'Seller Person', cents: 100 }]);
+  assert.deepStrictEqual(r.lots[0].balance_owners_after, [{ period: 't', owners: 'Buyer Person (new contact)', cents: 100 }]);
 });
 
 t('the chat recorder: the scope executes once recorded; one correction or one set per request', async () => {
