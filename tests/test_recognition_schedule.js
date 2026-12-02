@@ -134,5 +134,11 @@ t('LOPF shape: 2205 balance $162,374.19 recognized Aug-Dec; Aug/Sep unposted = t
   assert.strictEqual(facts.recommended_action, 'post the due recognition entries (accounting)');
 });
 
+t('forecast as of October: November already recognized (posted 11/30) is still forecast, actuals stop at 10/31 (Ed 2026-12-02)', () => {
+  const p = R.buildRecognitionPeriods({ total_cents: 72016500, start_month: '2026-01-01', term_months: 12 });
+  const r = R.forecastMonthsFromSchedules({ schedules: [{ schedule_basis: 'documented', periods: p, postings: posted(p, 11) }], fiscal_year: 2026, as_of_month: 10 });
+  assert.strictEqual(r.months[10] + r.months[11], p[10].scheduled_cents + p[11].scheduled_cents);
+  assert.strictEqual(r.catch_up_cents, 0);
+});
 console.log(failed ? `\n${failed} failure(s)` : '\nall passed');
 process.exitCode = failed ? 1 : 0;
