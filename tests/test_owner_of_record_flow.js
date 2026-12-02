@@ -137,9 +137,9 @@ t('listPending: an open request is listed with who is named now and after (a new
       { id: 'h1', transaction_date: '2026-07-31', amount_cents: 100, description: 'opening', tenure_id: 't', source_batch_id: 'b1' }],
     transaction_upload_batches: [{ id: 'b0', status: 'reverted', period_label: 'old' }, { id: 'b1', status: 'committed', period_label: 'conversion' }],
   };
-  const selects = [];
+  const selects = []; const rpcs = [];
   const sb = {
-    rpc: async (name) => ({ data: { ok: true, fingerprint: FP, name }, error: null }),
+    rpc: async (name) => { rpcs.push(name); return { data: FP, error: null }; },
     from: (tb) => { const q = { select: (cols) => { selects.push([tb, cols]); return q; }, eq: () => q, in: () => q, order: () => q, limit: () => q,
       then: (res, rej) => Promise.resolve({ data: tables[tb] || [], error: null }).then(res, rej) }; return q; },
   };
@@ -147,7 +147,9 @@ t('listPending: an open request is listed with who is named now and after (a new
   assert.strictEqual(out.length, 1, 'the open request is listed');
   assert.ok(/\bscope\b/.test(selects.find((s) => s[0] === 'owner_authorizations')[1]), 'the request query reads scope');
   const r = out[0];
-  assert.strictEqual(r.code, 'ABCD1234'); assert.strictEqual(r.current, true);
+  assert.strictEqual(r.code, 'ABCD1234'); assert.strictEqual(r.current, null);
+  // Page load reads stored data only (2026-12-02 incident): no dry run, no fingerprint function, no RPC at all.
+  assert.deepStrictEqual(rpcs, []);
   assert.deepStrictEqual(r.lots[0].before.map((x) => x.name), ['Seller Person']);
   assert.deepStrictEqual(r.lots[0].after.map((x) => x.name), ['Seller Person', 'Buyer Person (new contact)']);
   assert.strictEqual(r.lots[0].restamps, 1); assert.strictEqual(r.provenance_notes.length, 1);
