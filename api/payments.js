@@ -916,7 +916,8 @@ router.get('/connect/portfolio-status', async (req, res) => {
         go_live: (c.is_demo === true || c.financials_active === false
           || ['archived', 'terminating', 'terminated', 'prospect'].includes(c.management_status || 'active')) ? null
           : GL.goLiveChecklist({ community: c, mode, accountCheck: chk,
-          roles: (goLiveInputs[c.id] || {}).roles || [], verification: (goLiveInputs[c.id] || {}).verification || null }),
+          roles: (goLiveInputs[c.id] || {}).roles || [], verification: (goLiveInputs[c.id] || {}).verification || null,
+          cutoverPlan: (goLiveInputs[c.id] || {}).cutoverPlan || null }),
       };
     });
     const summary = {

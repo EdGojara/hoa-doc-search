@@ -73,9 +73,17 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
     assert.strictEqual(g.next_gate, 'verification');
   });
 
-  await t('all gates, live verification posted: launched', () => {
+  await t('verified live but the Vantaca cutover plan is not ready: not launched, cutover is next', () => {
     const g = GL.goLiveChecklist({ community: community({ portal_module_config: FULL_CFG }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES,
-      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' } });
+      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' }, cutoverPlan: { resolved: false } });
+    assert.strictEqual(g.launched, false);
+    assert.strictEqual(g.next_gate, 'vantaca_cutover');
+    assert.ok(g.order.indexOf('verification') < g.order.indexOf('vantaca_cutover'), 'live verification must come before the Vantaca cutover');
+  });
+
+  await t('all gates, live verification posted, cutover plan ready: launched', () => {
+    const g = GL.goLiveChecklist({ community: community({ portal_module_config: FULL_CFG }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES,
+      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' }, cutoverPlan: { resolved: true, at: '2026-12-05' } });
     assert.strictEqual(g.launched, true);
     assert.strictEqual(g.next_gate, null);
   });
@@ -122,12 +130,17 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
       payments: [
         { id: 'v1', community_id: 'a', product_type: 'assessment_payment', fee_type: 'assessment', initiated_by: 'live_verification', posting_state: 'reversed', created_at: '2026-12-04' },
         { id: 'v2', community_id: 'b', product_type: 'assessment_payment', fee_type: 'assessment', initiated_by: 'live_verification', posting_state: 'blocked', created_at: '2026-12-04' }],
+      objectives: [
+        { id: 'o1', subject_key: 'vantaca_cutover:a', status: 'resolved', closed_at: '2026-12-05', updated_at: '2026-12-05' },
+        { id: 'o2', subject_key: 'vantaca_cutover:b', status: 'open', closed_at: null, updated_at: '2026-12-03' }],
     });
     const out = await GL.loadGoLiveInputs(db, ['a', 'b']);
     assert.deepStrictEqual(out.a.roles.sort(), ['homeowner_ar', 'stripe_clearing']);
     assert.deepStrictEqual(out.b.roles, []);  // inactive account; another community's account
     assert.strictEqual(out.a.verification.payment_id, 'v1');
     assert.strictEqual(out.b.verification, null);  // blocked posting is not a verification
+    assert.strictEqual(out.a.cutoverPlan.resolved, true);
+    assert.strictEqual(out.b.cutoverPlan.resolved, false);
   });
 
   await t('pay page: bank account (ACH) listed first and preselected', () => {
