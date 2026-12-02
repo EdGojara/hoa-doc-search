@@ -59,6 +59,7 @@ check('the pickup claims once, records the settings and requests ONE sample prev
   assert.strictEqual(calls[1][1].mode, 'preview');
   assert.deepStrictEqual(calls[1][1].sample, { count: 5 });
   assert.ok(/^Amanda \(AI COO\)/.test(calls[0][1].by.who) && calls[0][1].by.provenance === 'teammate_with_human_approval');
+  assert.doesNotThrow(() => require('../lib/statements/statement_runs').assertBy(calls[0][1].by), 'the attribution passes the provenance check');
   assert.strictEqual(T.objectives[0].status, 'resolved');
   assert.strictEqual(T.objectives[0].subject_refs.prep.sample_run_id, 'run-1');
   const again = await SP.runPending(db(T), { statementRuns: SR });
@@ -73,6 +74,10 @@ check('a settings failure holds the request for a person and requests no sample'
   assert.strictEqual(out.held, 1);
   assert.strictEqual(runs, 0);
   assert.strictEqual(T.objectives[0].status, 'waiting_human');
+  const rq = await SP.requeue(db(T), 'o2', { why: 'attribution fixed in the pickup' });
+  assert.strictEqual(rq.state, 'requested');
+  assert.strictEqual(T.objectives[0].status, 'open');
+  assert.ok((await SP.requeue(db(T), 'o2', { why: 'again, not held now' })).error, 'only a held request is requeued');
 });
 
 (async () => {
