@@ -48,6 +48,18 @@ const xlsxText = (m) => R.xlsxRows(m).map((r) => (Array.isArray(r) ? r : r.cells
     assert.ok(C.checkReportText('DRAFT only').issues.some((i) => i.code === 'attribution_missing'));
     assert.ok(C.checkReportText('Prepared by Kat Reed | Accounting Manager Bedrock Association Management | trustEd', { final: false }).issues.some((i) => i.code === 'draft_missing'));
   });
+  await check('content standard: missing-documentation, internal-control, conversion and system commentary is flagged (Ed 2026-12-02)', () => {
+    const base = 'DRAFT Prepared by Kat Reed | Accounting Manager Bedrock Association Management | trustEd ';
+    for (const [txt, code] of [['Board approval is not documented in the association records.', 'missing_documentation'], ['The invoice could not be located.', 'missing_documentation'], ['No evidence of a vote was found.', 'missing_documentation'],
+      ['Unable to locate the agreement.', 'missing_documentation'], ['Opening YTD activity carried from prior system through 7/31/2026', 'internal_control_or_system'], ['Every column ties to the statement engine.', 'internal_control_or_system'],
+      ['an internal control matter', 'internal_control_or_system'], ['after the conversion', 'internal_control_or_system']]) {
+      const r = C.checkReportText(base + txt); assert.ok(r.issues.some((i) => i.code === code), `${txt} -> ${JSON.stringify(r.issues)}`);
+    }
+  });
+  await check('printed statements carry no tie-out or prior-system carryforward commentary; the web review keeps them', () => {
+    const pr = R.renderDocument([draft, dIb]); assert.ok(!/statement engine|prior system|Fund balance ties/i.test(pr), 'print');
+    const web = R.renderHtml(draft, { mode: 'web', noStyle: true }); assert.ok(/Fund balance ties/.test(web), 'web keeps the tie-out');
+  });
   await check('budget assumptions and material uncertainties are kept (not treated as disclaimers)', () => {
     const r = C.checkReportText('DRAFT Assumption: not supported by an executed agreement. 2026 projected = actual through October 31 plus the remaining 2026 budget. Prepared by Kat Reed | Accounting Manager Bedrock Association Management | trustEd');
     assert.ok(r.ok, JSON.stringify(r.issues));
