@@ -151,6 +151,7 @@
     box.innerHTML = `<div class="mec-head"><div><h2>${esc(monthName(p.period_end))}</h2><div class="mec-sub">${sub}</div></div>
       <div class="mec-btns">
         ${!isClosed && !meta.locked_by_later_close ? '<button class="mbtn" id="mec-run">Run Kat\'s cutoff review</button>' : ''}
+        ${!isClosed && !meta.locked_by_later_close && isOwner ? '<button class="mbtn" id="mec-fsr" title="Kat reviews this month\'s financial statements for this association only, one review at a time.">Request financial statement review</button>' : ''}
         ${d.run ? '<button class="mbtn" id="mec-ready">Readiness report</button>' : ''}
         ${!isClosed && isAdmin && unaccepted.length ? '<button class="mbtn gold" id="mec-accept" disabled>Accept selected warnings</button>' : ''}
         ${!isClosed && !meta.locked_by_later_close ? `<button class="mbtn primary" id="mec-close" ${canClose ? '' : 'disabled'} title="${esc(closeTitle)}">Close ${esc(monthName(p.period_end))}</button>` : ''}
@@ -165,6 +166,13 @@
       runBtn.disabled = true; runBtn.textContent = 'Running…';
       try { await api(`/periods/${p.id}/run`, { method: 'POST', body: '{}' }); await render(state.cid); }
       catch (e) { runBtn.disabled = false; runBtn.textContent = 'Run Kat\'s cutoff review'; alertBox(e.message); }
+    });
+    // Kat's financial statement review on request (Ed 2026-12-02): this association and this month only.
+    const fsrBtn = $('mec-fsr');
+    if (fsrBtn) fsrBtn.addEventListener('click', async () => {
+      fsrBtn.disabled = true; fsrBtn.textContent = 'Kat is reviewing…';
+      try { await api(`/periods/${p.id}/statement-review`, { method: 'POST', body: '{}' }); await render(state.cid); }
+      catch (e) { fsrBtn.disabled = false; fsrBtn.textContent = 'Request financial statement review'; alertBox(e.message); }
     });
     const rdBtn = $('mec-ready');
     if (rdBtn) rdBtn.addEventListener('click', async () => {
