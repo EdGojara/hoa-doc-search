@@ -25,6 +25,14 @@ const UUID = '0718c8d3-1111-2222-3333-444455556666';
     assert.deepStrictEqual(C.unverifiedClaims('The payment was deposited on 11/27.', `Bank line ${UUID} deposited 11/27`), []);
   });
 
+  await check('a quoted statement (the one a correction retracts) is not a claim; a negative record is not evidence', async () => {
+    assert.deepStrictEqual(C.unverifiedClaims('I need to correct my earlier statement that "Reese has applied the $350.00 transfer fee check." That was incorrect.', ''), []);
+    assert.strictEqual(C.unverifiedClaims('Reese has applied the $350.00 check.', 'Check receipts: no row for check 620695 has been recorded.').length, 1);
+    assert.deepStrictEqual(C.unverifiedClaims('As of 12/2/2026 1:50 PM CT, neither Lennar Title check for 8022 Serene Meadow Lane has been recorded.', ''), []);
+    assert.strictEqual(C.unverifiedClaims('No problem, Kat has posted it.', '').length, 1);
+    assert.deepStrictEqual(C.unverifiedClaims('My earlier statement that Reese has applied the $350.00 transfer fee check was incorrect.', ''), []);
+  });
+
   await check('negated, conditional and future statements are not claims', async () => {
     for (const d of ['My earlier message was incorrect: the $350 check has not been applied yet.', 'Reese will confirm once it is recorded.', 'Once Kat has posted it, she will let you know.', 'It needs to be filed before Friday.', 'I have attached the file.', 'Nothing has been posted to the ledger.'])
       assert.deepStrictEqual(C.unverifiedClaims(d, ''), [], d);
