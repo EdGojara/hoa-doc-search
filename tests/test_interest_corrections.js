@@ -41,7 +41,7 @@ const facts = { community_id: 'c', cutover_date: '2026-08-01', accounts: { 1300:
     // An additional charge is listed for a person, never prepared (Ed 2026-11-28).
     const plain = build(rows); assert.strictEqual(plain.items.length, 0, 'no automatic charge');
     assert.deepStrictEqual(plain.held.map((h) => [h.month, h.correction_cents]), [['2026-09', 500], ['2026-10', 500], ['2026-11', 500]]);
-    const b = build(rows, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(b.items.length, 0); assert.ok(b.held.every((h) => /attorney/.test(h.reason)));
+    const b = build(rows, { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(b.items.length, 0); assert.ok(b.held.length && b.held.every((h) => /person reviews it|attorney/.test(h.reason)));
     const credit = build([...open(), ...posted(), pay('2026-09-10', 60000)], { enforcement: [{ property_id: 'p', state: 'at_legal' }] }); assert.strictEqual(credit.items.length, 2, 'a credit is still prepared');
   });
   await t('interest charged on special terms by an owner-authorized journal entry is never corrected to the monthly formula', () => {

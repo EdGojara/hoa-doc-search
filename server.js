@@ -12122,6 +12122,10 @@ httpServer.listen(3000, () => {
   // left mid-send is only verified in Sent Items, never sent again.
   try { require('./lib/team/report_delivery').startReportDeliveryPickup(supabase); }
   catch (e) { console.error('[report_delivery] boot pickup failed to start:', e.message); }
+  // Ed 2026-12-02: Kat works staff charge requests never worked by her charge path (lib/team/kat_charge_requests), once
+  // after a start, single-runner through the scheduler lease; afterwards Amanda's oversight sweep hands stalled ones back.
+  try { require('./lib/team/kat_charge_requests').startPickup(supabase); }
+  catch (e) { console.error('[kat_charge_requests] boot pickup failed to start:', e.message); }
   // Ed 2026-11-26: re-arm teammate emails approved but still inside their delivery
   // window (lib/email/delivery_window) so a deploy never loses or skips one.
   require('./api/email_drafts').rearmScheduled().catch((e) => console.error('[delivery_window] re-arm failed:', e.message));
