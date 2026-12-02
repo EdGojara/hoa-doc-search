@@ -104,7 +104,8 @@ check('the renderer only executes a requested run and never approves or mails', 
   const s = src('scripts/render_statement_run_local.js');
   assert.ok(/run\.status !== 'requested'/.test(s));
   assert.ok(!/approveRun|releaseRun|requestRun\(|sendEmail/.test(s));
-  assert.ok(/SR\.executeRun\(supabase, run\.id, \{ verify/.test(s));
+  assert.ok(/SR\.executeRun\(supabase, run\.id, \{ browser, verify/.test(s));
+  assert.ok(s.indexOf("require('puppeteer').launch") < s.indexOf('SR.executeRun('), 'the renderer starts before the run is claimed');
 });
 // The final-run gate: owner only, Kat's cutoff confirmation, verified rate approval. Sample previews for everyone else.
 function gateDb(T) {

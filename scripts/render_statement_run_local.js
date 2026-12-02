@@ -92,8 +92,15 @@ async function main() {
   if (o['check-only']) { console.log('check only: the run was not rendered'); return; }
 
   process.env.OCR_A_FONT_PATH = fontPath;   // executeRun reads the licensed font from here (the only difference)
+  // Preflight: the PDF renderer must start BEFORE the run is claimed (a missing browser would otherwise fail the run).
+  // Set PUPPETEER_CACHE_DIR to where Chrome is installed (e.g. %USERPROFILE%/.cache/puppeteer) when the repo has none.
+  let browser;
+  try { browser = await require('puppeteer').launch({ headless: 'new', args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] }); }
+  catch (e) { throw new Error(`REFUSED before claiming the run: the PDF renderer did not start (${String(e.message).split(String.fromCharCode(10))[0]})`); }
   const report = {};
-  const r = await SR.executeRun(supabase, run.id, { verify: outputVerifier({ fontBytes, report }) });
+  let r;
+  try { r = await SR.executeRun(supabase, run.id, { browser, verify: outputVerifier({ fontBytes, report }) }); }
+  finally { try { await browser.close(); } catch (_) { /* closed */ } }
   console.log(JSON.stringify({ run_id: run.id, ...r, ...report }, null, 2));
   if (r.status !== 'built') { process.exitCode = 2; return; }
   const { data: built } = await supabase.from('statement_runs').select('manifest_sha256, files').eq('id', run.id).single();
