@@ -398,15 +398,18 @@ ${scopeContent}`
 }
 
 const app = express();
-// portal.bedrocktx.com, the permanent homeowner address (Ed 2026-12-02): every
-// request on that host is redirected to the app host (lib/portal/public_host.js,
-// /public and old bookmarks to /portal). First middleware, so nothing else runs.
-// Inert until cutover: the host reaches this server only after its DNS points here.
+// Host routing (Ed 2026-12-02, lib/portal/public_host.js): portal.bedrocktxai.com
+// serves only the homeowner and board portal ("/" is the homeowner portal; staff
+// routes go to app.bedrocktxai.com or 404); portal.bedrocktx.com redirects to
+// it (inert until its DNS points here). First middleware, so nothing else runs.
 app.use((req, res, next) => {
-  const r = require('./lib/portal/public_host').redirectFor(req.get('host'), req.originalUrl);
-  if (!r) return next();
-  res.setHeader('Cache-Control', 'public, max-age=3600');
-  return res.redirect(r.status, r.location);
+  const PH = require('./lib/portal/public_host');
+  const r = PH.hostRouting({ host: req.get('host'), method: req.method, path: req.path, originalUrl: req.originalUrl, accept: req.headers.accept },
+    process.env, (p, m) => (typeof _gateIsPublicPath === 'function' ? _gateIsPublicPath(p, m) : false));
+  if (r.action === 'redirect') { if (r.status === 301) res.setHeader('Cache-Control', 'public, max-age=3600'); return res.redirect(r.status, r.location); }
+  if (r.action === 'not_found') return res.status(404).json({ error: 'not_found' });
+  if (r.action === 'rewrite') req.url = r.url;
+  return next();
 });
 // Global JSON body parser — but NOT for the Stripe webhook, which needs the
 // raw, unparsed body to verify the request signature. If express.json()
