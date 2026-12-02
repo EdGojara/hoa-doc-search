@@ -29,6 +29,30 @@ router.use(async (req, res, next) => {
   next();
 });
 
+// Amanda's assessment readiness report (Ed 2026-12-02, lib/statements/readiness): a hold, config or run change refreshes
+// it (debounced); reading it never computes it.
+const RD = require('../lib/statements/readiness');
+router.use((req, res, next) => {
+  if (req.method === 'POST' && !/^\/readiness/.test(req.path)) res.on('finish', () => { if (res.statusCode < 400) RD.refreshSoon(supabase, `statement-runs ${req.path}`); });
+  next();
+});
+router.get('/readiness', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    res.json(await RD.stored(supabase, { year: Number(req.query.year) || RD.YEAR }));
+  } catch (err) { fail(res, 'readiness', err); }
+});
+let _lastManual = 0;
+router.post('/readiness/refresh', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    if (Date.now() - _lastManual < 60000) return res.status(429).json({ error: 'The report was refreshed less than a minute ago.' });
+    _lastManual = Date.now();
+    const r = await RD.refresh(supabase, { year: Number((req.query || {}).year) || RD.YEAR });
+    res.json({ ok: true, as_of: r.as_of, associations: r.associations.map((a) => ({ code: a.code, status: a.status, objective_id: a.objective_id })), portfolio_objective_id: r.portfolio && r.portfolio.objective_id });
+  } catch (err) { fail(res, 'readiness refresh', err); }
+});
+
 router.get('/holds', async (req, res) => {
   try {
     if (!(await requireStaff(req, res))) return;

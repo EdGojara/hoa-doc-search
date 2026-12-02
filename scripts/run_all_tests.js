@@ -158,6 +158,7 @@ const CHECKS = [
   'tests/test_run_provenance.js',        // every accounting run names who prepared it; Kat prepares missed-month interest (Ed 2026-12-01)
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_statement_hold_review.js',
+  'tests/test_assessment_readiness.js',
   'tests/test_county_deed.js',
   'tests/test_reese_work_tools.js',
   'tests/test_reese_backlog.js',
