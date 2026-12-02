@@ -206,17 +206,36 @@ router.post('/broadcasts/:id/invite', express.json(), async (req, res) => {
 // ---- Shared: the live (or next) meeting payload for a community's Chamber ---
 // Used by both the moderator route (community from query) and the portal route
 // (community resolved from the authenticated homeowner session).
-async function getLivePayload({ community_id, contact_id }) {
-    // Prefer a live broadcast; else the soonest upcoming scheduled one.
-    let { data: live } = await supabase.from('meeting_broadcasts')
-      .select('*').eq('community_id', community_id).eq('status', 'live')
-      .order('started_at', { ascending: false }).limit(1).maybeSingle();
-    if (!live) {
-      const { data: up } = await supabase.from('meeting_broadcasts')
-        .select('*').eq('community_id', community_id).eq('status', 'scheduled')
-        .order('scheduled_at', { ascending: true, nullsFirst: false }).limit(1).maybeSingle();
-      live = up || null;
-    }
+// HOMEOWNER ACCESS (Ed 2026-12-02): homeowners see OPEN meetings only. A broadcast in 'meeting' mode (two-way board work
+// session or vendor presentation), one whose agenda is an executive meeting, and a canceled one are never returned to a
+// homeowner, by any portal endpoint, whatever id or parameter is asked for. A two-way room link never goes to a
+// homeowner; view-only links only while the meeting is live and not in executive session.
+const HOMEOWNER_MODES = ['broadcast', 'webinar'];
+async function homeownerVisible(bc, db = supabase) {
+  if (!bc || bc.status === 'canceled' || !HOMEOWNER_MODES.includes(bc.mode)) return false;
+  if (!bc.meeting_agenda_id) return true;
+  const { data: ag } = await db.from('meeting_agendas').select('meeting_type').eq('id', bc.meeting_agenda_id).maybeSingle();
+  return !(ag && ag.meeting_type === 'executive');
+}
+// The homeowner's broadcast for one action (speak, heartbeat): it must be in THEIR association and open to homeowners.
+async function homeownerBroadcast(broadcast_id, community_id, db = supabase) {
+  const { data: bc } = await db.from('meeting_broadcasts').select('id, community_id, status, mode, meeting_agenda_id').eq('id', broadcast_id).maybeSingle();
+  if (!bc || !community_id || bc.community_id !== community_id || !(await homeownerVisible(bc, db))) { const e = new Error('broadcast_not_found'); e.code = 'notfound'; throw e; }
+  return bc;
+}
+
+async function getLivePayload({ community_id, contact_id, audience = 'staff' }) {
+    const homeowner = audience === 'homeowner';
+    // Prefer a live broadcast; else the soonest upcoming scheduled one. For a homeowner, only open meetings qualify.
+    const pick = async (status, order) => {
+      let q = supabase.from('meeting_broadcasts').select('*').eq('community_id', community_id).eq('status', status);
+      if (homeowner) q = q.in('mode', HOMEOWNER_MODES);
+      const { data } = await q.order(order.col, order.opts).limit(homeowner ? 10 : 1);
+      for (const b of data || []) if (!homeowner || await homeownerVisible(b)) return b;
+      return null;
+    };
+    let live = await pick('live', { col: 'started_at', opts: { ascending: false } });
+    if (!live) live = await pick('scheduled', { col: 'scheduled_at', opts: { ascending: true, nullsFirst: false } });
     if (!live) return { broadcast: null };
     const { items, agenda } = await agendaFor(live);
     const attending = live.status === 'live' ? await attendingCount(live.id) : 0;
@@ -230,6 +249,7 @@ async function getLivePayload({ community_id, contact_id }) {
     }
     // Executive session (or non-live) hides the video source entirely.
     const canWatch = live.status === 'live' && !live.exec_session;
+    // A homeowner never gets the two-way room link (it lets the holder join and speak in the room).
     return {
       broadcast: {
         id: live.id, title: live.title || (agenda && agenda.title) || 'Board Meeting',
@@ -239,7 +259,7 @@ async function getLivePayload({ community_id, contact_id }) {
         provider: live.provider,
         player_embed_url: canWatch ? live.player_embed_url : null,
         hls_url: canWatch ? live.hls_url : null,
-        room_url: canWatch ? live.room_url : null,
+        room_url: canWatch && !homeowner ? live.room_url : null,
         consent_notice: live.consent_notice,
         recording_available: !!live.recording_available, recording_url: live.recording_available ? live.recording_url : null,
       },
@@ -258,9 +278,11 @@ router.get('/live', async (req, res) => {
 });
 
 // ---- Shared: submit a request to speak -------------------------------------
-async function submitSpeak({ broadcast_id, contact_id, display_name, property_address, topic }) {
+async function submitSpeak({ broadcast_id, contact_id, display_name, property_address, topic, audience = 'staff', community_id = null }) {
   if (!display_name) { const e = new Error('display_name_required'); e.code = 'bad'; throw e; }
-  const { data: bc } = await supabase.from('meeting_broadcasts').select('id, community_id, status').eq('id', broadcast_id).maybeSingle();
+  let bc;
+  if (audience === 'homeowner') bc = await homeownerBroadcast(broadcast_id, community_id);
+  else ({ data: bc } = await supabase.from('meeting_broadcasts').select('id, community_id, status').eq('id', broadcast_id).maybeSingle());
   if (!bc) { const e = new Error('broadcast_not_found'); e.code = 'notfound'; throw e; }
   if (contact_id) {
     const { data: existing } = await supabase.from('meeting_speak_requests')
@@ -277,8 +299,10 @@ async function submitSpeak({ broadcast_id, contact_id, display_name, property_ad
 }
 
 // ---- Shared: viewer presence heartbeat -------------------------------------
-async function heartbeat({ broadcast_id, contact_id, display_name }) {
-  const { data: bc } = await supabase.from('meeting_broadcasts').select('id, community_id').eq('id', broadcast_id).maybeSingle();
+async function heartbeat({ broadcast_id, contact_id, display_name, audience = 'staff', community_id = null }) {
+  let bc;
+  if (audience === 'homeowner') bc = await homeownerBroadcast(broadcast_id, community_id);
+  else ({ data: bc } = await supabase.from('meeting_broadcasts').select('id, community_id').eq('id', broadcast_id).maybeSingle());
   if (!bc) { const e = new Error('broadcast_not_found'); e.code = 'notfound'; throw e; }
   if (contact_id) {
     await supabase.from('meeting_broadcast_viewers').upsert({
@@ -380,4 +404,4 @@ router.post('/broadcasts/:id/viewer', express.json(), async (req, res) => {
   }
 });
 
-module.exports = { router, getLivePayload, submitSpeak, heartbeat };
+module.exports = { router, getLivePayload, submitSpeak, heartbeat, homeownerVisible, homeownerBroadcast, HOMEOWNER_MODES };

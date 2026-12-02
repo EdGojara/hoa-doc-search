@@ -2962,14 +2962,14 @@ async function _portalChamberScope(req, res) {
 router.get('/chamber', async (req, res) => {
   try {
     const s = await _portalChamberScope(req, res); if (!s) return;
-    res.json(await chamberLive({ community_id: s.community_id, contact_id: s.user.id }));
+    res.json(await chamberLive({ community_id: s.community_id, contact_id: s.user.id, audience: 'homeowner' }));
   } catch (err) { console.error('[portal] chamber live failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 router.post('/chamber/:broadcastId/speak', express.json(), async (req, res) => {
   try {
     const s = await _portalChamberScope(req, res); if (!s) return;
     const name = req.body?.display_name || s.prop.street_address || 'Homeowner';
-    res.json(await chamberSpeak({ broadcast_id: req.params.broadcastId, contact_id: s.user.id, display_name: name, property_address: s.prop.street_address, topic: req.body?.topic }));
+    res.json(await chamberSpeak({ broadcast_id: req.params.broadcastId, contact_id: s.user.id, display_name: name, property_address: s.prop.street_address, topic: req.body?.topic, audience: 'homeowner', community_id: s.community_id }));
   } catch (err) {
     if (err.code === 'notfound') return res.status(404).json({ error: err.message });
     console.error('[portal] chamber speak failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
@@ -2978,7 +2978,7 @@ router.post('/chamber/:broadcastId/speak', express.json(), async (req, res) => {
 router.post('/chamber/:broadcastId/viewer', express.json(), async (req, res) => {
   try {
     const s = await _portalChamberScope(req, res); if (!s) return;
-    res.json(await chamberHeartbeat({ broadcast_id: req.params.broadcastId, contact_id: s.user.id, display_name: s.prop.street_address }));
+    res.json(await chamberHeartbeat({ broadcast_id: req.params.broadcastId, contact_id: s.user.id, display_name: s.prop.street_address, audience: 'homeowner', community_id: s.community_id }));
   } catch (err) {
     if (err.code === 'notfound') return res.status(404).json({ error: err.message });
     console.error('[portal] chamber viewer failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) });
