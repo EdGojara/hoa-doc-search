@@ -30,7 +30,9 @@ check('spoken prompt: canon identity, never approves, honest AI, no dashes', () 
   assert.ok(/never approve, post, pay, release, send/.test(p) && /conversation is never an approval/.test(p), 'no authority from conversation');
   assert.ok(/start_work/.test(p) && /remember/.test(p), 'work and memory go through tools');
   assert.ok(!DASH.test(p), 'no em or en dashes');
-  assert.ok(!/personality_v2|humor/i.test(p), 'the pending (unapproved) personality v2 is not used');
+  // Ed 2026-12-02 approved "warmth and occasional appropriate humor without forcing it" for conversation,
+  // so the word may appear; the pending personality v2 component itself is still never used.
+  assert.ok(!/personality_v2/i.test(p), 'the pending (unapproved) personality v2 is not used');
 });
 
 check('persona copy matches the approved Character Bible seed (persona.v1), field for field', () => {
