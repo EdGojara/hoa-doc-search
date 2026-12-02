@@ -162,6 +162,34 @@ check('revalidation: the old text is never sent; the reply is regenerated and th
   assert.strictEqual(queuedNew[0].draft.body, 'Fresh.');
 });
 
+check('revalidation: when the gate HOLDS the regenerated reply, the queue holds the NEW text; the old row is superseded first and can never be sent', async () => {
+  const old = queued({ body_text: 'OLD TEXT from 11/30', status: 'draft' });
+  const db = memDb({ outbound_email_drafts: [old], email_messages: [inb()] });
+  // The real approval door (lib/team/held_replies.queueForApproval) behind a gate that holds.
+  const HR = require('../lib/team/held_replies');
+  const gate = async ({ inbound, draft }) => { const q = await HR.queueForApproval(db, { email: inbound, draft, persona: 'kat', kind: 'held', reasons: ['send check: needs a person'] }); return { action: 'review', reasons: ['send check: needs a person'], queued: q }; };
+  const r = await QR.revalidateOne(db, old, { deps: { sentSince: async () => false, regenerate: async () => ({ body: 'NEW TEXT for today', subject: 'Re: 8102 Serene Meadow' }), handleInternal: gate } });
+  assert.strictEqual(r.category, 2);
+  const rows = db.tables.outbound_email_drafts;
+  const open = rows.filter((d) => d.status === 'draft');
+  assert.strictEqual(open.length, 1, 'exactly one sendable row');
+  assert.strictEqual(open[0].body_text, 'NEW TEXT for today');
+  const was = rows.find((d) => d.id === old.id);
+  assert.strictEqual(was.status, 'discarded'); assert.ok(/superseded by a reply regenerated/.test(was.disposition_reason));
+  assert.strictEqual(was.body_text, 'OLD TEXT from 11/30', 'the old row is kept as it was (audit), only no longer sendable');
+});
+
+check('revalidation dry run: writes nothing, runs the gates as dry runs, and shows the regenerated text it would send', async () => {
+  const old = queued({ body_text: 'OLD', status: 'draft' });
+  const db = memDb({ outbound_email_drafts: [old], email_messages: [inb()] });
+  let gateDeps = null;
+  const r = await QR.revalidateOne(db, old, { deps: { dryRun: true, sentSince: async () => false, regenerate: async () => ({ body: 'FRESH', subject: 'Re: x' }), handleInternal: async (a) => { gateDeps = a.deps; return { action: 'would_send', body: 'FRESH', reply_all: false }; } } });
+  assert.strictEqual(r.dry_run, true); assert.strictEqual(r.category, 1); assert.strictEqual(r.fresh_body, 'FRESH');
+  assert.strictEqual(gateDeps.dryRun, true);
+  assert.strictEqual(db.tables.outbound_email_drafts[0].status, 'draft', 'nothing closed in a dry run');
+  assert.strictEqual((db.tables.objectives || []).length, 0);
+});
+
 check('revalidation: Sent Items unreadable -> left queued, nothing sent; wired into the oversight sweep before adoptPendingExternal, which never adopts a queued message', () => {
   const s = src('lib/scheduler.js');
   assert.ok(s.indexOf("require('./team/queue_revalidation').sweep") > 0 && s.indexOf("require('./team/queue_revalidation').sweep") < s.indexOf('adoptPendingExternal(supabase)'));
