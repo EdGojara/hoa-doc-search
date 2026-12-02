@@ -167,26 +167,32 @@ function memDb() {
   };
   return { db: { from }, T, request };
 }
-check('refresh writes one report objective per association plus the portfolio, and sends each Ed item only once', async () => {
+check('refresh: one report objective per association plus the portfolio; only urgent items reach Ed, one per pass, each once', async () => {
   const { db, T, request } = memDb();
   const sent = [];
   const send = async (m) => { sent.push(m); };
-  const facts = baseFacts({ font: false, holds: [{ id: 'h9', community_id: C.CG, account_number: '90000009', reason_category: 'counsel_review', reason: 'counsel to confirm' }] });
+  // Not urgent: the font, a restricted hold, prepared runs. They stay on the page decision list and are never emailed.
+  const facts = baseFacts({ font: false, holds: [{ id: 'h9', community_id: C.CG, account_number: '90000009', reason_category: 'counsel_review', reason: 'counsel to confirm' }],
+    prepared_runs: [{ id: 'run-x', community_id: C.WV, process: 'interest', period_month: '2026-12-01' }] });
   const a = await RD.refresh(db, { send, deps: { facts, request }, logger: { error() {} } });
   assert.strictEqual(T.objectives.filter((o) => o.subject_key.startsWith('assessment_readiness:2027:')).length, RD.ASSOCIATIONS.length + 1);
-  assert.strictEqual(sent.length, 1);
-  assert.ok(a.escalated.includes('ocr_font') && a.escalated.includes('hold:h9'));
-  assert.ok(/decide 1 counsel review hold\(s\) on accounts 90000009/.test(sent[0].text), 'restricted holds are grouped in the notice');
-  assert.ok(!/—/.test(sent[0].text), 'no em-dashes');
-  const b = await RD.refresh(db, { send, deps: { facts, request }, logger: { error() {} } });
-  assert.strictEqual(sent.length, 1, 'nothing new: nothing sent again');
-  assert.deepStrictEqual(b.escalated, []);
+  assert.strictEqual(sent.length, 0, 'decision-list items are never emailed');
+  assert.deepStrictEqual(a.escalated, []);
   const portfolio = T.objectives.find((o) => o.subject_key === 'assessment_readiness:2027:portfolio');
-  assert.ok(portfolio.subject_refs.escalated.ocr_font, 'the sent items are recorded on the portfolio objective');
-  const facts2 = { ...facts, prepared_runs: [{ id: 'run-new', community_id: C.WV, process: 'interest', period_month: '2026-12-01' }] };
-  const c = await RD.refresh(db, { send, deps: { facts: facts2, request }, logger: { error() {} } });
-  assert.deepStrictEqual(c.escalated, ['run:run-new'], 'only the new item is sent');
-  assert.ok(portfolio.subject_refs.escalated.ocr_font, 'earlier sends are kept');
+  assert.ok(portfolio.subject_refs.readiness.ed_items.some((i) => i.key === 'hold:h9'), 'the restricted hold is on the decision list');
+  // Two associations READY at once: one message per pass, each sent once.
+  const ready = baseFacts();
+  const b1 = await RD.refresh(db, { send, deps: { facts: ready, request }, logger: { error() {} } });
+  assert.strictEqual(sent.length, 1);
+  assert.strictEqual(b1.escalated.length, 1);
+  assert.ok(/^(WV|LOPF|CG) is READY for your authorization/.test(sent[0].subject));
+  assert.ok(!/Status by association/.test(sent[0].text) && !/—/.test(sent[0].text), 'one item, no report, no em-dashes');
+  await RD.refresh(db, { send, deps: { facts: ready, request }, logger: { error() {} } });
+  await RD.refresh(db, { send, deps: { facts: ready, request }, logger: { error() {} } });
+  await RD.refresh(db, { send, deps: { facts: ready, request }, logger: { error() {} } });
+  assert.strictEqual(sent.length, 3, 'WV, LOPF, CG: one each, never repeated');
+  assert.strictEqual(new Set(sent.map((m) => m.subject)).size, 3);
+  assert.ok(RD.isUrgent({ key: 'approve_run:r1' }) && !RD.isUrgent({ key: 'ocr_font' }) && !RD.isUrgent({ key: 'hold:h' }));
   const stored = await RD.stored(db);
   assert.strictEqual(stored.associations.length, RD.ASSOCIATIONS.length);
   assert.strictEqual(stored.associations[0].code, 'WV');
@@ -210,11 +216,11 @@ check('Vantaca transition: objectives opened once per association item, owned by
 });
 check('a failed send is not recorded, so the item is sent on the next pass', async () => {
   const { db, request } = memDb();
-  const r = await RD.refresh(db, { send: async () => { throw new Error('mail down'); }, deps: { facts: baseFacts({ font: false }), request }, logger: { error() {} } });
+  const r = await RD.refresh(db, { send: async () => { throw new Error('mail down'); }, deps: { facts: baseFacts(), request }, logger: { error() {} } });
   assert.deepStrictEqual(r.escalated, []);
   const sent = [];
-  const r2 = await RD.refresh(db, { send: async (m) => { sent.push(m); }, deps: { facts: baseFacts({ font: false }), request }, logger: { error() {} } });
-  assert.ok(r2.escalated.includes('ocr_font') && sent.length === 1);
+  const r2 = await RD.refresh(db, { send: async (m) => { sent.push(m); }, deps: { facts: baseFacts(), request }, logger: { error() {} } });
+  assert.ok(r2.escalated.length === 1 && /^ready:/.test(r2.escalated[0]) && sent.length === 1);
 });
 
 // ---- Kat's integrity check: one open critical per association
