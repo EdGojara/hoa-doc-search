@@ -381,18 +381,18 @@
     const end = $('is-end') && $('is-end').value;
     if (!end) { alert('Pick the "to" date first, then print.'); return; }
     // One statement renderer (Ed 2026-10-12): the board statement model (lib/statements), each
-    // active fund (Operating first) then the whole association, with Adopt-a-School only in its
+    // active fund (Operating first), no separate all-funds statement (Ed 2026-12-01), with Adopt-a-School only in its
     // fund, zero-only accounts suppressed and interfund transfers below net income before
     // transfers. The old browser-built table (_budgetISBody) is no longer used for print.
-    window.open(`/api/financial-statements/${CID}/render?format=print&statements=income_budget&funds=active,all&period_end=${encodeURIComponent(end)}`, '_blank');
+    window.open(`/api/financial-statements/${CID}/render?format=print&statements=income_budget&funds=active&period_end=${encodeURIComponent(end)}`, '_blank');
   }
   // Download PDF (Ed 2026-11-17): the generated statements PDF (server renderer, the same one the
   // board package uses), saved as a file. kind 'bs' = balance sheet as of the chosen date; 'bva' =
-  // income statement vs budget, each active fund then all funds, for the period ending the chosen date.
+  // income statement vs budget for each active fund (no separate all-funds statement), for the period ending the chosen date.
   function acctDownloadStatementPdf(kind){
     const d = kind === 'bs' ? ($('bs-asof') && $('bs-asof').value) : ($('is-end') && $('is-end').value);
     if (!d) { alert('Pick the date first, then download.'); return; }
-    const q = kind === 'bs' ? `statements=balance_sheet&as_of=${encodeURIComponent(d)}&period_end=${encodeURIComponent(d)}` : `statements=income_budget&funds=active,all&period_end=${encodeURIComponent(d)}`;
+    const q = kind === 'bs' ? `statements=balance_sheet&as_of=${encodeURIComponent(d)}&period_end=${encodeURIComponent(d)}` : `statements=income_budget&funds=active&period_end=${encodeURIComponent(d)}`;
     window.location.href = `/api/financial-statements/${CID}/render?format=pdf&download=1&${q}`;
   }
 
