@@ -240,6 +240,49 @@ const run = (o = {}) => { const db = o.db || fakeDb(); const d = o.deps || deps(
     assert.ok(!SR.teammateMailboxes().includes('egojara@bedrocktx.com'));
   });
 
+  await check('information only (Ed 12/2): a teammate only on Cc never replies; a marked thread is kept and never replied to, switch on or off', async () => {
+    const ccRec = { recipients: { to: [{ address: 'owner@bedrocktx.com' }, { address: 'board1@example.org' }], cc: [{ address: AMANDA }], complete: true } };
+    assert.strictEqual(CA.ccOnly({ extracted: ccRec }, AMANDA), true);
+    assert.strictEqual(CA.ccOnly({ extracted: { recipients: { to: [{ address: AMANDA }], cc: [], complete: true } } }, AMANDA), false);
+    assert.strictEqual(CA.ccOnly({ extracted: { recipients: { to: [], cc: [{ address: AMANDA }] } } }, AMANDA), false);   // unknown header: not assumed
+    for (const env of [{}, { TEAM_ROUTINE_CORRESPONDENCE: 'off' }]) {
+      const { r, d } = await run({ inbound: { extracted: ccRec }, env });
+      assert.deepStrictEqual([r.action, r.reasons[0], d.sent.length, d.held.length], ['no_reply_needed', 'cc_for_information', 0, 0]);
+    }
+    // copied AND asked by name: routed to a person (Draft Queue with the reason), never sent
+    const named = await run({ inbound: { extracted: ccRec, body_full: 'Amanda, can you confirm the reserve balance before Thursday?', body_preview: 'Amanda, can you confirm the reserve balance before Thursday?' } });
+    assert.deepStrictEqual([named.r.action, named.r.reasons[0], named.d.sent.length, named.d.held.length], ['review', 'cc_addressed_by_name', 0, 1]);
+    assert.ok(/asked by name; a person decides/.test(named.d.held[0].reasons[0]));
+    assert.strictEqual(CA.addressedByName('Thanks all. Copying Amanda for her records.', 'Amanda'), false);
+    assert.strictEqual(CA.addressedByName('Amanda, please send the updated statements.', 'Amanda'), true);
+    // a thread marked information-only is absolute: a reply-all, even one naming her with a question, is kept and logged,
+    // never sent and never queued; the attention goes to Amanda's oversight
+    const threadDb = () => { const db = fakeDb(); const from0 = db.from; db.from = (t) => { const a = from0(t); if (t === 'objectives') { const th = a.then; a.then = (res, rej) => (a.__upd ? th(res, rej) : Promise.resolve({ data: [{ id: 'watch1', subject_refs: {} }], error: null }).then(res, rej)); const up = a.update; a.update = (p) => { a.__upd = true; return up(p); }; } return a; }; return db; };
+    for (const [body, kind] of [['Thanks, noted.', 'message_in'], ['Amanda, can you send the reserve study to the whole board?', 'escalated']]) {
+      const db = threadDb();
+      const { r, d } = await run({ db, inbound: { body_full: body, body_preview: body } });
+      assert.deepStrictEqual([r.action, r.reasons[0], d.sent.length, d.held.length], ['no_reply_needed', 'information_only_thread', 0, 0], body);
+      const kept = db.inserts.find(([t, row]) => t === 'objective_events' && row.objective_id === 'watch1');
+      assert.ok(kept && kept[1].kind === kind && /^Kept \(information only\)/.test(kept[1].summary), body);
+      // anything already staged for this message or thread is superseded (closed with the reason, not deleted)
+      const sup = db.updates.filter(([t, p]) => t === 'outbound_email_drafts' && p.status === 'discarded' && /superseded: information_only_thread/.test(p.disposition_reason));
+      assert.ok(sup.length >= 1, body);
+    }
+    // marking a thread supersedes the drafts already staged on it
+    const mdb = fakeDb();
+    await CA.markInformationOnly(mdb, { persona: 'kat', mailbox: 'kat@bedrocktx.com', conversationId: 'conv-board', subject: 'Board', by: 'Claude Code on owner instruction', words: 'Kat is copied for information only.' });
+    assert.ok(mdb.updates.some(([t, p]) => t === 'outbound_email_drafts' && p.status === 'discarded'));
+    // the backlog sweep goes through the same gate: a copied message is never sent from the sweep either
+    const sweepDb = fakeDb();
+    const sf = sweepDb.from; sweepDb.from = (t) => { const a = sf(t); if (t === 'email_messages') { a.then = (res, rej) => Promise.resolve({ data: [inbound({ triage_status: 'needs_review', extracted: { ...ccRec, draft: { status: 'pending', persona: 'amanda', body: STATUS } } })], error: null }).then(res, rej); } return a; };
+    const sent = [];
+    const sw = await IR.adoptPendingExternal(sweepDb, { deps: { graphSend, correspondence: { ...CA, loadAuthority: async (_s, p) => (p === 'amanda' ? AUTH : null) }, sentSince: async () => false, sendCheck: okCheck, autoReply: { execute: async (a) => { sent.push(a); return { status: 'sent' }; } }, heldReplies: deps().heldReplies, awaitingReply: deps().awaitingReply } });
+    assert.strictEqual(sw.checked, 1, JSON.stringify(sw)); assert.strictEqual(sent.length, 0); assert.strictEqual(sw.sent, 0);
+    assert.ok(/^info_only:kat:[0-9a-f]{24}$/.test(CA.infoKey('kat', 'AAQkAD-conv')));
+    assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'kat', mailbox: 'kat@bedrocktx.com', conversationId: '', by: 'x', words: 'y' })).error);
+    assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'claire', mailbox: 'c', conversationId: 'c1', by: 'x', words: 'y' })).error);
+  });
+
   if (failures) { console.log(`\n${failures} failure(s)`); process.exit(1); }
   console.log('\nall routine correspondence tests passed');
 })();
