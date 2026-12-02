@@ -403,9 +403,8 @@ function makeMagicToken() {
 }
 
 function magicLinkUrl(req, token) {
-  const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-  const host = req.get('host');
-  return `${proto}://${host}/portal-login.html?token=${token}`;
+  // PUBLIC_PORTAL_URL when set (portal.bedrocktxai.com), else the request's host (lib/portal/public_host).
+  return `${require('../lib/portal/public_host').portalLinkBase(req)}/portal-login.html?token=${token}`;
 }
 
 async function logAudit(action, opts = {}) {

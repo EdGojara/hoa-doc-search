@@ -219,14 +219,43 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
     assert.strictEqual(sb.db.objectives[0].subject_refs.state, 'declined');
   });
 
-  await t('public host: homeowner host root, trusted return origins only', () => {
-    assert.ok(PH.isHomeownerHost('portal.bedrocktx.com'));
-    assert.ok(PH.isHomeownerHost('PORTAL.bedrocktx.com:443'));
-    assert.ok(!PH.isHomeownerHost('app.bedrocktxai.com'));
-    const req = (host) => ({ get: () => host, protocol: 'https' });
-    assert.strictEqual(PH.homeownerOrigin(req('portal.bedrocktx.com'), { APP_BASE_URL: 'https://app.bedrocktxai.com' }), 'https://portal.bedrocktx.com');
+  await t('hosts: portal host and redirect host are recognized; return origins only from known hosts', () => {
+    assert.ok(PH.isPortalHost('portal.bedrocktxai.com'));
+    assert.ok(PH.isPortalHost('PORTAL.bedrocktxai.com:443'));
+    assert.ok(PH.isRedirectHost('portal.bedrocktx.com'));
+    assert.ok(!PH.isPortalHost('app.bedrocktxai.com'));
+    const req = (host) => ({ get: () => host, protocol: 'https', headers: {} });
+    assert.strictEqual(PH.homeownerOrigin(req('portal.bedrocktxai.com'), { APP_BASE_URL: 'https://app.bedrocktxai.com' }), 'https://portal.bedrocktxai.com');
     assert.strictEqual(PH.homeownerOrigin(req('evil.example.com'), { APP_BASE_URL: 'https://app.bedrocktxai.com' }), 'https://app.bedrocktxai.com');
+    assert.strictEqual(PH.portalLinkBase(req('app.bedrocktxai.com'), { PUBLIC_PORTAL_URL: 'https://portal.bedrocktxai.com' }), 'https://portal.bedrocktxai.com', 'the one config wins');
+    assert.strictEqual(PH.portalLinkBase(req('app.bedrocktxai.com'), {}), 'https://app.bedrocktxai.com', 'before the domain is live: the request host');
+    assert.strictEqual(PH.portalLinkBase(null, {}), 'https://app.bedrocktxai.com');
+    assert.strictEqual(PH.portalLinkBase(req('evil.example.com'), { PUBLIC_PORTAL_URL: 'javascript:alert(1)' }).startsWith('https://evil'), false, 'a bad config value is ignored and an unknown host is not trusted for https');
+    assert.strictEqual(PH.publicAddress({}), 'portal.bedrocktxai.com');
   });
+
+  await t('portal host serves the portal only (Host-header routing)', () => {
+    const route = (path, o = {}) => PH.hostRouting({ host: 'portal.bedrocktxai.com', method: o.method || 'GET', path, originalUrl: path + (o.q || ''), accept: o.accept || 'text/html' }, {}, o.gate || (() => false));
+    assert.deepStrictEqual(route('/'), { action: 'rewrite', url: '/portal' });
+    assert.deepStrictEqual(route('/', { q: '?demo=1' }), { action: 'rewrite', url: '/portal?demo=1' });
+    for (const p of ['/portal', '/portal/account', '/portal/pay', '/portal-login.html', '/portal-register.html', '/board-portal', '/community-map.html', '/pay/abc.def', '/brand.css', '/api/portal/me', '/api/portal/access-request', '/api/board-portal/communities']) {
+      assert.deepStrictEqual(route(p), { action: 'next' }, p);
+    }
+    assert.deepStrictEqual(route('/api/board-motions/portfolio', { gate: () => true }), { action: 'next' }, 'gate-public board APIs are served');
+    // staff and internal never on the portal host
+    assert.strictEqual(route('/login.html').action, 'redirect');
+    assert.strictEqual(route('/login.html').location, 'https://app.bedrocktxai.com/login.html');
+    assert.strictEqual(route('/portal-adoption.html').action, 'redirect');
+    assert.strictEqual(route('/accounting').action, 'redirect');
+    assert.deepStrictEqual(route('/api/portal-admin/communities'), { action: 'not_found' });
+    assert.deepStrictEqual(route('/api/portal/staff-enter', { method: 'POST' }), { action: 'not_found' });
+    assert.deepStrictEqual(route('/api/portal/mimic/start', { method: 'POST' }), { action: 'not_found' });
+    assert.deepStrictEqual(route('/api/payments/webhook', { method: 'POST', gate: () => true }), { action: 'not_found' }, 'the Stripe webhook stays on the app host');
+    assert.deepStrictEqual(route('/api/voice/incoming', { method: 'POST', gate: () => true }), { action: 'not_found' });
+    // the app host is untouched
+    assert.deepStrictEqual(PH.hostRouting({ host: 'app.bedrocktxai.com', method: 'GET', path: '/', originalUrl: '/' }, {}), { action: 'next' });
+  });
+
 
   await t('the same address in two associations: the account number picks the one lot', async () => {
     const sb = fakeDb(seed());
@@ -336,13 +365,14 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
 
   await t('portal.bedrocktx.com redirects: root, /public, deep paths; sign-in token kept', () => {
     const env = {};
-    assert.deepStrictEqual(PH.redirectFor('portal.bedrocktx.com', '/', env), { status: 301, location: 'https://app.bedrocktxai.com/portal' });
-    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/public', env).location, 'https://app.bedrocktxai.com/portal');
-    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/public/login?ReturnUrl=%2Fpublic%2Faccount', env).location, 'https://app.bedrocktxai.com/portal');
-    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/account/statements/123', env).location, 'https://app.bedrocktxai.com/portal');
-    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/portal-login.html?token=abc', env).location, 'https://app.bedrocktxai.com/portal-login.html?token=abc');
-    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/portal-register.html', env).location, 'https://app.bedrocktxai.com/portal-register.html');
-    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/portal/account', env).location, 'https://app.bedrocktxai.com/portal/account');
+    assert.deepStrictEqual(PH.redirectFor('portal.bedrocktx.com', '/', env), { status: 301, location: 'https://portal.bedrocktxai.com/' });
+    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/public', env).location, 'https://portal.bedrocktxai.com/');
+    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/public/login?ReturnUrl=%2Fpublic%2Faccount', env).location, 'https://portal.bedrocktxai.com/');
+    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/account/statements/123', env).location, 'https://portal.bedrocktxai.com/');
+    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/portal-login.html?token=abc', env).location, 'https://portal.bedrocktxai.com/portal-login.html?token=abc');
+    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/portal-register.html', env).location, 'https://portal.bedrocktxai.com/portal-register.html');
+    assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/portal/account', env).location, 'https://portal.bedrocktxai.com/portal/account');
+    assert.strictEqual(PH.redirectFor('portal.bedrocktxai.com', '/', env), null, 'the portal host itself is served, not redirected');
     assert.strictEqual(PH.redirectFor('app.bedrocktxai.com', '/', env), null, 'the app host is untouched');
     assert.strictEqual(PH.redirectFor('portal.bedrocktx.com', '/', { PORTAL_REDIRECT_STATUS: '302' }).status, 302);
   });
@@ -352,7 +382,7 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
     assert.ok(server.includes('/^\\/api\\/portal\\/access-request(\\/send-code|\\/verify)?$/'));
     assert.ok(!/access-request\\?\/associations/.test(server), 'no public association list');
     assert.ok(server.includes('/^\\/portal-register\\.html$/'));
-    const ri = server.indexOf("redirectFor(req.get('host'), req.originalUrl)");
+    const ri = server.indexOf('PH.hostRouting(');
     assert.ok(ri > 0 && ri < server.indexOf('express.json()(req, res, next)'), 'the portal.bedrocktx.com redirect runs first');
     const portal = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
     assert.ok(!portal.includes("router.get('/access-request/associations'"), 'no association list route');

@@ -1189,9 +1189,7 @@ router.post('/property-residencies/:id/grant-portal-access', express.json(), asy
     });
 
     // 5) Build URL
-    const proto = (req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-    const host = req.get('host');
-    const url = `${proto}://${host}/portal-login.html?token=${token}`;
+    const url = `${require('../lib/portal/public_host').portalLinkBase(req)}/portal-login.html?token=${token}`;
 
     // 6) Optionally email it
     let emailSent = false;
