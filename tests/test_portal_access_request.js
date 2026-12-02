@@ -341,15 +341,22 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
   });
 
   await t('welcome: a sender that is not bedrocktx.com fails visibly, nothing sent', async () => {
-    process.env.RESEND_FROM_EMAIL = 'notices@bedrocktxai.com';
+    process.env.RESEND_FROM_EMAIL = 'Bedrock <notices@bedrocktx.com.evil.example>';
     const sb = fakeDb(seed()); const mail = fakeSender();
     const r = await AR.submitRequest(sb, form({ name: 'Lee Example', address: '400 Ash Way', account_number: '1009001004' }));
     const v = await AR.staffApprove(sb, r.request_id, { staffEmail: 'staff@example.com', fact: 'Confirmed the October payment amount', sendEmail: mail.send });
     assert.strictEqual(v.welcome.state, 'not_sent');
-    assert.strictEqual(v.welcome.error, 'sender_not_bedrocktx');
-    assert.strictEqual(sb.db.objectives[0].subject_refs.welcome.error, 'sender_not_bedrocktx');
+    assert.strictEqual(v.welcome.error, 'sender_not_bedrock');
+    assert.strictEqual(sb.db.objectives[0].subject_refs.welcome.error, 'sender_not_bedrock');
     assert.strictEqual(mail.sent.length, 0);
     process.env.RESEND_FROM_EMAIL = 'Bedrock Association Management <notices@bedrocktx.com>';
+  });
+
+  await t('sender policy: Bedrock verified domains only (portal@bedrocktxai.com allowed)', () => {
+    const SP = require('../lib/email/sender_policy');
+    assert.ok(SP.isBedrockSender('Bedrock Association Management <portal@bedrocktxai.com>'));
+    assert.ok(SP.isBedrockSender('notices@bedrocktx.com'));
+    for (const bad of ['notices@gmail.com', 'x@bedrocktxai.com.evil.example', 'x@evilbedrocktx.com', 'x@mail.bedrocktx.com', '', null, 'Bedrock <>']) assert.ok(!SP.isBedrockSender(bad), String(bad));
   });
 
   await t('welcome greeting: an entity or unknown name gets a neutral Hello,', () => {

@@ -239,10 +239,13 @@ t('the owner live $1 verification never emails the homeowner of the lot (receipt
     assert.strictEqual(m.sent.length, 0);
   }
 });
-t('a non-bedrocktx.com sender is refused', async () => {
+t('a sender outside Bedrock verified domains is refused; portal@bedrocktxai.com is allowed', async () => {
   const sb = world(); const m = mailer();
   const r = await createPaymentNotifier({ supabase: sb, sendEmail: m.sendEmail, fromAddress: 'notices@gmail.com', log: quiet }).notify('pay-a', 'receipt');
   assert.strictEqual(r.action, 'not_sent'); assert.strictEqual(m.sent.length, 0);
+  const sb2 = world(); const m2 = mailer();
+  await createPaymentNotifier({ supabase: sb2, sendEmail: m2.sendEmail, fromAddress: 'Bedrock Association Management <portal@bedrocktxai.com>', log: quiet }).notify('pay-a', 'receipt');
+  assert.strictEqual(m2.sent.length, 1);
 });
 t('no portal user: falls back to the contact email; none at all is recorded, not sent', async () => {
   const sb = world(); sb.db.payments[0].portal_user_id = null; const m = mailer();
