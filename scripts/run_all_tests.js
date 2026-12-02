@@ -160,6 +160,7 @@ const CHECKS = [
   'tests/test_statement_hold_review.js',
   'tests/test_assessment_readiness.js',
   'tests/test_local_statement_render.js',
+  'tests/test_statement_prep_request.js',
   'tests/test_county_deed.js',
   'tests/test_reese_work_tools.js',
   'tests/test_reese_backlog.js',
