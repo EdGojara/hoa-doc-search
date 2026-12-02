@@ -54,9 +54,12 @@ check('REGISTRY: the five desks and the shared inboxes routed to them are always
   // Plus the intake mailboxes: the website Contact form's welcome@ (Ed 2026-10-23) and Emma's bills (Ed 2026-11-04).
   assert.deepStrictEqual(GP.intakeMailboxes(), ['welcome@bedrocktx.com', gs.EMMA_MAILBOX, 'info@bedrocktx.com']);
   const r = GP.resolveRegistry('amanda@bedrocktx.com, kat@bedrocktx.com, welcome@bedrocktx.com', undefined, { includeDesks: true });
-  assert.deepStrictEqual(r.mailboxes.map((x) => x.toLowerCase()).sort(), [...want, 'welcome@bedrocktx.com', gs.EMMA_MAILBOX.toLowerCase(), 'info@bedrocktx.com'].sort(), 'env entries already covered subscribe once');
+  // Plus every active teammate's own mailbox (Ed 2026-12-02: Reese, Paige, Darby and the rest connected).
+  const mates = GP.teammateMailboxes().map((x) => x.toLowerCase());
+  assert.deepStrictEqual(r.mailboxes.map((x) => x.toLowerCase()).sort(), [...new Set([...want, 'welcome@bedrocktx.com', gs.EMMA_MAILBOX.toLowerCase(), 'info@bedrocktx.com', ...mates])].sort(), 'env entries already covered subscribe once');
   assert.deepStrictEqual(r.refused, []);
-  assert.ok(!r.mailboxes.some((m) => /^(claire|reese|paige)@/.test(m)), 'other teammates are not added');
+  assert.ok(['reese@', 'paige@', 'darby@'].every((l) => r.mailboxes.some((m) => m.toLowerCase().startsWith(l))), 'every active teammate is connected');
+  assert.ok(!r.mailboxes.some((m) => /^tessa@/.test(m)), 'Tessa stays owner-only');
   assert.deepStrictEqual(GP.resolveRegistry('').mailboxes, [], 'without includeDesks the env list alone decides (tests, tools)');
 });
 
