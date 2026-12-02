@@ -115,7 +115,9 @@ check('the correction moves each source to the account\'s fund through the inter
   assert.strictEqual(x.correction.items.length, 3);
   for (const it of x.correction.items) { assert.ok(balanced(it), JSON.stringify(it.lines)); assert.deepStrictEqual(it.lines.map((l) => l.account_number), ['4050', '2810', '1815', '4050']); }
   const carry = x.correction.items.find((i) => /CONV-OPEN-OPR/.test(i.id));
-  assert.strictEqual(carry.posting_date, '2026-08-01'); assert.strictEqual(carry.prior_period_through, '2026-07-31');
+  // Ed 2026-12-02: January to July 2026 is the CURRENT fiscal year: dated at the cutover, never flagged prior period, memo names the months.
+  assert.strictEqual(carry.posting_date, '2026-08-01'); assert.ok(!('prior_period_through' in carry), JSON.stringify(carry));
+  assert.ok(carry.lines.every((l) => /January to July 2026/.test(l.memo)), JSON.stringify(carry.lines));
 });
 check('interest on reserve money in Operating moves to Reserve; the garbled "...RefundDue to Reserve" account is never picked over "Due to Reserve"', () => {
   const x = F('FS-01', (y) => y.accounts.includes('4120'))[0];
@@ -149,11 +151,12 @@ check('the approved budget is never changed: no correction line is a budget', ()
 });
 
 console.log('FS-03 chart hygiene');
-check('duplicate accounts: the unbudgeted one is merged into the budgeted one (prior-period for the conversion carry)', () => {
+check('duplicate accounts: the unbudgeted one is merged into the budgeted one (the conversion carry is current-year January to July)', () => {
   const x = F('FS-03', (y) => y.key.startsWith('dup:'))[0];
   assert.ok(x && x.accounts.includes('5020') && x.accounts.includes('5440'));
   const it = x.correction.items[0];
-  assert.strictEqual(it.lines[0].account_number, '5440'); assert.strictEqual(it.prior_period_through, '2026-07-31'); assert.ok(balanced(it));
+  assert.strictEqual(it.lines[0].account_number, '5440'); assert.ok(!it.prior_period_through); assert.strictEqual(it.posting_date, '2026-08-01'); assert.ok(balanced(it));
+  assert.ok(/January to July 2026/.test(it.label) && !/prior period/i.test(it.label + it.description), it.label);
 });
 check('overlapping maintenance accounts are a reporting issue with no money moved', () => {
   const x = F('FS-03', (y) => y.key.startsWith('overlap:'))[0];
@@ -225,6 +228,16 @@ check('spelling, casing and section prefixes are found and print corrected', () 
 console.log('classification and corrections');
 check('every finding is classified as an accounting error, a reporting issue or a legitimate variance, with an owner and Kat\'s deadline', () => {
   for (const x of review.findings) { assert.ok(['accounting_error', 'reporting_issue', 'legitimate_variance'].includes(x.classification), x.key); assert.ok(x.owner && x.due === '2026-11-10', x.key); }
+});
+check('Ed 2026-12-02: January to July of the current fiscal year is current-year activity; only an earlier fiscal year is prior period', () => {
+  const cd = SR._test.correctionDate, f = { cutover_date: '2026-08-01', fiscal_year_start: '2026-01-01' };
+  assert.deepStrictEqual(cd(f, '2026-07-31'), { posting_date: '2026-08-01' });
+  assert.deepStrictEqual(cd(f, '2026-03-15'), { posting_date: '2026-08-01' });
+  assert.deepStrictEqual(cd(f, '2025-12-31'), { posting_date: '2026-08-01', prior_period_through: '2026-07-31' });
+  assert.deepStrictEqual(cd(f, '2026-09-16'), { posting_date: '2026-09-16' });
+  assert.strictEqual(SR._test.catchUpMonths(f), 'January to July 2026');
+  const all = review.findings.flatMap((y) => (y.correction ? y.correction.items : []));
+  assert.ok(all.length && all.every((i) => !i.prior_period_through && !/prior period|prior-period/i.test(`${i.label} ${i.description}`)), JSON.stringify(all.filter((i) => i.prior_period_through).map((i) => i.id)));
 });
 check('every correction item is balanced in every fund and carries its evidence', () => {
   for (const x of review.findings) for (const it of ((x.correction && x.correction.items) || [])) { assert.ok(balanced(it), it.id); assert.ok(it.evidence && it.evidence.basis.length > 20, it.id); assert.ok(/^FSR:/.test(it.id)); }
