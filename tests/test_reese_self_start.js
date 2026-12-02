@@ -148,7 +148,7 @@ check('a new backlog review item fires the on-demand hook once; an existing item
 });
 
 // ---- Amanda's release pass ----------------------------------------------------------------------------------------------
-check('Amanda\'s pass verifies only drafts Reese reviewed (current text) and SENDS NOTHING; release stays a person\'s act', async () => {
+check('Amanda\'s pass releases staff replies Reese reviewed (current text); title-company replies stay for a person', async () => {
   const body = 'Hi Sam, the resale certificate is on file now.';
   const sha = RB.bodySha(body);
   const t = { outbound_email_drafts: [
@@ -158,26 +158,47 @@ check('Amanda\'s pass verifies only drafts Reese reviewed (current text) and SEN
   ], audit_events: [
     { id: 'rv1', entity_type: 'outbound_email_drafts', entity_id: uid(601), action: 'backlog_reply.reviewed', actor_persona: 'reese', new_value: { body_sha256: sha }, created_at: '1' },
     { id: 'rv3', entity_type: 'outbound_email_drafts', entity_id: uid(603), action: 'backlog_reply.reviewed', actor_persona: 'reese', new_value: { body_sha256: sha }, created_at: '1' },
-  ], email_messages: [{ id: uid(701), extracted: { backlog_review: {} } }], library_documents: [] };
+  ], email_messages: [] };
   const db = fakeDb(t);
-  const r = await RB.amandaVerifyPass(db);
-  assert.deepStrictEqual([r.verified, r.waiting_review], [2, 1], 'the draft without Reese\'s review is not verified');
-  assert.deepStrictEqual(t.audit_events.filter((e) => e.action === 'backlog_reply.verified').map((e) => [e.entity_id, e.actor_persona]).sort(), [[uid(601), 'amanda'], [uid(603), 'amanda']]);
-  assert.ok(t.outbound_email_drafts.every((d) => d.status === 'draft'), 'nothing sent');
-  assert.ok(!RB.isReleased(t.email_messages[0]));
-  const again = await RB.amandaVerifyPass(db);
-  assert.deepStrictEqual([again.verified, again.ready_for_person], [0, 2], 'verified once; then it waits for a person');
-  // The release itself: refused without Reese's review; a title-company draft stays held for a person even verified.
+  const called = [];
+  const r = await RB.amandaReleasePass(db, { deps: { verifyAndRelease: async (_s, { draftId, deps }) => { called.push([draftId, deps.releasedBy]); return draftId === uid(603) ? { ok: false, error: 'person_required' } : { ok: true, sent: true }; } } });
+  assert.deepStrictEqual(called.map((c) => c[0]), [uid(601), uid(603)], 'the draft without Reese\'s review is not touched');
+  assert.ok(/amanda/.test(called[0][1]), 'released by Amanda, recorded');
+  assert.deepStrictEqual([r.released, r.waiting_review, r.person], [1, 1, 1]);
+  // Through the real path: without Reese's review the release refuses; a title-company draft stays held even verified.
   assert.strictEqual((await RB.verifyAndRelease(db, { draftId: uid(602) })).error, 'reese_review_required');
+  t.outbound_email_drafts.find((d) => d.id === uid(601)).status = 'sent';
+  t.audit_events.push({ id: 'v3', entity_type: 'outbound_email_drafts', entity_id: uid(603), action: 'backlog_reply.verified', actor_persona: 'amanda', new_value: { body_sha256: sha, reese_review_audit_id: 'rv3' }, created_at: '2' });
   let sends = 0;
   const gate = { handleInternal: async () => { sends++; return { action: 'sent' }; }, handleExternal: async () => { sends++; return { action: 'sent' }; } };
   assert.strictEqual((await RB.releaseBacklogReply(db, { draftId: uid(603), deps: { internalReplies: gate } })).error, 'person_required');
   assert.strictEqual(sends, 0);
-  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'team', 'reese_backlog.js'), 'utf8');
-  const pass = src.slice(src.indexOf('async function amandaVerifyPass'), src.indexOf('module.exports'));
-  assert.ok(!/verifyAndRelease|releaseBacklogReply|handleInternal|handleExternal/.test(pass), 'the automatic pass cannot release');
+  const again = await RB.amandaReleasePass(db, { deps: { verifyAndRelease: async (_s, { draftId }) => { called.push([`again:${draftId}`]); return { ok: false, error: 'person_required' }; } } });
+  assert.ok(!called.some((c) => c[0] === `again:${uid(603)}`), 'a verified outside reply is left for a person, not retried'); assert.strictEqual(again.person, 1);
   const sched = fs.readFileSync(path.join(__dirname, '..', 'lib', 'scheduler.js'), 'utf8');
-  assert.ok(/amandaVerifyPass\(supabase\)/.test(sched), 'in Amanda\'s oversight sweep');
+  assert.ok(/amandaReleasePass\(supabase\)/.test(sched) && /reeseMonitor\(supabase, \{ send \}\)/.test(sched), 'in Amanda\'s oversight sweep');
+});
+
+check('Amanda monitors outcomes per item (not job runs) and raises each condition to Ed once', async () => {
+  const now = new Date('2099-01-12T15:00:00Z');
+  const t = { objectives: [
+    { id: 'o-untouched', subject_key: `closing:${P1}:2098-08-01`, owner_persona: 'reese', status: 'open', title: 'Closing: 1 Example Way', community_id: C, next_action: 'file the certificate', next_action_due: '2099-01-11T23:00:00Z', subject_refs: {} },
+    { id: 'o-progressed', subject_key: `closing:${P2}:2098-08-01`, owner_persona: 'reese', status: 'open', title: 'Closing: 2 Example Way', community_id: C, next_action_due: '2099-01-11T23:00:00Z', subject_refs: { progress: { at: '2099-01-12T01:00:00Z', what: 'document filed' } } },
+    { id: 'o-blocked', subject_key: `closing:${P2}:2098-09-01`, owner_persona: 'reese', status: 'waiting_third_party', title: 'Closing: 2 Example Way (B)', community_id: C, next_action_due: '2099-01-11T23:00:00Z', subject_refs: { blocker: { what: 'replacement check', needs: 'title company', at: '2099-01-11' } } },
+    { id: 'o-backlog', subject_key: 'held_reply:reese:abc', owner_persona: 'reese', status: 'open', title: 'Reese: backlog to review', community_id: C, next_action_due: '2099-01-11T23:00:00Z', subject_refs: { held_kind: 'backlog', email_id: uid(9) } },
+  ], objective_events: [], cron_runs: [] };
+  const db = fakeDb(t);
+  const sent = [];
+  const send = async (m) => { sent.push(m); return { ok: true }; };
+  const opened = new Map();
+  const attachOrOpen = async (_s, a) => { const created = !opened.has(a.subjectKey); if (created) opened.set(a.subjectKey, `m${opened.size + 1}`); if (created) t.objectives.push({ id: opened.get(a.subjectKey), subject_key: a.subjectKey, owner_persona: a.ownerPersona, status: 'open' }); return { obj: { id: opened.get(a.subjectKey), created } }; };
+  const a = await RB.reeseMonitor(db, { now, send, deps: { attachOrOpen } });
+  const conds = a.conditions.map((c) => `${c.cond}:${c.objective_id}`).sort();
+  assert.deepStrictEqual(conds, ['backlog_untouched:o-backlog', 'blocked:o-blocked', 'overdue_untouched:o-untouched'], 'progress since due is an outcome; job runs are not');
+  assert.strictEqual(sent.length, 1); assert.ok(/3 closing item/.test(sent[0].subject));
+  const b = await RB.reeseMonitor(db, { now, send, deps: { attachOrOpen } });
+  assert.strictEqual(sent.length, 1, 'each condition once'); assert.strictEqual(b.escalated, 0);
+  assert.ok(t.objective_events.some((e) => e.actor === 'amanda' && e.kind === 'escalated'));
 });
 
 // ---- the buttons ------------------------------------------------------------------------------------------------------------
