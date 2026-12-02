@@ -603,6 +603,80 @@ router.post('/demo-sign-in', express.json({ limit: '1kb' }), async (req, res) =>
 });
 
 // ============================================================================
+// FIRST-TIME REGISTRATION / NO EMAIL ON FILE (Ed 2026-12-02)
+// lib/portal/access_request.js decides everything; these routes only rate-limit
+// and answer. Nothing here grants access from the form alone, and nothing here
+// reveals whether the details matched (Ed: "no disclosure before identity is
+// verified"): every submit gets the same answer and the same next screen; on a
+// full match the code has already been texted to the phone on file.
+// There is NO public association list (Ed 2026-12-02): the property is found
+// from the account number and the address together.
+//   POST /api/portal/access-request           submit (name, address, account number, email, phone?)
+//   POST /api/portal/access-request/send-code send a new code (same answer either way)
+//   POST /api/portal/access-request/verify    check the code; apply access
+// ============================================================================
+const ACCESS_REQUEST_PER_IP = Number(process.env.RATELIMIT_ACCESS_REQUEST_PER_IP_HOUR || 6);
+const ACCESS_CODE_PER_IP = Number(process.env.RATELIMIT_ACCESS_CODE_PER_IP_HOUR || 12);
+const ACCESS_RECEIVED = 'Thank you. If the details match our records, we have texted a six digit code to the phone number on file for the owner of this property. Enter it below. If no code arrives, our team will follow up with you, usually within two business days.';
+const ACCESS_FIELD_ERRORS = new Set(['name_required', 'address_required', 'account_number_required', 'email_invalid']);
+// A request id the requester holds back is minted for every submit, matched or not,
+// so the next screen is the same. Unmatched ids simply never verify.
+
+router.post('/access-request', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const ip = _consumeRateLimit(`access_request:ip:${req.ip || 'unknown'}`, ACCESS_REQUEST_PER_IP);
+    if (!ip.allowed) { res.setHeader('Retry-After', String(ip.retryAfterSeconds)); return res.status(429).json({ error: 'too_many_requests', detail: 'Too many requests from this connection. Please try again later or call (832) 588-2485.' }); }
+    const AR = require('../lib/portal/access_request');
+    const v = AR.validateRequest(req.body || {});
+    if (!v.ok && ACCESS_FIELD_ERRORS.has(v.error)) return res.status(400).json({ error: v.error });
+    if (!v.ok) {   // honeypot: the same answer, nothing recorded
+      console.warn(`[portal] access request dropped (${v.error})`);
+      return res.json({ ok: true, request_id: require('crypto').randomUUID(), message: ACCESS_RECEIVED });
+    }
+    const r = await AR.submitRequest(supabase, req.body || {}, { ip: req.ip || null });
+    console.log(`[portal] access request ${r.request_id.slice(0, 8)} recorded (${r.route})`);
+    res.json({ ok: true, request_id: r.request_id, message: ACCESS_RECEIVED });
+  } catch (err) {
+    console.error('[portal] access request failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+router.post('/access-request/send-code', express.json({ limit: '2kb' }), async (req, res) => {
+  try {
+    const ip = _consumeRateLimit(`access_code:ip:${req.ip || 'unknown'}`, ACCESS_CODE_PER_IP);
+    if (!ip.allowed) { res.setHeader('Retry-After', String(ip.retryAfterSeconds)); return res.status(429).json({ error: 'too_many_requests' }); }
+    const AR = require('../lib/portal/access_request');
+    const r = await AR.sendCode(supabase, String((req.body && req.body.request_id) || ''));
+    if (!r.ok) console.log(`[portal] access request resend: ${r.error}`);
+    res.json({ ok: true, message: 'If the details matched our records, a new code is on its way to the phone number on file. Otherwise our team will follow up with you.' });
+  } catch (err) {
+    console.error('[portal] access request send-code failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+router.post('/access-request/verify', express.json({ limit: '2kb' }), async (req, res) => {
+  try {
+    const ip = _consumeRateLimit(`access_code:ip:${req.ip || 'unknown'}`, ACCESS_CODE_PER_IP);
+    if (!ip.allowed) { res.setHeader('Retry-After', String(ip.retryAfterSeconds)); return res.status(429).json({ error: 'too_many_requests' }); }
+    const AR = require('../lib/portal/access_request');
+    const r = await AR.verifyCode(supabase, String((req.body && req.body.request_id) || ''), String((req.body && req.body.code) || ''));
+    if (!r.ok) {
+      // Wrong code, expired code, no code ever sent, unknown request: one answer.
+      return res.status(400).json({ error: 'code_not_accepted', detail: 'That code was not accepted. Check it and try again, or ask for a new code. If you did not receive a code, our team will follow up with you.' });
+    }
+    res.json({ ok: true, next: r.held ? 'wait_launch' : 'sign_in',
+      message: r.held
+        ? 'You are verified. Your portal access starts when your association moves to the new portal. We will let you know the date. You will then sign in with this email address.'
+        : 'You are verified. You can now sign in: enter this email address on the sign-in page and we will send you a link.' });
+  } catch (err) {
+    console.error('[portal] access request verify failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// ============================================================================
 // POST /api/portal/request-link
 // Body: { email }
 // Anti-enumeration: always returns { ok: true } whether or not the email is on file.
@@ -4560,7 +4634,7 @@ router.post('/pay/confirm', express.json({ limit: '8kb' }), async (req, res) => 
     const a = await authorizeIntentPayment(req, res);
     if (!a) return;
     const b = req.body || {};
-    const origin = process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const origin = require('../lib/portal/public_host').homeownerOrigin(req);  // stay on the homeowner's host (host-only portal cookie)
     const { confirmAssessmentPayment } = require('../lib/payments/assessment_intent');
     const r = await confirmAssessmentPayment(intentDeps(), {
       propertyId: a.propertyId, initiatedBy: 'homeowner_portal',
@@ -4597,7 +4671,7 @@ router.post('/autopay/begin', express.json({ limit: '16kb' }), async (req, res) 
     if (!gate.allowed) return res.status(409).json({ error: 'community_not_taking_payments', detail: gate.reason });
 
     const b = req.body || {};
-    const origin = process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const origin = require('../lib/portal/public_host').homeownerOrigin(req);  // stay on the homeowner's host (host-only portal cookie)
     const { beginEnrollment } = require('../lib/payments/autopay');
     const r = await beginEnrollment({
       propertyId: scoped.property.id,

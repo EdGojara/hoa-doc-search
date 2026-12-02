@@ -1650,4 +1650,60 @@ router.post('/community/:communityId/pilot', async (req, res) => {
   }
 });
 
+// ============================================================================
+// PORTAL ACCESS REQUESTS (Ed 2026-12-02): the staff side of first-time
+// registration (lib/portal/access_request.js). Claire owns each request as an
+// objective; Amanda is accountable. A request that did not verify by code is
+// approved here only after a person checked a NON-PUBLIC fact (a recent payment
+// amount or date from the ledger, the statement mailing) and the owner-of-record
+// name. The fact is recorded on the audit row. Never on public information or the
+// account number alone.
+//   GET  /api/portal-admin/access-requests[?community_id=]
+//   POST /api/portal-admin/access-requests/:id/approve  { verified_fact, contact_id? }
+//   POST /api/portal-admin/access-requests/:id/decline  { reason }
+// ============================================================================
+router.get('/access-requests', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const staff = await requireStaff(req, res);
+    if (!staff) return;
+    const AR = require('../lib/portal/access_request');
+    res.json({ ok: true, requests: await AR.listOpen(supabase, { communityId: req.query.community_id || null }) });
+  } catch (err) {
+    console.error('[portal_admin] access requests list failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+router.post('/access-requests/:id/approve', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const staff = await requireStaff(req, res);
+    if (!staff) return;
+    const b = req.body || {};
+    const AR = require('../lib/portal/access_request');
+    const r = await AR.staffApprove(supabase, req.params.id, { staffEmail: staff.email || (staff.user && staff.user.email), fact: b.verified_fact, contactId: b.contact_id || null });
+    if (!r.ok) return res.status(r.error === 'not_found' ? 404 : 409).json({ error: r.error });
+    res.json(r);
+  } catch (err) {
+    console.error('[portal_admin] access request approve failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+router.post('/access-requests/:id/decline', async (req, res) => {
+  try {
+    const { requireStaff } = require('./_require_admin');
+    const staff = await requireStaff(req, res);
+    if (!staff) return;
+    const AR = require('../lib/portal/access_request');
+    const r = await AR.decline(supabase, req.params.id, { staffEmail: staff.email || (staff.user && staff.user.email), reason: (req.body || {}).reason });
+    if (!r.ok) return res.status(r.error === 'not_found' ? 404 : 400).json({ error: r.error });
+    res.json(r);
+  } catch (err) {
+    console.error('[portal_admin] access request decline failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 module.exports = { router };
