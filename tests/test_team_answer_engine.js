@@ -410,7 +410,7 @@ check('send gate: one gate for every teammate; the front office and Tessa never 
   assert.strictEqual(held.action, 'review');
   const generic = await IR.handleInternal({ supabase: staffDb(), inbound, draft: { body: 'Hi', persona: 'emma', generic_drafter: true }, deps: { dryRun: true } });
   assert.strictEqual(generic.action, 'review');
-  const ok = await IR.handleInternal({ supabase: staffDb(), inbound, draft: { body: 'Hi Casey, the bill is recorded as an automatic draft; it is not paid until it clears.', persona: 'emma', cc: ['other@bedrocktx.com'] }, deps: { dryRun: true, sendCheck: async () => ({ ok: true, needs_reply: true, issues: [] }) } });
+  const ok = await IR.handleInternal({ supabase: staffDb(), inbound, draft: { body: 'Hi Casey, the bill is recorded as an automatic draft; it is not paid until it clears.', persona: 'emma', cc: ['other@bedrocktx.com'], evidence: 'AP invoice record 1a2b3c4d-1111-2222-3333-444455556666 status recorded (automatic draft, unpaid)' }, deps: { dryRun: true, sendCheck: async () => ({ ok: true, needs_reply: true, issues: [] }) } });
   assert.strictEqual(ok.action, 'would_send'); assert.strictEqual(ok.persona, 'emma'); assert.strictEqual(ok.reply_all, true);
 });
 
