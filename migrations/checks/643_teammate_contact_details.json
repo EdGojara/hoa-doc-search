@@ -1,0 +1,82 @@
+{
+  "migration": "643_teammate_contact_details.sql",
+  "summary": "Reese's contact path for the owner of record after an approved transfer or applied owner-of-record correction (Ed 2026-12-02). Adds the owner's general and billing communication preferences to contacts; lets a mailing address be entered by an AI teammate (source 'teammate', protected from imports and syncs like a staff entry); adds the teammate kinds and persona to the mailing history; and the teammate write function set_contact_details_teammate() with the same controls as set_contact_mailing_address() (validation, history, letter flags and mail holds, audit as the teammate with provenance). No existing row changes.",
+  "requires": [
+    "549_mailing_address_management.sql",
+    "617_ai_actor_audit_identity.sql",
+    "626_owner_of_record_corrections.sql",
+    "631_routine_correspondence_and_provenance.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the 549 mailing objects exist (history table, guard trigger, staff function)",
+      "sql": "SELECT ((SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('contact_mailing_address_changes', 'mailing_address_letter_reviews')) * 10 + (SELECT count(*) FROM pg_proc WHERE proname = 'set_contact_mailing_address'))::int",
+      "expect": 21
+    },
+    {
+      "name": "contacts does not have the 643 preference columns yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contacts' AND column_name IN ('general_delivery_preference', 'billing_delivery_preference')",
+      "expect": 0
+    },
+    {
+      "name": "audit_events carries the teammate identity and provenance columns (617, 631)",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'audit_events' AND column_name IN ('actor_persona', 'authority_class', 'evidence', 'provenance')",
+      "expect": 4
+    },
+    {
+      "name": "the bases exist (ownership_change_proposals, owner_of_record_corrections)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('ownership_change_proposals', 'owner_of_record_corrections')",
+      "expect": 2
+    }
+  ],
+  "expected_changes": [
+    "contacts: general_delivery_preference and billing_delivery_preference added with CHECKs; contacts_mailing_address_source_check also allows 'teammate'.",
+    "contact_mailing_address_changes: changed_by_persona added; the kind check also allows teammate_change / teammate_confirmed; the who-changed-it check is replaced by contact_mailing_address_changes_actor_check (staff kinds need the employee, teammate kinds need the persona and no user id).",
+    "contacts_mailing_address_guard: protects a teammate-entered address like a staff-entered one.",
+    "New function set_contact_details_teammate (service_role only).",
+    "No row changes in any existing table."
+  ],
+  "objects": {
+    "added": [
+      "column:contact_mailing_address_changes.changed_by_persona",
+      "column:contacts.billing_delivery_preference",
+      "column:contacts.general_delivery_preference",
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_actor_check",
+      "constraint:contacts.contacts_billing_delivery_preference_check",
+      "constraint:contacts.contacts_general_delivery_preference_check",
+      "function:set_contact_details_teammate"
+    ],
+    "changed": [
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_kind_check",
+      "constraint:contacts.contacts_mailing_address_source_check",
+      "function:contacts_mailing_address_guard"
+    ],
+    "removed": [
+      "constraint:contact_mailing_address_changes.contact_mailing_address_changes_check"
+    ]
+  },
+  "row_changes": { "contacts": 0, "contact_mailing_address_changes": 0, "audit_events": 0 },
+  "protected": [
+    { "table": "contacts", "order_by": "id" },
+    { "table": "contact_mailing_address_changes", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "contacts has the 2 preference columns and no contact has a preference yet",
+      "sql": "SELECT ((SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'contacts' AND column_name IN ('general_delivery_preference', 'billing_delivery_preference')) * 10 + (SELECT count(*) FROM contacts WHERE general_delivery_preference IS NOT NULL OR billing_delivery_preference IS NOT NULL))::int",
+      "expect": 20
+    },
+    {
+      "name": "only the server can call the teammate function",
+      "sql": "SELECT (has_function_privilege('service_role', 'public.set_contact_details_teammate(uuid, text, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'public.set_contact_details_teammate(uuid, text, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.set_contact_details_teammate(uuid, text, uuid, text, text, text, text, text, text, text, text, text, text, text, text, text, text)', 'EXECUTE'))::int",
+      "expect": 1
+    },
+    {
+      "name": "the history checks accept the teammate kinds",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'contact_mailing_address_changes'::regclass AND conname IN ('contact_mailing_address_changes_kind_check', 'contact_mailing_address_changes_actor_check') AND pg_get_constraintdef(oid) LIKE '%teammate%'",
+      "expect": 2
+    }
+  ],
+  "api_checks": [],
+  "reload_schema": true
+}

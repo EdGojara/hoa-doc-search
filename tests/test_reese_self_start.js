@@ -54,7 +54,7 @@ function backlogWorld({ n = 8, extra = {} } = {}) {
 const workStub = (tables, seen) => async (_s, { emailId, requester }) => {
   seen.push({ emailId, requester });
   const o = tables.objectives.find((x) => x.subject_refs && x.subject_refs.email_id === emailId);
-  o.subject_refs.backlog_run = { status: 'done' };
+  o.subject_refs.backlog_run = { status: 'done', rule: RB.NEEDS_REPLY_RULE };
   return { ok: true, email_id: emailId, draft_queue_id: null };
 };
 

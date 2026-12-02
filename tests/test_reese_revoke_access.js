@@ -83,6 +83,40 @@ check('a former owner\'s grant is revoked through the one revoke path and audite
   assert.ok(d.revoked[0].would); assert.strictEqual(w2.tables.portal_user_properties.find((x) => x.portal_user_id === U_FORMER).revoked_at, null);
 });
 
+const instr = (o = {}) => ({ id: '00000000-0000-4000-8000-0000000000f1', status: 'waiting_human', owner_persona: 'reese', subject_refs: { kind: 'historical_correction', lot: { property_id: P },
+  instruction: 'Approved. Verify the identity of the existing portal account holder and revoke any former-owner access to this property.',
+  evidence: { kind: 'appraisal_district', instrument_number: 'SYN-2099-1', recording_date: '2099-05-28', grantee: 'Alex Buyer', basis: 'county roll (synthetic)' }, ...o } });
+async function preWorld(refs) {
+  const w = world();
+  w.tables.contacts = [{ id: 'k-owner', full_name: 'Pat Current' }, { id: 'k-former', full_name: 'Sam Former' }, { id: 'k-buyer', full_name: 'Alex Buyer' }];
+  w.tables.objectives = [instr(refs)];
+  return w;
+}
+check('before an approval: refused without an owner instruction naming the revoke, or without the recorded deed', async () => {
+  const a = await preWorld({ instruction: 'Approved. Record the historical ownership change.' });
+  const ra = await W.runWorkTool('revoke_former_owner_access', ctx(a.db), { property_id: P, instruction_objective_id: '00000000-0000-4000-8000-0000000000f1' });
+  assert.strictEqual(ra.error, 'instruction_does_not_name_revoke');
+  const b = await preWorld({ evidence: { kind: 'resale_certificate', basis: 'x' } });
+  const rb = await W.runWorkTool('revoke_former_owner_access', ctx(b.db), { property_id: P, instruction_objective_id: '00000000-0000-4000-8000-0000000000f1' });
+  assert.strictEqual(rb.error, 'no_recorded_deed');
+  assert.ok(a.tables.portal_user_properties.every((g) => g.revoked_at === null) && b.tables.portal_user_properties.every((g) => g.revoked_at === null));
+});
+check('before an approval: the owner of record is kept when the record names them as the grantee', async () => {
+  const w = await preWorld({ evidence: { kind: 'appraisal_district', instrument_number: 'SYN-2099-1', recording_date: '2099-05-28', grantee: 'Current Pat' } });
+  const r = await W.runWorkTool('revoke_former_owner_access', ctx(w.db), { property_id: P, instruction_objective_id: '00000000-0000-4000-8000-0000000000f1' });
+  assert.ok(r.kept.some((k) => k.portal_user_id === U_OWNER && /grantee/.test(k.reason)));
+  assert.strictEqual(w.tables.portal_user_properties.find((g) => g.portal_user_id === U_OWNER).revoked_at, null);
+});
+check('before an approval, with the instruction and the record: the owner of record in trustEd is revoked and audited with both', async () => {
+  const w = await preWorld();
+  const r = await W.runWorkTool('revoke_former_owner_access', ctx(w.db), { property_id: P, instruction_objective_id: '00000000-0000-4000-8000-0000000000f1' });
+  assert.ok(r.revoked.some((x) => x.portal_user_id === U_OWNER), JSON.stringify(r));
+  assert.ok(r.kept.some((k) => k.portal_user_id === U_INCOMING && /incoming owner/.test(k.reason)), 'the grantee (incoming owner) keeps access');
+  const ev = w.tables.audit_events.find((a) => a.action === 'portal_access.former_owner_revoked_by_record');
+  assert.ok(ev && ev.actor_persona === 'reese' && /revoke any former-owner access/.test(ev.evidence.instruction_quote) && ev.evidence.record.instrument_number === 'SYN-2099-1');
+  assert.strictEqual(w.tables.portal_users.length, 4, 'nothing granted');
+});
+
 check('the lot is never resolved by a house number alone', async () => {
   const w = world();
   const r = await W.runWorkTool('revoke_former_owner_access', ctx(w.db), { address: '100' });

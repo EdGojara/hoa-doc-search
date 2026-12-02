@@ -47,15 +47,24 @@ const classify = (email, messages, evidence = '') => NR.classify({ email, facts:
 
 check('a matter already answered in the thread (any mailbox) is already_addressed; an informational message needs no response', () => {
   const e = ask();
-  const a = classify(e, [e, reply()]);
-  assert.strictEqual(a.decision, 'already_addressed'); assert.ok(/already sent/.test(a.reason));
+  const DOC = uid(80);
+  const done = reply({ body_full: `Hi Sam, I have filed the resale certificate on the lot (document ${DOC}).` });
+  const a = classify(e, [e, done], `document ${DOC} filed: resale certificate`);
+  assert.strictEqual(a.decision, 'already_addressed'); assert.ok(/reported the ask completed/.test(a.reason));
+  // A status or correction message does not address the ask (Ed 12/2).
+  assert.strictEqual(classify(e, [e, reply()]).decision, 'outstanding', 'a status reply is not completion');
+  const correction = reply({ id: uid(5), body_full: 'Correction: the check has not been applied yet.', received_at: '2099-01-15T20:05:00Z', internet_message_id: '<c@x>' });
+  assert.strictEqual(classify(e, [e, correction]).decision, 'outstanding', 'a correction is not completion');
+  // A later note from an AI teammate in Reese's mailbox never supersedes the requester's ask.
+  const note = ask({ id: uid(6), sender_email: AMANDA, body_full: 'Reese, please handle the request below.', received_at: '2099-01-15T21:05:00Z', internet_message_id: '<n@x>' });
+  assert.strictEqual(classify(e, [e, note]).decision, 'outstanding', 'only a later message from the requester supersedes');
   const info = ask({ body_full: 'Its the statement of account.' });
   assert.strictEqual(classify(info, [info]).decision, 'no_response_needed');
   const copied = ask({ extracted: { recipients: { to: [{ address: AMANDA }], cc: [{ address: REESE }] } } });
   assert.strictEqual(classify(copied, [copied]).decision, 'no_response_needed', 'Reese only copied');
   assert.strictEqual(classify(e, [e]).decision, 'outstanding', 'no reply yet');
-  const followUp = ask({ id: uid(9), mailbox: AMANDA, body_full: 'Any update?', received_at: '2099-01-15T19:30:00Z', internet_message_id: '<f@x>' });
-  assert.strictEqual(classify(e, [e, reply(), followUp]).decision, 'outstanding', 'the requester wrote again after the reply');
+  const followUp = ask({ id: uid(9), mailbox: AMANDA, body_full: 'Any update?', received_at: '2099-01-15T19:30:00Z', internet_message_id: '<f@x>', extracted: { recipients: { to: [{ address: AMANDA }], cc: [{ address: REESE }] } } });
+  assert.strictEqual(classify(e, [e, done, followUp], `document ${DOC} filed: resale certificate`).decision, 'outstanding', 'the requester wrote again after the completion reply');
 });
 
 check('a false prior completion claim in the thread is outstanding and must be corrected', () => {
@@ -63,8 +72,13 @@ check('a false prior completion claim in the thread is outstanding and must be c
   const claim = reply({ id: uid(3), body_full: 'Thanks Sam. Reese has applied the $350.00 transfer fee check.', received_at: '2099-01-15T19:24:00Z', internet_message_id: '<r-3@example.test>' });
   const r = classify(e, [e, reply(), claim], `receipt ${uid(70)}: check 620694 status scanned`);
   assert.strictEqual(r.decision, 'outstanding'); assert.ok(/corrected/.test(r.reason)); assert.ok(/applied/.test(r.corrections[0].claim));
-  const backed = classify(e, [e, claim], `receipt ${uid(71)}: the transfer fee check applied, journal entry ${uid(72)} posted`);
+  const backed = classify(e, [e, claim], `receipt ${uid(71)}: the $350.00 transfer fee check applied, journal entry ${uid(72)} posted`);
+  // Strict: a filed document or another check's receipt never backs "applied the $350 check".
+  assert.strictEqual(classify(e, [e, claim], `document ${uid(73)} filed: closing packet\nreceipt ${uid(74)}: check 620694 $900.00 recorded`).decision, 'outstanding');
   assert.strictEqual(backed.decision, 'already_addressed', 'a claim the records back is not corrected');
+  const corrected = reply({ id: uid(7), body_full: 'Correction: the $350.00 transfer fee check has not been applied.', received_at: '2099-01-15T20:05:00Z', internet_message_id: '<c2@x>' });
+  const r2 = classify(e, [e, claim, corrected], `receipt ${uid(70)}: check 620694 status scanned`);
+  assert.deepStrictEqual([r2.decision, r2.corrections.length], ['outstanding', 0], 'already corrected: not corrected twice, but the ask is still open');
 });
 
 check('only the latest message from Reese\'s mailbox in a thread gets the one reply (duplicates suppressed)', () => {
@@ -72,8 +86,23 @@ check('only the latest message from Reese\'s mailbox in a thread gets the one re
   const second = ask({ id: uid(4), body_full: 'Please see attached as well.', received_at: '2099-01-15T19:20:00Z', internet_message_id: '<ask-2@example.test>' });
   const claim = reply({ id: uid(3), body_full: 'Reese has applied the $350.00 transfer fee check.', received_at: '2099-01-15T19:24:00Z' });
   const a = classify(first, [first, second, claim]);
-  assert.strictEqual(a.decision, 'already_addressed'); assert.ok(/superseded/.test(a.reason));
+  assert.strictEqual(a.decision, 'already_addressed'); assert.ok(/passed on/.test(a.reason));
   assert.strictEqual(classify(second, [first, second, claim]).decision, 'outstanding', 'the correction goes on the latest message');
+});
+
+check('pass-on rule v3: a later Cc-only message keeps the ask on the original; a later To-Reese message takes it; the requester\'s own answer closes it', () => {
+  const first = ask();
+  const ccOnly = ask({ id: uid(11), body_full: 'Please see attached as well.', received_at: '2099-01-15T19:20:00Z', internet_message_id: '<cc@x>', extracted: { recipients: { to: [{ address: AMANDA }], cc: [{ address: REESE }] } } });
+  const o1 = classify(first, [first, ccOnly]);
+  assert.strictEqual(o1.decision, 'outstanding', 'the original gets the reply');
+  assert.strictEqual(classify(ccOnly, [first, ccOnly]).decision, 'no_response_needed', 'Reese only copied on the later one');
+  const toReese = ask({ id: uid(12), body_full: 'Please also add the statement.', received_at: '2099-01-15T19:25:00Z', internet_message_id: '<to@x>' });
+  const o2 = classify(first, [first, toReese]);
+  assert.deepStrictEqual([o2.decision, /passed on/.test(o2.reason)], ['already_addressed', true]);
+  assert.strictEqual(classify(toReese, [first, toReese]).decision, 'outstanding');
+  const own = ask({ id: uid(13), body_full: 'Never mind, I took care of it.', received_at: '2099-01-15T19:40:00Z', internet_message_id: '<own@x>', extracted: { recipients: { to: [{ address: AMANDA }] } } });
+  const o3 = classify(first, [first, own]);
+  assert.deepStrictEqual([o3.decision, /answered the ask themselves/.test(o3.reason)], ['already_addressed', true]);
 });
 
 // ---- through the backlog run --------------------------------------------------------------------------------------------
@@ -81,10 +110,12 @@ function engine(body) {
   const seen = [];
   return { seen, inboxAnswer: { senderPrincipal: async () => ({ principal: { kind: 'staff', communities: 'all', properties: 'all', capabilities: new Set() }, asker: {} }), answerInbound: async (a) => { seen.push(a.text); return { draftable: true, body, evidence: '', cc: [], answer_engine: { work: { status: 'prepared' }, work_steps: [{ tool: 'file_closing_document', ok: true }] } }; } } };
 }
-const base = (msgs) => ({ email_messages: msgs, outbound_email_drafts: [], objectives: [], objective_events: [], audit_events: [], homeowner_check_receipts: [], library_documents: [] });
+const DOCF = uid(81);
+const base = (msgs) => ({ email_messages: msgs, outbound_email_drafts: [], objectives: [], objective_events: [], audit_events: [], homeowner_check_receipts: [],
+  library_documents: [{ id: DOCF, community_id: C, title: 'resale certificate', extraction_notes: JSON.stringify({ kind: 'resale_certificate', property_id: P }) }] });
 
 check('already_addressed and no_response_needed produce NO draft, and the decision is Reese\'s recorded audit; the work still runs', async () => {
-  for (const msgs of [[ask(), reply()], [ask({ body_full: 'Its the statement of account.' })]]) {
+  for (const msgs of [[ask(), reply({ body_full: `I have filed the resale certificate on the lot (document ${DOCF}).` })], [ask({ body_full: 'Its the statement of account.' })]]) {
     const t = base(msgs);
     const db = fakeDb(t);
     const e = engine('Hi Sam, done.');
@@ -102,7 +133,7 @@ check('a correction is drafted (held) with the instruction to correct; a title-c
   const db = fakeDb(t);
   const e = engine('Hi Sam, correction: the $350 check is Bedrock\'s transfer fee; nothing was applied to the owner account.');
   const r = await RB.workBacklogItem(db, { emailId: uid(1), requester: null, deps: { inboxAnswer: e.inboxAnswer, selfReview: false, reeseMailbox: REESE, aiMailboxes: new Set([AMANDA]) } });
-  assert.strictEqual(r.needs_reply.decision, 'outstanding'); assert.ok(/correct that statement/.test(e.seen[0]));
+  assert.strictEqual(r.needs_reply.decision, 'outstanding'); assert.ok(/say plainly what the records show/.test(e.seen[0]) && /reply ONCE with what you did/.test(e.seen[0]) && /Bedrock's management transfer fee/.test(e.seen[0]));
   assert.strictEqual(t.outbound_email_drafts.length, 1); assert.strictEqual(t.outbound_email_drafts[0].status, 'draft');
   // Title company: outstanding, but held for a person (#697 rule unchanged).
   const tt = base([ask({ sender_email: 'closer@exampletitle.test', classification: 'vendor_general' })]);
