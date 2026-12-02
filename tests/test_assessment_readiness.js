@@ -191,6 +191,23 @@ check('refresh writes one report objective per association plus the portfolio, a
   assert.strictEqual(stored.associations.length, RD.ASSOCIATIONS.length);
   assert.strictEqual(stored.associations[0].code, 'WV');
 });
+check('Vantaca transition: objectives opened once per association item, owned by the right teammate; payments-live from the go-live gate', async () => {
+  const { db, T, request } = memDb();
+  const facts = baseFacts({ golive: { [C.WV]: { verified: false, next_action: 'Run the live $1.00 verification on a lot' } }, transition: [] });
+  await RD.refresh(db, { deps: { facts, request }, logger: { error() {} } });
+  const tr = T.objectives.filter((o) => o.subject_key.startsWith('vantaca_transition:'));
+  assert.strictEqual(tr.length, 5 * RD.TRANSITION.length, 'WV, LOPF, CG, SCR, QR; never AM');
+  assert.ok(!tr.some((o) => o.community_id === C.AM));
+  await RD.refresh(db, { deps: { facts, request }, logger: { error() {} } });
+  assert.strictEqual(T.objectives.filter((o) => o.subject_key.startsWith('vantaca_transition:')).length, tr.length, 'never opened twice');
+  facts.transition.find((o) => o.subject_key === `vantaca_transition:${C.WV}:records_export`).status = 'resolved';
+  const r = RD.assess(facts);
+  const wv = assoc(r, 'WV');
+  assert.strictEqual(wv.transition.find((x) => x.key === 'vantaca:records_export').state, 'complete');
+  assert.strictEqual(wv.transition.find((x) => x.key === 'vantaca:final_receipts').owner, 'Kat');
+  assert.ok(/Vantaca keeps processing payments/.test(wv.transition.find((x) => x.key === 'payments_live').detail));
+  assert.strictEqual(wv.status, 'ready_for_authorization', 'the transition never blocks the statements');
+});
 check('a failed send is not recorded, so the item is sent on the next pass', async () => {
   const { db, request } = memDb();
   const r = await RD.refresh(db, { send: async () => { throw new Error('mail down'); }, deps: { facts: baseFacts({ font: false }), request }, logger: { error() {} } });

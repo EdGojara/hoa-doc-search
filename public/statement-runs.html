@@ -140,7 +140,8 @@ async function loadReadiness(){
   html+=(d.associations||[]).map(a=>{ const st=RDST[a.status]||[a.status,'']; const b=a.blockers||{};
     return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.name||a.code)+'</span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
       +'<div class="k">Blocks print: '+esc((b.print||[]).join('; ')||'nothing')+'. Blocks mail: '+esc((b.mail||[]).join('; ')||'nothing')+'. Blocks portal: '+esc((b.portal||[]).join('; ')||'nothing')+'.</div>'
-      +'<details><summary>'+esc((a.counts||{}).complete||0)+' complete, '+esc((a.counts||{}).outstanding||0)+' outstanding</summary>'+rdRows(a.rows)+'</details></div>'; }).join('');
+      +'<details><summary>'+esc((a.counts||{}).complete||0)+' complete, '+esc((a.counts||{}).outstanding||0)+' outstanding</summary>'+rdRows(a.rows)+'</details>'
+      +((a.transition||[]).length?'<details><summary>Vantaca transition: '+a.transition.filter(r=>r.state==='complete').length+' of '+a.transition.length+' complete</summary>'+rdRows(a.transition)+'</details>':'')+'</div>'; }).join('');
   $('rd').innerHTML=html;
 }
 $('rdRefresh').onclick=async()=>{ try{ say('Regenerating...'); await jpost('/api/statement-runs/readiness/refresh?year='+encodeURIComponent($('year').value),{}); say('Report regenerated.'); loadReadiness(); }catch(e){ say(e.message,true); } };
