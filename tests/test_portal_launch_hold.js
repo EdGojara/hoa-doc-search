@@ -17,20 +17,27 @@ const db = {
     { id: 'c-rel', name: 'Released', slug: 'released', portal_active: true, is_demo: false,
       portal_module_config: { invitation_release: { released: true, released_by: 'owner@example.com', released_at: '2026-12-01T00:00:00Z' } } },
     { id: 'c-off', name: 'Off', slug: 'off', portal_active: false, is_demo: false, portal_module_config: {} },
+    { id: 'c-demo', name: 'Demo', slug: 'demo', portal_active: true, is_demo: true, portal_module_config: {} },
   ],
   properties: [
     { id: 'p-held', community_id: 'c-wv', street_address: '1 Held St' },
     { id: 'p-rel', community_id: 'c-rel', street_address: '2 Released St' },
+    { id: 'p-demo', community_id: 'c-demo', street_address: 'DC-1' },
   ],
   portal_users: [
     { id: 'u-held', email: 'held@example.com', role: 'homeowner', status: 'invited', management_company_id: MGMT, full_name: 'Held Owner' },
     { id: 'u-rel', email: 'rel@example.com', role: 'homeowner', status: 'invited', management_company_id: MGMT, full_name: 'Released Owner' },
     { id: 'u-board', email: 'board@example.com', role: 'board_member', status: 'active', management_company_id: MGMT, full_name: 'Board Member' },
     { id: 'u-none', email: 'none@example.com', role: 'homeowner', status: 'invited', management_company_id: MGMT, full_name: 'No Lot' },
+    { id: 'u-demo', email: 'qa@example.com', role: 'homeowner', status: 'active', management_company_id: MGMT, full_name: 'Demo QA' },
+    { id: 'u-mixed', email: 'mixed@example.com', role: 'homeowner', status: 'active', management_company_id: MGMT, full_name: 'Demo And Real' },
   ],
   portal_user_properties: [
     { portal_user_id: 'u-held', property_id: 'p-held', revoked_at: null, granted_at: '2026-11-01' },
     { portal_user_id: 'u-rel', property_id: 'p-rel', revoked_at: null, granted_at: '2026-11-01' },
+    { portal_user_id: 'u-demo', property_id: 'p-demo', revoked_at: null, granted_at: '2026-11-01' },
+    { portal_user_id: 'u-mixed', property_id: 'p-demo', revoked_at: null, granted_at: '2026-11-01' },
+    { portal_user_id: 'u-mixed', property_id: 'p-held', revoked_at: null, granted_at: '2026-11-01' },
   ],
   portal_user_communities: [],
   portal_user_residencies: [],
@@ -91,6 +98,8 @@ const FA = require('../lib/portal/financial_access');
   assert.deepStrictEqual(await LH.checkUserLinkAllowed(fake, { id: 'u-rel' }), { ok: true });
   assert.deepStrictEqual(await LH.checkUserLinkAllowed(fake, { id: 'u-board' }), { ok: true }, 'board invitations are not homeowner invitations');
   assert.strictEqual((await LH.checkUserLinkAllowed(fake, { id: 'u-none' })).ok, false, 'a homeowner with no association is refused');
+  assert.deepStrictEqual(await LH.checkUserLinkAllowed(fake, { id: 'u-demo' }), { ok: true }, 'a demo-only homeowner (fictional lot) is not held');
+  assert.deepStrictEqual(await LH.checkUserLinkAllowed(fake, { id: 'u-mixed' }), { ok: false, reason: 'launch_hold', held_community_ids: ['c-wv'] }, 'a demo lot never frees a real held lot');
   assert.strictEqual((await LH.checkUserLinkAllowed(fake, { role: 'renter' }, { extraPropertyIds: ['p-held'] })).ok, false, 'renter grant on a held lot');
   assert.strictEqual((await LH.checkUserLinkAllowed(fake, { role: 'renter' }, { extraPropertyIds: ['p-missing'] })).ok, false, 'an unknown lot fails closed');
   db.__fail = { communities: 'boom' };
