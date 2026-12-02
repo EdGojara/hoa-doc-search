@@ -23,7 +23,8 @@ const fs = require('fs');
 const { createClient } = require('@supabase/supabase-js');
 
 const AUTHOR = 'Claude Code (correction per Ed 12/1)';
-const PROV = new Set(['teammate_independent', 'teammate_with_human_approval', 'claude_code_assisted', 'claude_code_direct', 'unknown_external_to_pipeline']);
+const P = require('../lib/provenance');
+const PROV = new Set(P.PROVENANCE);
 const arg = (k) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : null; };
 
 function validRow(r) {
@@ -48,9 +49,9 @@ function validRow(r) {
     if (run.prepared_by !== r.evidence.recorded_prepared_by) { refused.push(`${r.id}: prepared_by changed since the review`); continue; }
     const row = { subject_table: 'accounting_runs', subject_id: r.id, provenance: r.prov, recorded_provenance: run.prepared_by, note: r.note.trim(), evidence: r.evidence, author: AUTHOR };
     if (!apply) { written++; continue; }
-    const { error: ie } = await s.from('record_provenance_notes').insert(row);
-    if (ie && /duplicate key|uq_record_provenance_notes_once/.test(ie.message)) { already++; continue; }
-    if (ie) throw new Error(`${r.id}: ${ie.message}`);
+    const res = await P.appendNote(s, row);
+    if (res.duplicate) { already++; continue; }
+    if (!res.ok) throw new Error(r.id + ": " + res.error);
     written++;
   }
   console.log(JSON.stringify({ mode: apply ? 'applied' : 'dry run', notes: written, already_noted: already, refused }, null, 2));
