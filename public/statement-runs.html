@@ -67,10 +67,11 @@
     <div class="bar">
       <div><label for="rComm">Association</label><select id="rComm"><option value="">Select...</option></select></div>
       <div><label for="rCut">Balance cutoff</label><input id="rCut" type="date"></div>
-      <div><label for="rMode">Kind</label><select id="rMode"><option value="final">Final (for approval)</option><option value="preview">Preview</option></select></div>
+      <div><label for="rMode">Kind</label><select id="rMode"><option value="preview">Sample preview (a few lots)</option><option value="final">Final (owner only)</option></select></div>
+      <div><label for="rCount">Sample lots</label><input id="rCount" type="number" min="1" max="25" value="5" style="width:80px;"></div>
       <button class="btn" id="rGo">Build</button>
     </div>
-    <div class="k">Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A new build replaces an unapproved one.</div>
+    <div class="k">Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A sample preview builds a few lots to validate the path and is never approved. A final run is initiated only by the owner, and only after Kat confirms the balance cutoff and the rate approval is verified; until the server has the licensed OCR-A font it is rendered locally through this same run, then appears here for approval.</div>
   </div>
 </div>
 
@@ -118,7 +119,7 @@ async function loadPackage(){
     }).join('');
 }
 // Amanda's consolidated readiness report (stored; regenerated on change, by her oversight sweep, or by the button).
-const RDST={blocked:['Blocked for print','bad'],ready_to_build:['Ready to build','ok'],awaiting_approval:['Built, waiting for approval','warn'],approved:['Approved, to print and mail','ok'],mailed:['Released for mailing','ok'],board_pending:['Waiting on the board','warn'],not_in_cycle:['Not in this mailing',''],not_found:['Not found','bad']};
+const RDST={not_ready:['Not ready','bad'],ready_for_authorization:['READY for Ed's authorization to generate','ok'],final_run_in_progress:['Final run being generated','warn'],blocked:['Blocked for print','bad'],ready_to_build:['Ready to build','ok'],awaiting_approval:['Built, waiting for approval','warn'],approved:['Approved, to print and mail','ok'],mailed:['Released for mailing','ok'],board_pending:['Waiting on the board','warn'],not_in_cycle:['Not in this mailing',''],not_found:['Not found','bad']};
 function rdRows(rows){ return '<div class="scroll"><table><tr><th>Item</th><th>State</th><th>Responsible</th><th>Blocks</th><th>Due</th><th>Detail</th></tr>'
   +(rows||[]).map(r=>'<tr><td>'+esc(r.item)+'</td><td><span class="pill '+(r.state==='complete'?'ok':(r.blocks||[]).length?'bad':'warn')+'">'+esc(r.state)+'</span></td><td>'+esc(r.owner)+'</td><td>'+esc((r.blocks||[]).join(', '))+(r.lots!=null?' ('+esc(r.lots)+' lots)':'')+'</td><td>'+esc(r.due||'')+'</td><td>'+esc(r.detail)+((r.related||[]).length?'<div class="k" style="margin-top:4px;">Tracked work: '+r.related.map(o=>esc(o.title)+' ('+esc(String(o.status).replace(/_/g,' '))+', '+esc(o.owner||'')+(o.last_event?'; last: '+esc(o.last_event):'')+')').join('; ')+'</div>':'')+'</td></tr>').join('')+'</table></div>'; }
 async function loadReadiness(){
@@ -178,7 +179,7 @@ async function releaseHold(id, restricted){
   }catch(e){ say(e.message,true); }
 }
 $('hAdd').onclick=async()=>{ try{ await jpost('/api/statement-runs/holds',{ community_id:$('community').value, account_number:$('hAcct').value.trim(), fiscal_year:Number($('year').value), reason_category:$('hCat').value, reason:$('hReason').value.trim(), resolution_owner:$('hOwner').value.trim() }); say('Hold recorded.'); $('hAcct').value=''; $('hReason').value=''; loadHolds(); }catch(e){ say(e.message,true); } };
-$('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
+$('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value, sample_count:Number($('rCount').value)||5 }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
 $('reload').onclick=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
 $('year').onchange=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
 $('community').onchange=loadHolds;

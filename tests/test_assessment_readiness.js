@@ -16,8 +16,10 @@ function baseFacts(over = {}) {
     communities: RD.ASSOCIATIONS.map((a) => ({ id: C[a.code], name: a.name, portal_active: false, portal_module_config: {} })),
     rates: ['WV', 'LOPF', 'CG'].map((k) => ({ community_id: C[k], annual_amount_cents: 50000 })),
     budgets: [{ community_id: C.WV, status: 'draft' }],
-    configs: ['WV', 'LOPF', 'CG'].map((k) => ({ id: `cfg-${k}`, community_id: C[k], params: { rate_cents: 50000, due_date: '2027-01-15', notice_text: 'Synthetic notice text' }, created_at: '2026-12-02T10:00:00Z' })),
-    runs: [], holds: [], corrections: [], enforcement: [], prepared_runs: [], due_rules: [], integrity: [],
+    configs: ['WV', 'LOPF', 'CG'].map((k) => ({ id: `cfg-${k}`, community_id: C[k], params: { rate_cents: 50000, due_date: '2027-01-15', notice_text: 'Synthetic notice text', announcement: { notice_text: 'x' }, announcement_approved: { evidence: 'email e-1' }, rate_approval: { type: 'document', id: `doc-${k}` } }, created_at: '2026-12-02T10:00:00Z' })),
+    runs: [], samples: ['WV', 'LOPF', 'CG'].map((k) => ({ id: `smp-${k}`, community_id: C[k], mode: 'preview', status: 'built', built_at: '2026-12-02T18:00:00Z', summary: { statements: 5 }, params: { sample_preview: { count: 5 } } })),
+    cutoffs: ['WV', 'LOPF', 'CG'].map((k) => ({ id: `cut-${k}`, community_id: C[k], subject_key: `balance_cutoff:${C[k]}:2027`, subject_refs: { balance_cutoff: { state: 'confirmed', cutoff_date: '2026-12-02', receipts_through: '2026-12-02', interest_run_ids: [], adjustment_run_ids: [], open_items: [] } } })),
+    holds: [], corrections: [], enforcement: [], prepared_runs: [], due_rules: [], integrity: [],
     payments_through: { [C.WV]: '2026-11-30', [C.LOPF]: '2026-11-30', [C.CG]: '2026-11-30', [C.SCR]: '2026-11-30', [C.QR]: '2026-06-05', [C.AM]: null },
     font: true,
     jobs: { amanda_statement_hold_review: { last_run: '2026-12-02T14:00:00Z', ok: true }, kat_subledger_integrity: { last_run: '2026-12-02T11:00:00Z', ok: true } },
@@ -31,7 +33,7 @@ const rowOf = (a, key) => a.rows.find((r) => r.key === key);
 check('a clean association with every input recorded is ready to build; the budget never blocks', () => {
   const r = RD.assess(baseFacts());
   const wv = assoc(r, 'WV');
-  assert.strictEqual(wv.status, 'ready_to_build');
+  assert.strictEqual(wv.status, 'ready_for_authorization');
   assert.deepStrictEqual(wv.blockers.print, ['Final statement run'], 'only the run itself remains');
   assert.strictEqual(rowOf(wv, 'budget').blocks.length, 0);
   assert.strictEqual(rowOf(wv, 'run').owner, 'Amanda');
@@ -41,14 +43,14 @@ check('SCR and QR without a confirmed rate wait on the board and never block the
   assert.strictEqual(assoc(r, 'SCR').status, 'board_pending');
   assert.strictEqual(assoc(r, 'QR').status, 'board_pending');
   assert.strictEqual(assoc(r, 'AM').status, 'not_in_cycle');
-  assert.strictEqual(assoc(r, 'LOPF').status, 'ready_to_build');
+  assert.strictEqual(assoc(r, 'LOPF').status, 'ready_for_authorization');
   assert.ok(r.ed_items.some((i) => i.key === 'rate:SCR') && r.ed_items.some((i) => i.key === 'rate:QR'));
   assert.ok(!r.ed_items.some((i) => i.key === 'rate:AM'), 'August Meadows is not escalated');
   assert.ok(!r.ed_items.some((i) => i.key === 'lockbox:QR'), 'no lockbox escalation before QR has a rate');
 });
 check('the missing OCR-A font blocks print everywhere and is one Ed item', () => {
   const r = RD.assess(baseFacts({ font: false }));
-  assert.strictEqual(assoc(r, 'WV').status, 'blocked');
+  assert.strictEqual(assoc(r, 'WV').status, 'not_ready');
   assert.ok(assoc(r, 'CG').blockers.print.includes('Production font installation (licensed OCR-A)'));
   assert.strictEqual(r.ed_items.filter((i) => i.key === 'ocr_font').length, 1);
 });
@@ -68,7 +70,7 @@ check('routine holds belong to Reese and block only those lots; restricted holds
   assert.strictEqual(rowOf(wv, 'holds_routine').owner, 'Reese');
   assert.deepStrictEqual(rowOf(wv, 'holds_routine').blocks, ['mail']);
   assert.strictEqual(rowOf(wv, 'holds_restricted').lots, 2);
-  assert.strictEqual(wv.status, 'ready_to_build', 'held lots stay out of the print file; the batch still builds');
+  assert.strictEqual(wv.status, 'ready_for_authorization', 'held lots stay out of the print file; the batch still builds');
   assert.deepStrictEqual(r.ed_items.filter((i) => i.hold_id).map((i) => i.hold_id).sort(), ['h2', 'h3']);
   assert.strictEqual(rowOf(wv, 'holds_followup').lots, 1, 'the reserved hold has no owner, deadline or objective yet');
 });
@@ -85,7 +87,7 @@ check('prepared runs, stale receipts, an open integrity exception and a proposed
     corrections: [{ id: 'corr-0001-x', community_id: C.CG, property_id: 'p1', operation: 'repoint_ownership' }],
   }));
   const cg = assoc(r, 'CG');
-  assert.strictEqual(cg.status, 'blocked');
+  assert.strictEqual(cg.status, 'not_ready');
   assert.strictEqual(rowOf(cg, 'receipts').owner, 'Kat');
   assert.strictEqual(rowOf(cg, 'prepared_runs').owner, 'Ed');
   assert.ok(/obj-new/.test(rowOf(cg, 'ar_tie').detail), 'the newest open exception is the one reported');
@@ -122,6 +124,21 @@ check('the bank approval comes from the recorded mail, and the teammate objectiv
   assert.ok(!rowOf(assoc(r, 'CG'), 'stale_objectives'), 'the WV/LOPF/SCR objective is not attributed to CG');
   assert.ok(/sent corrected coupons/.test(rowOf(assoc(r, 'WV'), 'lockbox').related[0].last_event));
   assert.strictEqual(RD.bankApproval({ mail: evidence.mail.slice(1), objectives: [] }, 'WV'), null, 'no approval message, no approval');
+});
+check('READY for the owner needs every condition: one missing item (insert approval, sample, cutoff, rate approval, counsel question, unheld correction) keeps it not ready', () => {
+  const r0 = RD.assess(baseFacts());
+  assert.ok(r0.ed_items.some((i) => i.key === 'ready:WV:2026-12-02'), 'READY is told to Ed once');
+  const variants = [
+    (f) => { delete f.configs[0].params.announcement_approved; },
+    (f) => { f.samples = f.samples.filter((x) => x.community_id !== C.WV); },
+    (f) => { f.cutoffs[0].subject_refs.balance_cutoff.state = 'not_ready'; },
+    (f) => { delete f.configs[0].params.rate_approval; },
+    (f) => { f.holds = [{ id: 'cr', community_id: C.WV, account_number: '9', reason_category: 'counsel_review', reason: 'counsel to confirm' }]; },
+    (f) => { f.corrections = [{ id: 'k1', community_id: C.WV, property_id: 'p-unheld', operation: 'repoint_ownership' }]; },
+  ];
+  for (const v of variants) { const f = baseFacts(); v(f); const r = RD.assess(f); assert.strictEqual(assoc(r, 'WV').status, 'not_ready', String(v)); assert.ok(!r.ed_items.some((i) => i.key.startsWith('ready:WV'))); }
+  const f = baseFacts(); f.corrections = [{ id: 'k1', community_id: C.WV, property_id: 'p-held', operation: 'repoint_ownership' }]; f.holds = [{ id: 'h', community_id: C.WV, property_id: 'p-held', account_number: '8', reason_category: 'ownership', reason: 'held pending correction', reserved_for_owner: true, assigned_to: 'x', follow_up_due: '2026-12-05', objective_id: 'o' }];
+  assert.strictEqual(assoc(RD.assess(f), 'WV').status, 'ready_for_authorization', 'a correction whose lot is held does not block the rest');
 });
 check('Eaglewood is never part of the report', () => {
   assert.ok(!RD.ASSOCIATIONS.some((a) => /eaglewood/i.test(a.name)));
