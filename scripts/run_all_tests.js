@@ -376,6 +376,7 @@ const CHECKS = [
   'tests/test_check_allocations.js',
   'tests/test_legal_reversals.js',
   'tests/test_amanda_internal_replies.js',
+  'tests/test_routine_correspondence.js',
   'tests/test_closing_statement.js',
   'tests/test_closing_packets.js',
   'tests/test_builder_ownership.js',

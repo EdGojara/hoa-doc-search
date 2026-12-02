@@ -34,7 +34,7 @@ const { createClient } = require('@supabase/supabase-js');
     console.log(JSON.stringify({ resumed: true, hold: d && d.hold, review_hint: d && d.review_hint, body: d && d.body }, null, 2));
     if (d && d.draftable && !d.hold) {
       const draft = { subject: d.subject, body: d.body, careful: !!d.careful, status: 'pending', persona: o.owner_persona, review_hint: d.review_hint || null, ...IA.draftFields(d) };
-      const s = await require('../lib/amanda/internal_replies').handleInternal({ supabase, inbound: m, draft });
+      const s = await require('../lib/amanda/internal_replies').handleInternal({ supabase, inbound: m, draft, deps: { initiatedBy: 'claude_code' } });   // provenance: run from a shell
       console.log(JSON.stringify({ gate: s.action, reasons: s.reasons }, null, 2));
     }
   }
