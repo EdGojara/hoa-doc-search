@@ -25,7 +25,7 @@ const accounts = [
   acct('2005', 'Owner RefundDue to Reserve from Operating', 'liability', 'OPR'),
   acct('2800', 'Due to Reserve from Operating', 'liability', 'OPR'), acct('2805', 'Due to Operating from Reserve', 'liability', 'RES'),
   acct('2810', 'Due to Garden Club from Operating', 'liability', 'OPR'), acct('2815', 'Due to Operating from Garden Club', 'liability', 'GDN'),
-  acct('2200', 'Unearned Contribution', 'liability', 'OPR'),
+  acct('2200', 'Unearned Contribution', 'liability', 'OPR'), acct('2110', 'Accrued Expenses', 'liability', 'OPR'),
   acct('4000', 'Assessment Income', 'revenue', 'OPR'), acct('4010', 'Reserve Contribution', 'revenue', 'RES', 'interfund_transfer'),
   acct('4050', 'Garden Club Income', 'revenue', 'GDN'), acct('4070', 'Amenity Income', 'revenue', 'OPR'), acct('4120', 'Interest - Reserve', 'revenue', 'RES'),
   acct('4210', 'Miscellanous Income', 'revenue', 'OPR'),
@@ -74,8 +74,8 @@ const lines = [
   L({ reference: 'AP-CH-10', je: 'je-ch-10', posting_date: '2026-10-18', source_module: 'ap_invoice', account_number: '5115', fund_code: 'OPR', debit_cents: 20000, vendor: 'Power Co' }),
   L({ reference: 'JE-0300', posting_date: '2026-08-24', account_number: '5340', fund_code: 'OPR', credit_cents: 2000, je_has_receivable: true, description: 'Pool card' }),
   ...['08', '09', '10'].map((m) => L({ reference: `AMORT-${m}`, je: `je-am-${m}`, posting_date: `2026-${m}-${m === '09' ? '30' : '31'}`, source_module: 'recognition', account_number: '5600', fund_code: 'OPR', debit_cents: 100000 })),
-  ...['07', '08', '09'].map((m) => L({ reference: `MGMT-${m}`, je: `je-mg-${m}`, posting_date: `2026-${m}-05`, source_module: 'ap_invoice', account_number: '5810', fund_code: 'OPR', debit_cents: 400000, vendor: 'Manager LLC' })),
-  L({ reference: 'MGMT-08b', je: 'je-mg-08b', posting_date: '2026-08-06', source_module: 'ap_invoice', account_number: '5810', fund_code: 'OPR', debit_cents: 1, vendor: 'Manager LLC' }),
+  ...['07', '08', '09'].map((m) => L({ reference: `MGMT-${m}`, je: `je-mg-${m}`, posting_date: `2026-${m}-05`, source_module: 'ap_invoice', account_number: '5810', fund_code: 'OPR', debit_cents: 400000, vendor: 'Manager LLC', vendor_id: 'v-mgr' })),
+  L({ reference: 'MGMT-08b', je: 'je-mg-08b', posting_date: '2026-08-06', source_module: 'ap_invoice', account_number: '5810', fund_code: 'OPR', debit_cents: 1, vendor: 'Manager LLC', vendor_id: 'v-mgr' }),
   L({ reference: 'JE-0400', posting_date: '2026-10-11', source_module: 'ap_billback', account_number: '5870', fund_code: 'OPR', credit_cents: 30000, void_reversal_date: '2026-11-28', is_void_pair: true }),
   L({ reference: 'EVT-1', je: 'je-evt-1', posting_date: '2026-10-12', source_module: 'ap_invoice', account_number: '5900', fund_code: 'OPR', debit_cents: 600000, vendor: 'Party Rentals', description: 'Fall festival' }),
 ];
@@ -199,6 +199,11 @@ check('a recurring monthly cost missing this month is an accounting error to boo
   f2.lines = f2.lines.map((l) => (/^MGMT-07/.test(l.reference) ? { ...l, reference: 'MGMT-10', je_id: 'je-mg-10', posting_date: '2026-10-05' } : l));
   const x = SR.analyzeStatementReview(f2, {}).findings.find((y) => y.key === 'gapm:5810:OPR');
   assert.ok(x && x.classification === 'accounting_error' && /Manager LLC/.test(x.cause) && x.due === '2026-12-10', x && x.cause);
+  // Kat accrues it from the vendor's history: the accrued-expense line creates its accrual item with vendor, period and basis.
+  const it = x.correction.items[0];
+  assert.strictEqual(it.id, 'FSR:ACCR:5810:OPR:2026-11'); assert.strictEqual(it.posting_date, '2026-11-30'); assert.ok(balanced(it));
+  const ac = it.lines[1].accrual.new;
+  assert.ok(it.lines[1].account_number === '2110' && ac.vendor_id === 'v-mgr' && ac.service_period_start === '2026-11-01' && ac.basis.method && ac.basis.support.length, JSON.stringify(it.lines[1]));
 });
 check('a material variance carries a sourced explanation (prior system vs trustEd, vendors, entries)', () => {
   const x = F('FS-06', (y) => y.accounts.includes('5900'))[0];
