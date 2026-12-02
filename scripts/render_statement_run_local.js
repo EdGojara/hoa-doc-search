@@ -108,7 +108,7 @@ async function main() {
     note: `Rendered locally on the owner's computer through the production statement run (server font license pending): the licensed OCR-A Extended from this computer, 0 glyph differences against the NewFirst-approved sample; every coupon measured against the approved template. Requested by ${run.requested_by}; the owner approves it in Statement Runs before printing.`,
     evidence: { renderer: 'scripts/render_statement_run_local.js', font_sha256: sha(fontBytes), approved_sample_sha256: sha(approvedPdf), approved_font: fg.approved_font, glyphs_compared: fg.glyphs_compared, manifest_sha256: built && built.manifest_sha256, print_pdf: report.pdf, print_pdf_sha256: report.pdf_sha256, coupons: report.coupons } });
   if (!note.ok) console.warn(`provenance note not recorded: ${note.error}`);
-  console.log(`built: run ${run.id}, manifest ${built && built.manifest_sha256}. Waiting for the owner's approval in Statement Runs.`);
+  console.log(run.mode === 'final' ? `built: run ${run.id}, manifest ${built && built.manifest_sha256}. Waiting for the owner's approval in Statement Runs.` : `built: sample preview ${run.id}, manifest ${built && built.manifest_sha256}. A preview is never approved or mailed.`);
 }
 
 if (require.main === module) main().then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error('STOPPED:', e.message); process.exit(1); });
