@@ -191,29 +191,41 @@ check('a packet with no lot keeps its own packet item until it is matched', asyn
 });
 
 // ---- 4. the wake on due ---------------------------------------------------------------------------------------------------
-check('the wake job is bounded, runs Reese once per item and due date, and is single-runner (default lease)', async () => {
+check('the wake pass is bounded, runs only DUE items, never twice on an unchanged fingerprint, and a blocked item is recorded, not retried', async () => {
   const past = '2099-01-10T23:00:00Z';
-  const objs = Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, subject_key: `closing:${P}:2099-01-0${i % 9 + 1}-${i}`, owner_persona: 'reese', status: 'open', community_id: C, next_action_due: past, subject_refs: {} }));
+  const objs = Array.from({ length: 20 }, (_, i) => ({ id: `c${i}`, subject_key: `closing:${P}:d${i}`, owner_persona: 'reese', status: 'open', community_id: C, next_action_due: past, subject_refs: { checklist_hash: `h${i}` } }));
   objs.push({ id: 'k1', subject_key: `reese_accounting:${P}:abc`, owner_persona: 'kat', status: 'open', community_id: C, next_action_due: past, subject_refs: {} });
   objs.push({ id: 'future', subject_key: `closing:${P}:later`, owner_persona: 'reese', status: 'open', community_id: C, next_action_due: '2099-12-31T23:00:00Z', subject_refs: {} });
-  const w = world({ objectives: objs });
+  const w = world({ objectives: objs, email_messages: [] });
   const ran = [];
-  const deps = { runReese: async (_s, o) => { ran.push(o.id); } };
-  const a = await RB.wakeDueClosings(w.db, { now: new Date('2099-01-11T00:00:00Z'), limit: 5, deps });
-  assert.strictEqual(a.woken, 5); assert.ok(!ran.includes('future'));
-  const b = await RB.wakeDueClosings(w.db, { now: new Date('2099-01-11T00:00:00Z'), limit: 50, deps });
-  assert.strictEqual(new Set(ran).size, ran.length, 'never twice for the same item and due date');
+  const progressed = { ok: true, work_steps: [{ tool: 'file_closing_document', ok: true }] };
+  const deps = { selfStart: async () => ({ started: 0 }), runReese: async (_s, o) => { ran.push(o.id); return progressed; } };
+  const now = new Date('2099-01-11T00:00:00Z');
+  const a = await RB.wakeDueClosings(w.db, { now, limit: 5, deps });
+  assert.strictEqual(a.woken, 5); assert.ok(!ran.includes('future'), 'only what is due');
+  await RB.wakeDueClosings(w.db, { now, limit: 25, deps });
+  await RB.wakeDueClosings(w.db, { now, limit: 25, deps });
+  assert.strictEqual(new Set(ran).size, ran.length, 'never twice on the same fingerprint');
   assert.ok(ran.includes('k1'), 'her Kat item wakes too');
-  const again = await RB.wakeDueClosings(w.db, { now: new Date('2099-01-11T00:00:00Z'), limit: 50, deps });
-  assert.strictEqual(again.woken, 0);
-  w.tables.objectives.find((o) => o.id === 'c0').next_action_due = '2099-01-10T23:30:00Z';
-  const moved = await RB.wakeDueClosings(w.db, { now: new Date('2099-01-11T00:00:00Z'), limit: 50, deps });
-  assert.strictEqual(moved.woken, 1, 'a new due date wakes her once more');
-  assert.ok(a.woken + b.woken <= 21);
+  const again = await RB.wakeDueClosings(w.db, { now, limit: 25, deps });
+  assert.strictEqual(again.woken, 0); assert.ok(again.unchanged >= 21);
+  w.tables.objectives.find((o) => o.id === 'c0').subject_refs.checklist_hash = 'changed';
+  assert.strictEqual((await RB.wakeDueClosings(w.db, { now, limit: 25, deps })).woken, 1, 'a changed item runs once more');
+  // Blocked: recorded on the objective, then skipped until its records change.
+  w.tables.objectives.find((o) => o.id === 'c1').subject_refs.checklist_hash = 'changed-too';
+  const blockedDeps = { ...deps, runReese: async (_s, o) => { ran.push(`b:${o.id}`); return { ok: true, work: { status: 'blocked', blocker: { what: 'the title company has not reissued the voided check', why: 'void date passed', needs: 'a replacement check' } }, work_steps: [] }; } };
+  const b = await RB.wakeDueClosings(w.db, { now, limit: 25, deps: blockedDeps });
+  assert.strictEqual(b.blocked, 1);
+  const c1 = w.tables.objectives.find((o) => o.id === 'c1');
+  assert.strictEqual(c1.status, 'waiting_third_party'); assert.ok(/reissued/.test(c1.subject_refs.blocker.what));
+  assert.ok(w.tables.objective_events.some((e) => e.objective_id === 'c1' && e.kind === 'status_change' && /Blocked/.test(e.summary)));
+  await RB.wakeDueClosings(w.db, { now, limit: 25, deps: blockedDeps });
+  assert.strictEqual(ran.filter((x) => x === 'b:c1').length, 1, 'a blocked item is not retried');
   const sched = fs.readFileSync(path.join(__dirname, '..', 'lib', 'scheduler.js'), 'utf8');
-  const block = sched.slice(sched.indexOf("name: 'reese_closing_due_wake'"), sched.indexOf("name: 'reese_closing_due_wake'") + 400);
-  assert.ok(block && !/lease:\s*false/.test(block.split('});')[0]), 'the job keeps the default single-runner lease');
-  assert.ok(/minIntervalMin/.test(block.split('});')[0]) === false, 'time-based, not a polling interval');
+  const block = sched.slice(sched.indexOf("name: 'reese_closing_due_wake'"), sched.indexOf("name: 'reese_closing_due_wake'") + 400).split('});')[0];
+  assert.ok(!/lease:\s*false/.test(block), 'the job keeps the default single-runner lease');
+  assert.ok(/targetHours: \[8, 9, 10, 11, 12, 13, 14, 15, 16, 17\]/.test(block) && /businessDaysOnly: true/.test(block), 'every business hour, 8 AM to 5 PM');
+  assert.ok(!/minIntervalMin/.test(block), 'time-based, not a polling interval');
 });
 
 (async () => {
