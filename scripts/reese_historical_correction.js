@@ -10,7 +10,11 @@
 // chat naming the request code). After he approves, Reese's scheduled wake does the follow-through.
 //
 //   node --env-file=.env scripts/reese_historical_correction.js --request <file.json> --relayed-by "<who>"           (check only)
-//   node --env-file=.env scripts/reese_historical_correction.js --request <file.json> --relayed-by "<who>" --write   (open and run)
+//   node --env-file=.env scripts/reese_historical_correction.js --request <file.json> --relayed-by "<who>" --write --open-only
+//       (RELAY ONLY: opens the request objective with the owner's words and does NOT run Reese's step; her next wake
+//        pass prepares it herself, teammate_independent. The way to hand her an assignment.)
+//   node --env-file=.env scripts/reese_historical_correction.js --request <file.json> --relayed-by "<who>" --write   (open and run
+//       her first step in this process, provenance claude_code_assisted)
 //
 // <file.json>: { "instruction": "<the owner's exact words>", "instruction_source": "<where he said it>",
 //   "property_id": "<uuid>", "effective_date": "YYYY-MM-DD",
@@ -25,8 +29,8 @@ const fs = require('fs');
 async function main() {
   const args = process.argv.slice(2);
   const at = (k) => { const i = args.indexOf(k); return i >= 0 ? args[i + 1] : null; };
-  const file = at('--request'); const relayedBy = at('--relayed-by'); const write = args.includes('--write');
-  if (!file || !relayedBy) { console.error('usage: reese_historical_correction.js --request <file.json> --relayed-by "<who>" [--write]'); process.exit(2); }
+  const file = at('--request'); const relayedBy = at('--relayed-by'); const write = args.includes('--write'); const openOnly = args.includes('--open-only');
+  if (!file || !relayedBy) { console.error('usage: reese_historical_correction.js --request <file.json> --relayed-by "<who>" [--write [--open-only]]'); process.exit(2); }
   const req = JSON.parse(fs.readFileSync(file, 'utf8'));
   const HC = require('../lib/team/historical_corrections');
   const problems = HC.requestProblems({ ...req, relay_provenance: 'claude_code_assisted' });
@@ -36,6 +40,7 @@ async function main() {
   const opened = await HC.openRequest(supabase, { ...req, relayed_by: relayedBy, relay_provenance: 'claude_code_assisted' }, { dryRun: !write });
   console.log(JSON.stringify(opened, null, 2));
   if (!write || !opened.ok) return;
+  if (openOnly) { console.log('Opened only: Reese prepares it herself on her next wake pass (reese_closing_due_wake), teammate_independent.'); return; }
   const run = await HC.runRequest(supabase, opened.objective_id, { provenance: 'claude_code_assisted', via: 'cli' });
   console.log(JSON.stringify(run, null, 2));
 }

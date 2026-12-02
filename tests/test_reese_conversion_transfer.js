@@ -29,7 +29,7 @@ function fakeDb(tables, rpcs = {}) {
       let rows = t.filter(ok); if (st.lim != null) rows = rows.slice(0, st.lim);
       return st.head ? { data: null, count: rows.length, error: null } : { data: one ? rows[0] || null : rows, error: null };
     };
-    const q = { select(_c, o) { if (o && o.head) st.head = true; return q; }, order() { return q; }, limit(n) { st.lim = n; return q; }, or() { return q; }, gte() { return q; }, neq() { return q; },
+    const q = { select(_c, o) { if (o && o.head) st.head = true; return q; }, order() { return q; }, limit(n) { st.lim = n; return q; }, or() { return q; }, gte() { return q; }, lte() { return q; }, neq() { return q; },
       eq(k, v) { st.f.push([k, 'eq', v]); return q; }, is(k) { st.f.push([k, 'is']); return q; }, in(k, v) { st.f.push([k, 'in', v]); return q; }, like(k, v) { st.f.push([k, 'like', v]); return q; },
       insert(row) { st.op = 'insert'; st.row = row; return q; }, update(p) { st.op = 'update'; st.patch = p; return q; },
       single() { return Promise.resolve(exec(true)); }, maybeSingle() { return Promise.resolve(exec(true)); }, then(res, rej) { return Promise.resolve(exec(false)).then(res, rej); } };
@@ -146,6 +146,19 @@ check('welcome packet: no transfer path generates one (the welcome packet is sta
   const read = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8');
   for (const f of ['lib/home_sales/transfer_batch.js', 'lib/team/historical_corrections.js', 'api/ownership_proposals.js', 'lib/home_sales/closing_sale.js']) assert.ok(!/require\([^)]*welcome|welcome_packets|\/welcome\//.test(read(f)), `${f} never triggers a welcome packet`);
   for (const f of ['lib/welcome/assemble.js', 'lib/welcome/render.js', 'lib/welcome/sections.js', 'api/welcome_packets.js']) assert.ok(!/ownership_change_proposals|approve_ownership_proposal/.test(read(f)), `${f} has no transfer trigger`);
+});
+
+check('an opened request (relay only) is prepared by Reese herself on her wake pass, teammate_independent', async () => {
+  const w = world();
+  const o = await HC.openRequest(w.db, request(), { deps: w.deps });
+  const due = await HC.dueRequests(w.db, { limit: 5 });
+  assert.deepStrictEqual(due.map((x) => x.id), [o.objective_id], 'picked up with no run yet');
+  const RB = require('../lib/team/reese_backlog');
+  const ran = [];
+  await RB.wakeDueClosings(w.db, { deps: { selfStart: async () => ({ started: 0 }), historicalCorrections: { dueRequests: HC.dueRequests, runRequest: async (_s, id, opts) => { ran.push([id, opts.provenance, opts.via]); return { stage: 'awaiting_owner' }; } } } });
+  assert.deepStrictEqual(ran, [[o.objective_id, 'teammate_independent', 'server']]);
+  const src = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'reese_historical_correction.js'), 'utf8');
+  assert.ok(/if \(openOnly\) \{[^}]*return; \}/.test(src) && src.indexOf('if (openOnly)') < src.indexOf('HC.runRequest('), '--open-only returns before running her step');
 });
 
 (async () => {
