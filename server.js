@@ -1752,6 +1752,10 @@ app.get('/portal', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'portal.html'));
 });
 app.get('/portal/property',  (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-property.html')));
+// The Chamber for homeowners (Ed 2026-12-02): under /portal/ so the portal session reaches it; the page holds no data and
+// /api/portal/chamber enforces the owner session, the association and open meetings only. /portal-chamber.html stays for
+// the staff preview.
+app.get('/portal/chamber',   (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-chamber.html')));
 app.get('/portal/balance',   (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-balance.html')));
 // My Account & Payments (Ed 2026-12-01). Auth: portal cookie, checked by /api/portal/account*.
 app.get('/portal/account',   (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-account.html')));
