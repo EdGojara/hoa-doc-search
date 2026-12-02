@@ -208,6 +208,15 @@ check('a recurring monthly cost missing this month is an accounting error to boo
   const ac = it.lines[1].accrual.new;
   assert.ok(it.lines[1].account_number === '2110' && ac.vendor_id === 'v-mgr' && ac.service_period_start === '2026-11-01' && ac.basis.method && ac.basis.support.length, JSON.stringify(it.lines[1]));
 });
+check('a miscoded bill voided and reversed in the window is not a second vendor: Kat still accrues from the real biller', () => {
+  const f2 = facts(); f2.period_start = '2026-11-01'; f2.period_end = '2026-11-30'; f2.due = SR.reviewDue('2026-11-30');
+  f2.lines = f2.lines.map((l) => (/^MGMT-07/.test(l.reference) ? { ...l, reference: 'MGMT-10', je_id: 'je-mg-10', posting_date: '2026-10-05' } : l));
+  f2.lines.push(L({ reference: 'POOL-10', je: 'je-pool-10', posting_date: '2026-10-06', source_module: 'ap_invoice', account_number: '5810', fund_code: 'OPR', debit_cents: 155700, vendor: 'Pool Co', vendor_id: 'v-pool' }),
+    L({ reference: 'POOL-10R', je: 'je-pool-10r', posting_date: '2026-10-06', source_module: 'manual', account_number: '5810', fund_code: 'OPR', credit_cents: 155700, vendor: 'Pool Co', vendor_id: 'v-pool' }));
+  const x = SR.analyzeStatementReview(f2, {}).findings.find((y) => y.key === 'gapm:5810:OPR');
+  const it = x && x.correction && x.correction.items[0];
+  assert.ok(it && it.lines[1].accrual.new.vendor_id === 'v-mgr' && !/Pool Co/.test(it.description), JSON.stringify(x && (x.correction || x.cause)));
+});
 check('a material variance carries a sourced explanation (prior system vs trustEd, vendors, entries)', () => {
   const x = F('FS-06', (y) => y.accounts.includes('5900'))[0];
   assert.ok(x && x.classification === 'legitimate_variance' && /Party Rentals/.test(x.cause) && /prior system/.test(x.cause) && x.sources.some((s) => s.kind === 'journal_entry'), x && x.cause);
