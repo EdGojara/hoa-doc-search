@@ -71,10 +71,10 @@ check('Amanda reads held lists and batch inputs from the files attached to the r
 });
 check('Amanda coordinates the mailing with her own tools and can never approve', () => {
   const caps = require('../lib/team/capabilities');
-  const names = ['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'];
+  const names = ['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'satisfy_statement_hold_requirement', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'];
   const W = require('../lib/team/work_tools');
   for (const n of names) assert.ok(W.isWorkTool(n), n);
-  assert.ok(/amanda: \{[^\n]*work_tools: \['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'\]/.test(src('lib/team/capabilities.js')));
+  assert.ok(/amanda: \{[^\n]*work_tools: \['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'satisfy_statement_hold_requirement', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'\]/.test(src('lib/team/capabilities.js')));
   assert.ok(!Object.keys(W.TOOLS).some((n) => /approve_statement/.test(n)));
   assert.ok(caps);
 });
