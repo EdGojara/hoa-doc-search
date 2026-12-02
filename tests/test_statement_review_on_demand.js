@@ -51,6 +51,8 @@ function fake({ tables = {}, hang = null, rpc = {} } = {}) {
   await check('only the owner, Amanda or an explicit close start may request it', async () => {
     await assert.rejects(R.requestReview(fake(), { community_id: C1, period_id: P1, requested_by: 'scheduler' }), (e) => e.code === 'not_authorized');
     await assert.rejects(R.requestReview(fake(), { community_id: C1, period_id: P1, requested_by: 'staff:someone' }), (e) => e.code === 'not_authorized');
+    await assert.rejects(R.requestReview(fake(), { community_id: C1, period_id: P1, requested_by: 'claude_code_on_owner_instruction:' }), (e) => e.code === 'not_authorized');
+    assert.doesNotThrow(() => R.validate({ community_id: C1, period_id: P1, requested_by: 'claude_code_on_owner_instruction: Ed 12/1 "Prepare the November accruals now"' }));
   });
   const period = { id: P1, community_id: C1, period_type: 'monthly', period_start: '2026-10-01', period_end: '2026-10-31', status: 'open' };
   await check('without migration 640 (no lease function) the review refuses to run: no other platform-wide guarantee', async () => {
