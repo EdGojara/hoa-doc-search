@@ -92,6 +92,21 @@ console.log('deposit register: check numbers decide between same-amount receipts
   check('register group clears exactly checks 2003 and 2004', m.length === 2 && m.every((i) => i.match_method === 'deposit_register_group') && m.some((i) => i.gl_ref === 'JE-c') && m.some((i) => i.gl_ref === 'JE-d'), JSON.stringify(m.map((i) => i.gl_ref)));
 }
 
+console.log('Ed 2026-12-02: recorded checks of one date plus an unrecorded remainder (9/16: $1,679.63 deposited, checks $1,662.33)');
+{
+  const chk = [20500, 12000, 2000, 66733, 65000].map((c, i) => rcpt('k' + i, '2026-09-16', c, 'Vantaca 2026-09-16: Chk #' + (500 + i) + ' - Payment', String(i)));
+  const r = run({ glLines: chk, bankTxns: [line('b1', '2026-09-16', 167963, 'REMOTE DEPOSIT')] });
+  const m = r.items.filter((i) => i.bank_transaction_id === 'b1' && i.category === 'matched');
+  check('the five checks clear against the deposit', m.length === 5 && m.every((i) => i.match_method === 'deposit_date_group_remainder'), JSON.stringify(m));
+  const rem = r.items.filter((i) => i.bank_transaction_id === 'b1' && i.category === 'bank_only');
+  check('the $17.30 remainder is one bank item not in the GL, never assigned to an owner', rem.length === 1 && rem[0].amount_cents === 1730 && rem[0].match_method === 'deposit_group_remainder' && !rem[0].property_id, JSON.stringify(rem));
+  check('an exception asks for it to be recorded to unidentified receipts', (r.exceptions || []).some((e) => e.code === 'deposit_remainder_item' && e.amount_cents === 1730));
+  const after = run({ glLines: [...chk, rcpt('u', '2026-09-16', 1730, 'Unidentified: 9/16 remote deposit remainder', 'x')], bankTxns: [line('b1', '2026-09-16', 167963, 'REMOTE DEPOSIT')] });
+  const m2 = after.items.filter((i) => i.bank_transaction_id === 'b1' && i.category === 'matched');
+  check('once the unidentified receipt is recorded, the six lines clear the deposit exactly', m2.length === 6 && m2.some((i) => i.gl_ref === 'JE-u') && !after.items.some((i) => i.category === 'bank_only'), JSON.stringify(after.items));
+  const big = run({ glLines: chk, bankTxns: [line('b1', '2026-09-16', 197963, 'REMOTE DEPOSIT')] });
+  check('a remainder over the cap is not grouped', !big.items.some((i) => i.match_method === 'deposit_date_group_remainder'));
+}
 console.log('no payout or register data: behavior unchanged');
 {
   const r = run({ glLines: [rcpt('a', '2026-09-02', 10000, 'x', '1')], bankTxns: [line('b1', '2026-09-03', 10000, 'Vantaca - Payout')] });
