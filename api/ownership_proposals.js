@@ -132,6 +132,43 @@ router.post('/batch/approve', express.json({ limit: '16kb' }), async (req, res) 
 });
 
 // ============================================================================
+// Owner-of-record corrections (migrations 626 / 630, Ed 2026-12-01): a record that named the wrong owner from
+// the start, corrected without a sale. The signed-in owner sees each open request (who is named before and
+// after, the evidence, whether it is still current) and approves exactly what was shown; it then executes at
+// once through the database apply function with Reese as executor (lib/home_sales/owner_of_record). Every
+// refusal stays in the database. Registered before /:id routes so 'owner-of-record' is never read as an id.
+// ============================================================================
+const OOR = require('../lib/home_sales/owner_of_record');
+router.get('/owner-of-record/pending', async (req, res) => {
+  try {
+    if (!(await requireOwner(req, res))) return;
+    res.json({ requests: await OOR.listPending(supabase) });
+  } catch (err) {
+    console.error('[ownership-proposals] owner-of-record pending failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+router.post('/owner-of-record/:authId/approve', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    const fp = String((req.body || {}).fingerprint || '');
+    if (!/^[0-9a-f]{64}$/.test(fp)) return res.status(400).json({ error: 'fingerprint_required' });
+    // The signed-in owner's session is the approval (never a chat instruction, a script or an AI identity).
+    const out = await OOR.approveInApp(supabase, { authorizationId: req.params.authId, fingerprint: fp, owner: { user_id: u.user && u.user.id, email: u.email } });
+    if (!out.ok) {
+      console.warn('[ownership-proposals] owner-of-record correction not applied:', JSON.stringify({ request: req.params.authId, error: out.error }));
+      return res.status(409).json({ error: out.error, code: 'not_applied', result: out });
+    }
+    res.json(out);
+  } catch (err) {
+    if (['bad_id', 'not_found'].includes(err.code)) return res.status(400).json({ error: err.message, code: err.code });
+    if (['stale', 'approval_required', 'refused'].includes(err.code)) return res.status(409).json({ error: err.message, code: err.code });
+    console.error('[ownership-proposals] owner-of-record approve failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// ============================================================================
 // GET /api/ownership-proposals/:id
 // ============================================================================
 router.get('/:id', async (req, res) => {

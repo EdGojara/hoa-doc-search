@@ -213,7 +213,8 @@ function world({ n = 3, failIds = [], prorate = [] } = {}) {
     assert.ok(a && a.executable && a.type === 'ownership_transfer' && a.recordsOwnExecution && a.executor === 'ai-team:reese' && a.tier === 1);
     // Ed 2026-12-01: once he approves, it executes with no further step (the chat recorder executes on record).
     const recSrc = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'record_owner_chat_authorization.js'), 'utf8');
-    assert.ok(/if \(a\.scope === 'ownership_transfers'\) a\.execute = true;/.test(recSrc));
+    // (the owner-of-record corrections scope shares the same rule since 2026-12-01)
+    assert.ok(/if \(a\.scope === 'ownership_transfers'\) a\.execute = true;/.test(recSrc) || /\['ownership_transfers', [^\]]*\]\.includes\(a\.scope\)\) a\.execute = true;/.test(recSrc));
   });
 
   console.log(`\n${pass} passed, ${fail} failed`);
