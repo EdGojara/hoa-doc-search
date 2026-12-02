@@ -42,6 +42,8 @@ function deps(o = {}) {
     draftCover: async () => COVER, sendCheck: async () => ({ ok: true, needs_reply: true, issues: [] }),
     sendAs: async (a) => { sent.push(a); return { sent: true, internetMessageId: '<m1@x>' }; },
     sentProof: async () => ({ found: true, id: 'g1', internetMessageId: '<m1@x>', sentDateTime: '2026-12-02T15:00:00Z', subject: COVER.subject, to: [OWNER], cc: [], attachments: Object.entries(FILES).map(([name, b]) => ({ name, size: b.length + 300 })) }),
+    pdfText: async (b) => `TEXT OF ${b.toString()}: Total fund balance 1,603,975.98 and operating income 100 for the period shown here.`,
+    consistencyReview: async () => ({ ok: true, issues: [] }),
     verifyDelayMs: 0, ...o,
   };
 }
@@ -105,6 +107,43 @@ function deps(o = {}) {
     const out = await RD.runPending(db, d2);
     assert.strictEqual(d2.sent.length, 0);   // never a second send
     assert.strictEqual(out.delivered, 1);
+  });
+
+  await check('Kat validates the GENERATED documents: a blank summary over non-zero detail, a cross-file contradiction or an unreadable PDF holds it', async () => {
+    const D = '–';
+    const blank = `PROPOSED 2027 BUDGET SUMMARY\nTotal revenue${D}${D}${D}${D}${D}\nAssessments${D}${D}${D}${D}${D}\nDETAIL\nAssessments720,165.00720,165.00\nTotal revenue1,013,994.001,013,994.00`;
+    assert.ok(RD.zeroSummaryIssues([{ name: 'Budget.pdf', text: blank }]).length >= 2);
+    assert.strictEqual(RD.zeroSummaryIssues([{ name: 'Budget.pdf', text: `Total revenue${D}${D}${D}` }, { name: 'Budget.xlsx', workbook: [{ label: 'total revenue', nonzero: true }] }]).length, 1);
+    assert.deepStrictEqual(RD.zeroSummaryIssues([{ name: 'Budget.pdf', text: `Other revenue${D}${D}${D}\nTotal revenue720,165.00720,165.00` }]), []);   // a real zero line is fine
+    assert.deepStrictEqual(RD.zeroSummaryIssues([{ name: 'Statements.pdf', text: `Reserve & investment accounts${D}222,860.53${D}222,860.53` }]), []);
+    for (const [why, o] of [['zero summary', { pdfText: async (b) => (b.toString().includes('budget') ? blank : 'Statements text long enough for review purposes, total fund balance 1,603,975.98.') }],
+      ['contradiction', { consistencyReview: async () => ({ ok: false, issues: ['Summary.pdf total fund balance 1,603,976 vs Statements.pdf 1,503,976'] }) }],
+      ['review failed', { consistencyReview: async () => ({ ok: false, issues: ['document review failed: timeout'] }) }],
+      ['unreadable pdf', { pdfText: async () => null }]]) {
+      const d = deps(o);
+      const r = await RD.deliver(fakeDb(), obj(), d);
+      assert.strictEqual(r.state, 'held', why); assert.strictEqual(d.sent.length, 0, why);
+      assert.ok(r.reasons.some((x) => /^document (check|review)|could not be read/.test(x)), `${why}: ${r.reasons}`);
+    }
+  });
+
+  await check('the send check sees the text of every attached PDF, not only the workbook', async () => {
+    let seen = null;
+    const d = deps({ sendCheck: async (a) => { seen = a; return { ok: true, needs_reply: true, issues: [] }; } });
+    await RD.deliver(fakeDb(), obj(), d);
+    for (const n of ['Statements.pdf', 'Budget.pdf', 'Summary.pdf']) assert.ok(seen.evidence.includes(`===== ${n}`), n);
+    assert.ok(seen.evidence.includes('TEXT OF %PDF statements'));
+    assert.ok(seen.evidenceMax >= 40000);
+    const IR = require('../lib/amanda/internal_replies');
+    const long = 'A'.repeat(20000) + 'TAIL';
+    assert.ok(IR.checkPrompt({ inbound: { subject: 's' }, thread: '', draft: 'x', evidence: long, evidenceMax: 45000 }).includes('TAIL'));
+    assert.ok(!IR.checkPrompt({ inbound: { subject: 's' }, thread: '', draft: 'x', evidence: long }).includes('TAIL'));   // the default is unchanged
+  });
+
+  await check('supersede refuses a request it cannot find (nothing written)', async () => {
+    const db = fakeDb();
+    const r = await RD.supersedeRequest(db, 'nope', { documents: docs(), requestedBy: 'r', reason: 'v3' });
+    assert.ok(r.error); assert.strictEqual(db.updates.length, 0);
   });
 
   await check('the cover-note prompt asks for results, budget assumptions and open items from the documents only, and no tool names', async () => {
