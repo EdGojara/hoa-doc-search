@@ -152,6 +152,8 @@ const CHECKS = [
   'tests/test_owner_display_name.js',
   'tests/test_owner_name_parse.js',        // the one Vantaca owner-name parser + every importer that uses it
   'tests/test_homeowner_descriptions.js',   // homeowner-facing ledger labels (display only), statement + portal
+  'tests/test_scheduler_backoff_lease.js', // failure backoff, default single-runner lease, Kat blockers as open work (Ed 2026-12-02)
+  'tests/test_chamber_poll.js',          // portal chamber polling: stop on 401, backoff, meeting window, hidden tab (Ed 2026-12-02)
   'tests/test_run_provenance.js',        // every accounting run names who prepared it; Kat prepares missed-month interest (Ed 2026-12-01)
   'tests/test_annual_statement_run.js',     // annual statement: announcement from validated JSON, coupon text, preview watermark, final gates
   'tests/test_statement_hold_review.js',

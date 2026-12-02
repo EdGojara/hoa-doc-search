@@ -78,7 +78,11 @@ const quiet = { log() {}, warn() {}, error() {} };
     process.env.SCHEDULER_ENABLED = prev;
     await sc.tick(); await settle(); await settle();
     await sc.tick(); await settle(); await settle();
-    check('a failed run is not remembered as done: the next tick retries it', runs === 2 && db.T.cron_runs[0].ok === false);
+    // Ed 2026-12-02: a failure backs off (15 min first) instead of re-firing on every tick.
+    const backedOff = runs === 1;
+    db.T.cron_runs[0].started_at = db.T.cron_runs[0].finished_at = new Date(Date.now() - 16 * 60000).toISOString();
+    await sc.tick(); await settle(); await settle();
+    check('a failed run is not remembered as done: it is retried after its backoff, not on every tick', backedOff && runs === 2 && db.T.cron_runs[0].ok === false);
   }
   const cp = (day, hour, weekday = 'Wed') => ({ year: 2026, month: 11, day, hour, weekday, dateKey: `2026-11-${String(day).padStart(2, '0')}` });
   check('a days:[1,10] job is skipped on the 4th with no database work', jobGate({ targetHour: 6, days: [1, 10] }, cp(4, 12)).skip === true);
@@ -89,7 +93,7 @@ const quiet = { log() {}, warn() {}, error() {} };
   check('accounting dates default to the 1st and the 10th', JSON.stringify(R.accountingDays({})) === '[1,10]');
   check('KAT_ACCOUNTING_DAYS overrides; junk falls back to the default', JSON.stringify(R.accountingDays({ KAT_ACCOUNTING_DAYS: '10, 1, 15' })) === '[1,10,15]' && JSON.stringify(R.accountingDays({ KAT_ACCOUNTING_DAYS: 'x,40' })) === '[1,10]');
   const sched = src('lib/scheduler.js');
-  check('wired: kat_monthly_accounting fires only on accounting dates', /name: 'kat_monthly_accounting',\s*targetHour: 6,\s*days: require\('\.\/accounting\/monthly_runs'\)\.accountingDays\(\)/.test(sched));
+  check('wired: kat_monthly_accounting fires only on accounting dates', /name: 'kat_monthly_accounting',\s*targetHour: 6,\s*(?:lease: \d+,\s*)?days: require\('\.\/accounting\/monthly_runs'\)\.accountingDays\(\)/.test(sched));
 
   console.log('statement upload wakes Kat');
   {
