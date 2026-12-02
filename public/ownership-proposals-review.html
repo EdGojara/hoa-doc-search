@@ -283,6 +283,7 @@
 
 <div class="shell" id="shell">
   <main class="queue">
+    <div id="oorSection" style="display:none;margin:0 0 14px 0;padding:12px 14px;border:1px solid rgba(212,175,55,0.45);border-radius:8px;"></div>
     <div class="filter-bar">
       <label>Community
         <select id="filterCommunity"><option value="">All</option></select>
@@ -810,8 +811,54 @@ $('filterStatus').addEventListener('change', (e) => { filters.status = e.target.
 $('filterSearch').addEventListener('input', debounce((e) => { filters.q = e.target.value; loadQueue(); }, 250));
 $('refreshBtn').addEventListener('click', (e) => { e.preventDefault(); loadQueue(); });
 
+
+// ----------------------------------------------------------------------------
+// Owner-of-record corrections awaiting the owner (migrations 626 / 630, Ed 2026-12-01). Shown only to the
+// signed-in owner (the API refuses anyone else). One Approve per request: it approves exactly what is shown
+// (the request's fingerprint) and the correction is applied at once, with Reese as executor. The database
+// refuses a request whose records changed since it was prepared; nothing is retried around a refusal.
+// ----------------------------------------------------------------------------
+function oorPeople(list) { return (list || []).map((o) => escapeHtml(o.name) + (o.start_date ? ' from ' + fmtDay(o.start_date) : '') + (o.end_date ? ' to ' + fmtDay(o.end_date) : '')).join('; ') || '(nobody)'; }
+function oorMoney(b) { const v = Object.values(b || {}); return v.length ? v.map((c) => pkgMoney(c)).join(', ') : 'no ledger rows'; }
+function oorEvidence(e) { e = e || {}; return ['deed_instrument', 'deed_date', 'appraisal_record', 'resale_certificate', 'county_roll'].filter((k) => e[k]).map((k) => escapeHtml(k.replace(/_/g, ' ') + ': ' + e[k])).join('<br>'); }
+async function loadOwnerOfRecord() {
+  const box = $('oorSection');
+  let data;
+  try { data = await api('GET', '/api/ownership-proposals/owner-of-record/pending'); }
+  catch (e) { box.style.display = 'none'; return; }
+  const reqs = data.requests || [];
+  if (!reqs.length) { box.style.display = 'none'; return; }
+  box.style.display = '';
+  box.innerHTML = '<div style="font-weight:600;margin-bottom:6px">Owner-of-record corrections awaiting your approval (' + reqs.length + ')</div>'
+    + '<div style="font-size:12px;color:var(--ink-faint);margin-bottom:8px">Each corrects who the record names, without a sale. No ledger row, balance or GL entry moves. Approving applies it at once.</div>'
+    + reqs.map((r) => '<div style="border-top:1px solid var(--rule);padding:10px 0" data-oor="' + escapeHtml(r.id) + '">'
+      + '<div><b>' + escapeHtml(r.kind === 'set' ? 'Set of ' + r.lots.length + ' lots, applied together' : (r.lots[0] && r.lots[0].address) || '') + '</b>'
+      + (r.code ? ' <span class="badge pending">request ' + escapeHtml(r.code) + '</span>' : '') + '</div>'
+      + r.lots.map((l) => '<div style="font-size:13px;margin:6px 0 0 0"><div>' + escapeHtml(l.address || '') + '</div>'
+        + '<div>Now: ' + oorPeople(l.before) + '</div><div>After: ' + oorPeople(l.after) + '</div>'
+        + '<div style="font-size:12px;color:var(--ink-faint)">Balance ' + oorMoney(l.balances_before) + ' before and ' + oorMoney(l.balances_after) + ' after; ' + l.ledger_rows + ' ledger row' + (l.ledger_rows === 1 ? '' : 's') + ' unchanged' + (l.restamps ? ', ' + l.restamps + ' row stamped to its own owner period' : '') + '</div>'
+        + '<div style="font-size:12px;color:var(--ink-faint)">' + escapeHtml(l.reason || '') + '</div><div style="font-size:12px;color:var(--ink-faint)">' + oorEvidence(l.evidence) + '</div></div>').join('')
+      + (r.provenance_notes.length ? '<div style="font-size:11.5px;color:var(--ink-faint);margin-top:4px">Prepared by a Claude Code session (not production Reese).</div>' : '')
+      + (r.current ? '<div class="actions" style="margin-top:8px"><button class="primary-btn" data-oor-approve="' + escapeHtml(r.id) + '" data-fp="' + escapeHtml(r.fingerprint) + '">Approve and apply</button> <span class="oor-out" style="font-size:12.5px"></span></div>'
+        : '<div style="font-size:12.5px;margin-top:6px">Not current: ' + escapeHtml(r.dry_run_error || 'the records changed since it was prepared') + '. It will be prepared again.</div>')
+      + '</div>').join('');
+  box.querySelectorAll('[data-oor-approve]').forEach((btn) => btn.addEventListener('click', async () => {
+    const out = btn.parentElement.querySelector('.oor-out');
+    btn.disabled = true; btn.innerHTML = '<span class="loader"></span> Applying…';
+    try {
+      const r = await api('POST', '/api/ownership-proposals/owner-of-record/' + encodeURIComponent(btn.dataset.oorApprove) + '/approve', { fingerprint: btn.dataset.fp });
+      btn.textContent = 'Applied'; out.textContent = r.no_op ? 'It was already applied.' : 'Applied.';
+      toast('Owner-of-record correction applied', 'success');
+      loadQueue();
+    } catch (e) {
+      btn.disabled = false; btn.textContent = 'Approve and apply';
+      out.textContent = e.message;
+      if (e.body && e.body.code === 'stale') loadOwnerOfRecord();
+    }
+  }));
+}
 (async () => {
-  await loadCommunities(); await loadQueue();
+  await loadCommunities(); await loadQueue(); loadOwnerOfRecord();
   // Deep link (Mission Control's Review): ?id=<proposal id> opens that proposal.
   const deepId = new URLSearchParams(location.search).get('id');
   if (deepId && /^[0-9a-f-]{36}$/i.test(deepId)) await loadDetail(deepId);

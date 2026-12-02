@@ -1,0 +1,143 @@
+// tests/test_owner_of_record_flow.js - the owner's approval of an owner-of-record correction executes at once
+// (Ed 2026-12-01: "Once I approve, the system should execute the approved transactions without further
+// administrative involvement from me"), always through the database apply function with Reese as executor, and
+// every proposal states who prepared it (a terminal run is never a teammate's own work).
+// The database refusals themselves are proved by tests/sql/626, 630 and 635 e2e. Run: node tests/test_owner_of_record_flow.js
+const assert = require('assert');
+const OOR = require('../lib/home_sales/owner_of_record');
+const AC = require('../lib/authorization/actions');
+const P = require('../lib/authorization/policy');
+const REC = require('../scripts/record_owner_chat_authorization');
+
+let pass = 0, fail = 0;
+const tests = [];
+const t = (name, fn) => tests.push([name, fn]);
+
+const C1 = '11111111-1111-4111-8111-111111111111', S1 = '22222222-2222-4222-8222-222222222222', A1 = '33333333-3333-4333-8333-333333333333';
+const FP = 'a'.repeat(64);
+function fake({ auth = null, rpcFail = null } = {}) {
+  const calls = [];
+  let row = auth ? { ...auth } : null;
+  const supabase = {
+    calls,
+    rpc: async (name, args) => {
+      calls.push({ name, args });
+      if (rpcFail && rpcFail === name) return { data: null, error: { message: `${name} refused: the lot's records changed after the owner authorized this correction` } };
+      if (name === 'owner_authorization_record_in_app') { row = { ...row, status: 'authorized', authorized_by_user_id: args.p_user_id, authorized_by_email: args.p_email, evidence: args.p_evidence }; return { data: { status: 'authorized' }, error: null }; }
+      if (/_apply$/.test(name)) return { data: { status: 'applied', no_op: false }, error: null };
+      return { data: { id: 'new', items: [] }, error: null };
+    },
+    from: () => {
+      const q = { select: () => q, eq: () => q, in: () => q, order: () => q, limit: () => q,
+        maybeSingle: async () => ({ data: row, error: null }), single: async () => ({ data: row, error: null }) };
+      return q;
+    },
+  };
+  return supabase;
+}
+const events = () => { const rec = []; return { rec, recordEvents: async (_s, evs) => { rec.push(...evs); return evs; } }; };
+const authOf = (item, extra = {}) => ({ id: A1, scope: 'owner_of_record_corrections', status: 'requested', items: [item], requested_by: 'ai-team:reese', coordinator: 'ai-team:amanda', subject: 'Owner authorization ABCD1234: x', ...extra });
+
+t('targetOf: a set request and a single request are told apart; anything else is refused', () => {
+  assert.deepStrictEqual(OOR.targetOf(authOf({ set_id: S1, fingerprint: FP })).kind, 'set');
+  assert.deepStrictEqual(OOR.targetOf(authOf({ correction_id: C1, fingerprint: FP })).kind, 'correction');
+  assert.throws(() => OOR.targetOf(authOf({ proposal_id: C1 })), /names no correction/);
+  assert.throws(() => OOR.targetOf({ scope: 'ownership_transfers', items: [{ correction_id: C1 }] }), /not an owner-of-record/);
+  assert.throws(() => OOR.targetOf({ scope: 'owner_of_record_corrections', items: [{ correction_id: C1 }, { correction_id: S1 }] }), /not an owner-of-record/);
+});
+
+t('executeAuthorized: a set runs the set apply with Reese as executor and records the owner\'s authorization first', async () => {
+  const sb = fake(); const ev = events();
+  const out = await OOR.executeAuthorized({ supabase: sb }, authOf({ set_id: S1, fingerprint: FP }, { status: 'authorized', evidence: { channel: 'owner_chat' }, authorized_by_email: 'o@x' }), { events: ev });
+  assert.strictEqual(out.ok, true);
+  assert.deepStrictEqual(sb.calls.map((c) => c.name), ['owner_of_record_correction_set_apply']);
+  assert.deepStrictEqual(sb.calls[0].args, { p_set: S1, p_authorization: A1, p_executed_by: 'ai-team:reese' });
+  assert.strictEqual(ev.rec[0].event, 'authorized'); assert.strictEqual(ev.rec[0].channel, 'owner_chat');
+});
+
+t('executeAuthorized: a single correction runs the single apply', async () => {
+  const sb = fake(); const ev = events();
+  const out = await OOR.executeAuthorized({ supabase: sb }, authOf({ correction_id: C1, fingerprint: FP }, { status: 'authorized', evidence: { channel: 'in_app' }, authorized_by_email: 'o@x' }), { events: ev });
+  assert.strictEqual(out.ok, true);
+  assert.deepStrictEqual(sb.calls[0], { name: 'owner_of_record_correction_apply', args: { p_correction: C1, p_authorization: A1, p_executed_by: 'ai-team:reese' } });
+});
+
+t('executeAuthorized: a database refusal is recorded as execution_failed and reported, never retried', async () => {
+  const sb = fake({ rpcFail: 'owner_of_record_correction_apply' }); const ev = events();
+  const out = await OOR.executeAuthorized({ supabase: sb }, authOf({ correction_id: C1, fingerprint: FP }, { status: 'authorized', evidence: { channel: 'in_app' }, authorized_by_email: 'o@x' }), { events: ev });
+  assert.strictEqual(out.ok, false); assert.match(out.error, /changed after the owner authorized/);
+  assert.strictEqual(sb.calls.length, 1);
+  assert.deepStrictEqual(ev.rec.map((e) => e.event), ['authorized', 'execution_failed']);
+  assert.strictEqual(ev.rec[1].executed_by, 'ai-team:reese');
+});
+
+t('executeAuthorized: nothing runs without the owner\'s authorization', async () => {
+  const sb = fake();
+  await assert.rejects(OOR.executeAuthorized({ supabase: sb }, authOf({ correction_id: C1, fingerprint: FP })), /has not authorized/);
+  assert.strictEqual(sb.calls.length, 0);
+});
+
+t('approveInApp: the signed-in owner approves exactly what was shown, then it applies at once', async () => {
+  const sb = fake({ auth: authOf({ correction_id: C1, fingerprint: FP }) }); const ev = events();
+  const out = await OOR.approveInApp(sb, { authorizationId: A1, fingerprint: FP, owner: { user_id: 'u-owner', email: 'owner@x' } }, { events: ev });
+  assert.strictEqual(out.ok, true);
+  assert.deepStrictEqual(sb.calls.map((c) => c.name), ['owner_authorization_record_in_app', 'owner_of_record_correction_apply']);
+  assert.deepStrictEqual(sb.calls[0].args.p_evidence.channel, 'in_app');
+  assert.strictEqual(sb.calls[0].args.p_evidence.user_id, 'u-owner');
+  assert.strictEqual(sb.calls[0].args.p_user_id, 'u-owner');
+});
+
+t('approveInApp: a request changed since it was shown is refused before anything is recorded', async () => {
+  const sb = fake({ auth: authOf({ correction_id: C1, fingerprint: FP }) });
+  await assert.rejects(OOR.approveInApp(sb, { authorizationId: A1, fingerprint: 'b'.repeat(64), owner: { user_id: 'u', email: 'e' } }), /changed since it was shown/);
+  assert.strictEqual(sb.calls.length, 0);
+});
+
+t('approveInApp: an already-approved request, another scope, or no signed-in owner is refused', async () => {
+  await assert.rejects(OOR.approveInApp(fake({ auth: authOf({ correction_id: C1, fingerprint: FP }, { status: 'executed' }) }), { authorizationId: A1, fingerprint: FP, owner: { user_id: 'u', email: 'e' } }), /already executed/);
+  await assert.rejects(OOR.approveInApp(fake({ auth: authOf({ correction_id: C1, fingerprint: FP }, { scope: 'ownership_transfers' }) }), { authorizationId: A1, fingerprint: FP, owner: { user_id: 'u', email: 'e' } }), /no such owner-of-record/);
+  await assert.rejects(OOR.approveInApp(fake({ auth: authOf({ correction_id: C1, fingerprint: FP }) }), { authorizationId: A1, fingerprint: FP, owner: null }), /signed-in owner/);
+});
+
+t('propose: an AI principal must state who prepared it; a terminal run can never claim the teammate', async () => {
+  const base = { propertyId: C1, operation: 'repoint_ownership', spec: {}, evidence: {}, reason: 'r', proposedBy: 'ai-team:reese' };
+  await assert.rejects(OOR.propose(fake(), { ...base, via: 'cli' }), /states who prepared it/);
+  await assert.rejects(OOR.propose(fake(), { ...base, via: 'cli', provenance: 'teammate_independent' }), /not the teammate's own work/);
+  await assert.rejects(OOR.propose(fake(), { ...base, provenance: 'claude_code_direct' }), /say where the proposal comes from/);
+  const sb = fake();
+  await OOR.propose(sb, { ...base, via: 'cli', provenance: 'claude_code_direct' });
+  assert.strictEqual(sb.calls[0].name, 'owner_of_record_correction_propose');
+  assert.strictEqual(sb.calls[0].args.p_provenance, 'claude_code_direct');
+  const sb2 = fake();
+  await OOR.propose(sb2, { set: true, members: [], reason: 'r', proposedBy: 'ai-team:reese', via: 'server', provenance: 'teammate_independent' });
+  assert.strictEqual(sb2.calls[0].name, 'owner_of_record_correction_set_propose');
+});
+
+t('the action registry: scope owner_of_record_corrections, executed by Reese, tier 2, in the app or verified chat', () => {
+  const a = AC.actionForScope('owner_of_record_corrections');
+  assert.ok(a && a.executable && a.recordsOwnExecution);
+  assert.strictEqual(a.executor, 'ai-team:reese');
+  assert.strictEqual(a.tier, 2);
+  assert.ok(P.channelAllowed(2, 'owner_chat') && P.channelAllowed(2, 'in_app'));
+  assert.strictEqual(a.targetOf({ set_id: S1 }), S1);
+});
+
+t('the chat recorder: the scope executes once recorded; one correction or one set per request', async () => {
+  assert.ok(REC.SCOPES.includes('owner_of_record_corrections'));
+  assert.deepStrictEqual(REC.refsOf('owner_of_record_corrections', [{ set_id: S1 }]), [S1]);
+  assert.deepStrictEqual(REC.refsOf('owner_of_record_corrections', [C1]), [C1]);
+  const called = [];
+  const rpc = async (n, a) => { called.push([n, a]); return { id: 'x' }; };
+  await REC.createRequest(null, rpc, 'owner_of_record_corrections', [{ set_id: S1 }], { subject: 's', summary: 'm', ownerEmail: 'o', requestedBy: 'r', hours: 24 });
+  await REC.createRequest(null, rpc, 'owner_of_record_corrections', [C1], { subject: 's', summary: 'm', ownerEmail: 'o', requestedBy: 'r', hours: 24 });
+  assert.deepStrictEqual(called.map((c) => c[0]), ['owner_authorization_request_owner_of_record_correction_set', 'owner_authorization_request_owner_of_record_correction']);
+  await assert.rejects(REC.createRequest(null, rpc, 'owner_of_record_corrections', [C1, S1], { subject: 's' }), /exactly one/);
+  const src = require('fs').readFileSync(require.resolve('../scripts/record_owner_chat_authorization.js'), 'utf8');
+  assert.ok(/\['ownership_transfers', 'owner_of_record_corrections'\]\.includes\(a\.scope\)\) a\.execute = true/.test(src), 'auto-execute on record');
+});
+
+(async () => {
+  for (const [name, fn] of tests) { try { await fn(); pass++; console.log('PASS ', name); } catch (e) { fail++; console.log('FAIL ', name, '-', e.message); } }
+  console.log(`\nowner-of-record flow: ${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+})();

@@ -9,13 +9,14 @@
 //   node --env-file=.env scripts/record_owner_chat_authorization.js \
 //     --session <session-id> --message <uuid> --quote "<exact words>" \
 //     --scope <accounting_runs|check_receipt_records|check_receipt_allocations|ap_autodraft_records|
-//              closing_packages|legal_posting_reversals|bedrock_invoice_ap_postings|delegated_authority_policy|ownership_transfers> \
+//              closing_packages|legal_posting_reversals|bedrock_invoice_ap_postings|delegated_authority_policy|ownership_transfers|
+//              owner_of_record_corrections> \
 //     --items <json array or comma list> [--summary "..."] [--transcript <path>] [--max-age-hours 24]
 //   or, for a request that ALREADY exists, however it was delivered (migration 597):
 //     --session <id> --message <uuid> --quote "<exact words>" --request <request code, e.g. C509C918>
 //     The request is authorized as it stands (same id, scope, items, fingerprints, expiry); nothing is
 //     recreated. The owner's words must name the request code. The executor enforces the channel's tier limit.
-//     [--as ai-team:claude] [--apply] [--execute]   (ownership_transfers always executes once recorded)
+//     [--as ai-team:claude] [--apply] [--execute]   (ownership_transfers and owner_of_record_corrections always execute once recorded)
 //
 //   default     verify only: the line, the quote, the age, the chain, the scope; prints the evidence.
 //   --apply     creates the request through the module's own request function (exact items and
@@ -34,6 +35,8 @@
 //   delegated_authority_policy  [{ "op": "grant"|"revoke", "persona", "action_class", ...row spec }]
 //   ownership_transfers         pending ownership_change_proposals ids (migration 627; at most 25; each item carries
 //                               the proposal's fingerprint, so a proposal changed afterwards is not applied)
+//   owner_of_record_corrections ONE proposed correction id, or { "set_id": "..." } for one correction set (migrations 626 / 630);
+//                               the request carries its fingerprint and the database refuses anything changed since
 // The authorized_by email is the owner address from the owner config (lib/auth/owner_email), never typed here.
 // ============================================================================
 const fs = require('fs');
@@ -46,7 +49,7 @@ function args(argv) {
   const out = {}; for (let i = 2; i < argv.length; i++) { const a = argv[i]; if (!a.startsWith('--')) continue; const k = a.slice(2); const v = argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[++i] : true; out[k] = v; }
   return out;
 }
-const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'bedrock_invoice_ap_postings', 'delegated_authority_policy', 'ownership_transfers'];
+const SCOPES = ['accounting_runs', 'check_receipt_records', 'check_receipt_allocations', 'ap_autodraft_records', 'closing_packages', 'legal_posting_reversals', 'bedrock_invoice_ap_postings', 'delegated_authority_policy', 'ownership_transfers', 'owner_of_record_corrections'];
 
 function parseItems(raw) {
   if (!raw || raw === true) return [];
@@ -57,7 +60,7 @@ function parseItems(raw) {
 /** The identifiers the owner's words (or the question they answer) must name. */
 function refsOf(scope, items) {
   if (scope === 'delegated_authority_policy') return items.map((i) => String(i.action_class || ''));
-  return items.map((i) => (typeof i === 'string' ? i : i.run_id || i.receipt_id || i.invoice_id || i.posting_id || i.proposal_id || i.community_id || '')).map(String);
+  return items.map((i) => (typeof i === 'string' ? i : i.run_id || i.receipt_id || i.invoice_id || i.posting_id || i.proposal_id || i.set_id || i.correction_id || i.community_id || '')).map(String);
 }
 
 /** Locate the transcript file for a session under ~/.claude/projects. */
@@ -137,6 +140,15 @@ async function createRequest(supabase, rpc, scope, items, { subject, summary, ow
     const ids = items.map((i) => (typeof i === 'string' ? i : i.proposal_id));
     return rpc('owner_authorization_request_ownership_transfers', { p_subject: subject, p_summary: summary, p_proposal_ids: ids, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
   }
+  if (scope === 'owner_of_record_corrections') {
+    if (items.length !== 1) throw new Error('an owner-of-record authorization names exactly one correction or one set');
+    const it = items[0];
+    const isSet = typeof it === 'object' && it.set_id;
+    const id = isSet ? it.set_id : (typeof it === 'string' ? it : it.correction_id);
+    return isSet
+      ? rpc('owner_authorization_request_owner_of_record_correction_set', { p_set: id, p_subject: subject, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours })
+      : rpc('owner_authorization_request_owner_of_record_correction', { p_correction: id, p_subject: subject, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
+  }
   if (scope === 'delegated_authority_policy') return rpc('owner_authorization_request_policy', { p_subject: subject, p_summary: summary, p_items: items, p_owner_email: ownerEmail, p_requested_by: requestedBy, p_hours: hours });
   throw new Error(`unknown scope ${scope}`);
 }
@@ -194,7 +206,7 @@ async function main() {
   await rpc('owner_authorization_record_chat', { p_id: r.id, p_user_id: ownerId, p_email: OWNER_EMAIL, p_evidence: evidence, p_max_age_hours: maxAge });
   // Ed 2026-12-01: "Once I approve, the system should execute the approved transactions without further
   // administrative involvement from me." An ownership transfer authorization is carried out as soon as it is recorded.
-  if (a.scope === 'ownership_transfers') a.execute = true;
+  if (['ownership_transfers', 'owner_of_record_corrections'].includes(a.scope)) a.execute = true;
   const AZ = require('../lib/authorization');
   const { data: auth } = await supabase.from('owner_authorizations').select('*').eq('id', r.id).single();
   // The executor records the 'authorized' events when it runs; recorded here only when it does not run now.
