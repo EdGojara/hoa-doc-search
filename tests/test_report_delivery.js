@@ -168,6 +168,20 @@ function deps(o = {}) {
     assert.strictEqual(r.ok, true); assert.ok(/workbook must agree with the PDF line for line/.test(prompt));
   });
 
+  await check('the request can govern the note: instructions lead the prompt; a required word missing or an excluded word present holds it', async () => {
+    const cover = { instructions: 'DRAFT designation; 2026 results and reserve position only; no 2027 budget content', must_include: ['DRAFT'], must_not_mention: ['2027'] };
+    const o = obj('drafting', { context: { cover } });
+    const p = RD.draftPrompt({ t: { name: 'Kat Reed', title: 'Accounting Manager' }, d: o.subject_refs.delivery, ownerWords: 'x' });
+    assert.ok(/WHAT THE NOTE COVERS/.test(p) && /must contain the exact text "DRAFT"/.test(p) && /must not mention "2027"/.test(p));
+    const ok = deps({ draftCover: async () => ({ ...COVER, subject: 'DRAFT: Waterview 10/31 statements', body: 'Hi Ed,\n\nAttached is the DRAFT 10/31 package. Through 10/31 the operating deficit was $166,328.' }) });
+    assert.strictEqual((await RD.deliver(fakeDb(), obj('drafting', { context: { cover } }), ok)).state, 'verified');
+    for (const body of ['Hi Ed, attached are the 10/31 statements.', 'Hi Ed, the DRAFT statements; the 2027 budget keeps $615.']) {
+      const d = deps({ draftCover: async () => ({ ...COVER, subject: 'Waterview 10/31', body }) });
+      const r = await RD.deliver(fakeDb(), obj('drafting', { context: { cover } }), d);
+      assert.strictEqual(r.state, 'held', body); assert.strictEqual(d.sent.length, 0);
+    }
+  });
+
   await check('the cover-note prompt asks for results, budget assumptions and open items from the documents only, and no tool names', async () => {
     const p = RD.draftPrompt({ t: { name: 'Kat Reed', title: 'Accounting Manager' }, d: obj().subject_refs.delivery, ownerWords: 'x' });
     assert.ok(/financial results/.test(p) && /budget assumptions/.test(p) && /outstanding accounting issues/.test(p) && /ONLY figures/.test(p) && /Never mention software, tools, AI/.test(p));
