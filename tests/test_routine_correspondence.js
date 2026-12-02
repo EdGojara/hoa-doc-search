@@ -240,6 +240,27 @@ const run = (o = {}) => { const db = o.db || fakeDb(); const d = o.deps || deps(
     assert.ok(!SR.teammateMailboxes().includes('egojara@bedrocktx.com'));
   });
 
+  await check('information only (Ed 12/2): a teammate only on Cc never replies; a marked thread is kept and never replied to, switch on or off', async () => {
+    const ccRec = { recipients: { to: [{ address: 'owner@bedrocktx.com' }, { address: 'board1@example.org' }], cc: [{ address: AMANDA }], complete: true } };
+    assert.strictEqual(CA.ccOnly({ extracted: ccRec }, AMANDA), true);
+    assert.strictEqual(CA.ccOnly({ extracted: { recipients: { to: [{ address: AMANDA }], cc: [], complete: true } } }, AMANDA), false);
+    assert.strictEqual(CA.ccOnly({ extracted: { recipients: { to: [], cc: [{ address: AMANDA }] } } }, AMANDA), false);   // unknown header: not assumed
+    for (const env of [{}, { TEAM_ROUTINE_CORRESPONDENCE: 'off' }]) {
+      const { r, d } = await run({ inbound: { extracted: ccRec }, env });
+      assert.deepStrictEqual([r.action, r.reasons[0], d.sent.length, d.held.length], ['no_reply_needed', 'cc_for_information', 0, 0]);
+    }
+    // a thread marked information-only (an open info_only objective for this conversation)
+    const db = fakeDb();
+    const from0 = db.from; db.from = (t) => { const a = from0(t); if (t === 'objectives') { a.then = (res, rej) => Promise.resolve({ data: [{ id: 'watch1', subject_refs: {} }], error: null }).then(res, rej); } return a; };
+    const { r, d } = await run({ db });
+    assert.deepStrictEqual([r.action, r.reasons[0], d.sent.length, d.held.length], ['no_reply_needed', 'information_only_thread', 0, 0]);
+    const kept = db.inserts.find(([t, row]) => t === 'objective_events' && row.objective_id === 'watch1');
+    assert.ok(kept && /Kept \(information only, no reply\)/.test(kept[1].summary));
+    assert.ok(/^info_only:kat:[0-9a-f]{24}$/.test(CA.infoKey('kat', 'AAQkAD-conv')));
+    assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'kat', mailbox: 'kat@bedrocktx.com', conversationId: '', by: 'x', words: 'y' })).error);
+    assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'claire', mailbox: 'c', conversationId: 'c1', by: 'x', words: 'y' })).error);
+  });
+
   if (failures) { console.log(`\n${failures} failure(s)`); process.exit(1); }
   console.log('\nall routine correspondence tests passed');
 })();
