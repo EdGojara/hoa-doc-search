@@ -160,6 +160,7 @@ const CHECKS = [
   'tests/test_statement_hold_review.js',
   'tests/test_county_deed.js',
   'tests/test_reese_work_tools.js',
+  'tests/test_reese_backlog.js',
   'tests/test_statement_hold_requirements_db.js', // release requirements, reclassify, evidence release in real Postgres (PGlite), migrations 629/636/637/638   // hold release needs evidence; owner approval for restricted holds; Amanda's review (Ed 2026-12-01)
   'tests/test_statement_runs.js',          // statement runs in trustEd: holds, cutoff, owner-only approval, release after approval (Ed 2026-12-01)
   'tests/test_community_archived.js',

@@ -1429,6 +1429,7 @@ app.use('/api/agent-browser', require('./api/agent_browser'));  // owner-only: g
 app.use('/api/amanda/voice', require('./api/amanda_voice'));  // Talk to Amanda (owner only; Ed 2026-11-26)
 app.use('/api/phone', require('./api/phone'));               // Claire + Amanda on the telephone (ElevenLabs phone agents; Ed 2026-11-27)
 app.use('/api/amanda', require('./api/amanda'));
+app.use('/api/team/backlog', require('./api/team_backlog'));   // Reese's historical mail, on demand (Ed 2026-12-02)
 // Staff Time & Attendance (Ed 2026-10-26, migration 547): employee routes act as the
 // signed-in employee (their own token, row-level security); /admin routes are owner-only.
 app.use('/api/time', require('./api/time_attendance'));
