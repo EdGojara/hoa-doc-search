@@ -137,6 +137,17 @@ check('final runs: only the owner, and only with a verified rate approval and th
   const missing = { ...T, library_documents: [] };
   await assert.rejects(SR.requestRun(gateDb(missing).db, { community_id: 'c', fiscal_year: 2027, mode: 'final', balance_cutoff: '2026-12-02', by: ed }), (e) => /does not exist/.test(e.message));
 });
+check('a rate-approval note on the confirmed rate satisfies the gate; a note without sources does not', async () => {
+  const SR = require('../lib/statements/statement_runs');
+  const ed = { who: OWNER, provenance: null };
+  const T = { ...cfg({}), community_assessment_rate_history: [{ id: 'rh-1', community_id: 'c', fiscal_year: 2027, owner_class: 'homeowner' }],
+    record_provenance_notes: [{ id: 'n-1', subject_table: 'community_assessment_rate_history', subject_id: 'rh-1', note: 'board adopted', evidence: { kind: 'rate_approval', sources: [] }, created_at: '2026-12-02' }],
+    objectives: [{ id: 'o', subject_key: 'balance_cutoff:c:2027', subject_refs: { balance_cutoff: { state: 'confirmed', cutoff_date: '2026-12-02', open_items: [] } } }] };
+  await assert.rejects(SR.requestRun(gateDb(T).db, { community_id: 'c', fiscal_year: 2027, mode: 'final', balance_cutoff: '2026-12-02', by: ed }), (e) => /rate approval unverified/.test(e.message));
+  T.record_provenance_notes[0].evidence.sources = [{ type: 'email', id: 'm-1' }];
+  const r = await SR.requestRun(gateDb(T).db, { community_id: 'c', fiscal_year: 2027, mode: 'final', balance_cutoff: '2026-12-02', by: ed });
+  assert.strictEqual(r.run.mode, 'final');
+});
 check('a sample preview is a few lots (default 5, at most 25), recorded on the run', async () => {
   const SR = require('../lib/statements/statement_runs');
   const amanda = { who: 'Amanda (AI COO)', provenance: 'teammate_independent' };
