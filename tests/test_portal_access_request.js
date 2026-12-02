@@ -359,6 +359,13 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
     for (const bad of ['notices@gmail.com', 'x@bedrocktxai.com.evil.example', 'x@evilbedrocktx.com', 'x@mail.bedrocktx.com', '', null, 'Bedrock <>']) assert.ok(!SP.isBedrockSender(bad), String(bad));
   });
 
+  await t('demo guard exception: only when every recipient is a Resend test address', () => {
+    const { resendTestRecipient } = require('../lib/demo/outbound_guard');
+    assert.ok(resendTestRecipient('delivered@resend.dev'));
+    assert.ok(resendTestRecipient(['delivered@resend.dev', 'bounced@resend.dev']));
+    for (const bad of ['bob@dramacreekhoa.demo', ['delivered@resend.dev', 'real@example.com'], 'x@resend.dev.evil.com', 'x@notresend.dev', '', null]) assert.ok(!resendTestRecipient(bad), JSON.stringify(bad));
+  });
+
   await t('welcome greeting: an entity or unknown name gets a neutral Hello,', () => {
     assert.ok(W.renderWelcome({ personName: 'Lennar Homes of Texas', associationName: 'X', email: 'a@b.co', link: 'https://x' }).text.startsWith('Hello,\n'));
     assert.ok(W.renderWelcome({ personName: null, associationName: 'X', email: 'a@b.co', link: 'https://x' }).text.startsWith('Hello,\n'));
