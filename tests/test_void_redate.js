@@ -33,7 +33,7 @@ const facts = (over = {}) => ({
 
 const p = V.plan(facts());
 check('two append-only items: the original reversed on its own date, the misdated reversal reversed on its date', () => {
-  assert.deepStrictEqual(p.items.map((i) => [i.id, i.posting_date, i.corrects_journal_entry_id]), [['VOIDREDATE:JE-100:original', '2026-10-11', 'je-o'], ['VOIDREDATE:JE-100:reversal', '2026-11-28', 'je-r']]);
+  assert.deepStrictEqual(p.items.map((i) => [i.id, i.posting_date, i.corrects_journal_entry_id || null, i.corrects_reference]), [['VOIDREDATE:JE-100:original', '2026-10-11', null, 'JE-100'], ['VOIDREDATE:JE-100:reversal', '2026-11-28', 'je-r', 'JE-200']]);
   const [a, b] = p.items;
   assert.deepStrictEqual(a.lines.map((l) => [l.account_number, l.debit_cents, l.credit_cents]), [['5870', 55735, 0]]);
   assert.deepStrictEqual(a.owner_items.map((x) => [x.property_id, x.tenure_id, x.amount_cents]), [[P, T, -55735]]);
@@ -55,14 +55,14 @@ check('refused: not voided, same month, a closed month, a reversal that does not
   assert.throws(() => V.plan(facts({ reversal: { ...facts().reversal, reverses_je_id: 'other' } })), (e) => e.code === 'reversal_mismatch');
   assert.throws(() => V.plan(facts({ owner_rows: facts().owner_rows.slice(1) })), (e) => e.code === 'no_owner_detail');
 });
-check('both items validate through the journal-entry run engine, each linked to the entry it corrects', () => {
+check('both items validate through the journal-entry run engine; the misdated reversal is linked as the entry corrected (only posted entries link)', () => {
   const rf = facts();
   const ln = (id) => rf.lines.filter((l) => l.journal_entry_id === id).map((l) => ({ account_number: l.account_number, debit_cents: l.debit_cents, credit_cents: l.credit_cents }));
   const r = JR.buildProposals({ community_id: 'c', accounts: { 1300: { id: 'a1300', account_number: '1300', account_type: 'asset', is_active: true }, 5870: { id: 'a5870', account_number: '5870', account_type: 'expense', is_active: true } },
     funds: { OPR: {} }, control: { a1300: 'receivable' }, controlInstalled: true, posted_refs: new Set(), cutover_date: '2026-08-01', properties: { [P]: { street_address: 'Test lot' } },
-    correctionLogReady: true, correctionTargets: { 'je-o': { je: { id: 'je-o', reference: 'JE-100', status: 'posted', posting_date: '2026-10-11' }, lines: ln('je-o') }, 'je-r': { je: { id: 'je-r', reference: 'JE-200', status: 'posted', posting_date: '2026-11-28' }, lines: ln('je-r') } } }, p.items);
+    correctionLogReady: true, correctionTargets: { "je-o": { je: { id: 'je-o', reference: 'JE-100', status: 'voided', posting_date: '2026-10-11' }, lines: ln('je-o') }, 'je-r': { je: { id: 'je-r', reference: 'JE-200', status: 'posted', posting_date: '2026-11-28' }, lines: ln('je-r') } } }, p.items);
   assert.strictEqual(r.exceptions.length, 0, JSON.stringify(r.exceptions));
-  assert.ok(r.items.every((i) => i.corrects && i.corrects.offsets.some((o) => o.account_number === '5870')), JSON.stringify(r.items.map((i) => i.corrects)));
+  assert.ok(!r.items[0].corrects && r.items[1].corrects && r.items[1].corrects.offsets.some((o) => o.account_number === '5870'), JSON.stringify(r.items.map((i) => i.corrects)));
 });
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
