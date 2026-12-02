@@ -1,0 +1,54 @@
+{
+  "migration": "637_statement_hold_reclassify.sql",
+  "summary": "Ed 2026-12-01: a misclassified statement mailing hold is corrected through statement_hold_reclassify() only, and only toward stricter (a restricted hold stays restricted; an owner reservation is never removed). The original reason is kept and the correction appended; every reclassification is kept in statement_mail_holds.reclassifications. The guard allows category, reason and resolution owner to change only inside that function. No hold changes.",
+  "requires": [
+    "636_statement_hold_evidence_release.sql"
+  ],
+  "preflight": [
+    {
+      "name": "636 is applied",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('statement_hold_release', 'statement_hold_is_restricted')",
+      "expect": 2
+    },
+    {
+      "name": "the reclassify function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'statement_hold_reclassify'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "statement_mail_holds: adds reclassifications (jsonb, default empty array on every row). No other value changes.",
+    "Adds function statement_hold_reclassify (service_role only); replaces statement_mail_holds_guard (category, reason and resolution owner change only inside it)."
+  ],
+  "objects": {
+    "added": [
+      "column:statement_mail_holds.reclassifications",
+      "function:statement_hold_reclassify"
+    ],
+    "changed": [
+      "function:statement_mail_holds_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "statement_mail_holds": 0
+  },
+  "protected": [
+    {
+      "table": "statement_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the reclassify function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'statement_hold_reclassify'",
+      "expect": 1
+    },
+    {
+      "name": "no hold was reclassified by the migration",
+      "sql": "SELECT count(*)::int FROM statement_mail_holds WHERE reclassifications <> '[]'::jsonb",
+      "expect": 0
+    }
+  ]
+}
