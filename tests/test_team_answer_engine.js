@@ -160,7 +160,8 @@ check('registry: identity from the roster, read-only tools per role, Claire home
   assert.deepStrictEqual(Cap.personaFor('claire').tools.sort(), ['community_calendar', 'governing_documents', 'my_account']);
   assert.ok(!Cap.askableTeammates('amanda').some((t) => t.persona === 'claire'));
   assert.strictEqual(Cap.inboxPersona(require('../lib/email/graph_send').KAT_MAILBOX), 'kat');
-  assert.strictEqual(Cap.inboxPersona(require('../lib/email/graph_send').REESE_MAILBOX), null, 'a dark persona is not answered automatically');
+  assert.strictEqual(Cap.inboxPersona(require('../lib/email/graph_send').REESE_MAILBOX), 'reese', 'Reese answers her own mailbox (Ed 2026-12-02)');
+  assert.strictEqual(Cap.inboxPersona('nobody@bedrocktx.com'), null, 'a mailbox with no teammate is not answered automatically');
   assert.ok(/owner authorization/i.test(Cap.routeFor('posting')) && Cap.routeFor('nonsense') === Cap.ACTION_ROUTES.other);
   // A homeowner never gets the team tools or ask_teammate, whatever the persona.
   const names = E.toolsFor(Cap.personaFor('amanda'), homeowner, { canAsk: true }).map((t) => t.name);
