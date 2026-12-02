@@ -133,7 +133,7 @@ check('a correction is drafted (held) with the instruction to correct; a title-c
   const db = fakeDb(t);
   const e = engine('Hi Sam, correction: the $350 check is Bedrock\'s transfer fee; nothing was applied to the owner account.');
   const r = await RB.workBacklogItem(db, { emailId: uid(1), requester: null, deps: { inboxAnswer: e.inboxAnswer, selfReview: false, reeseMailbox: REESE, aiMailboxes: new Set([AMANDA]) } });
-  assert.strictEqual(r.needs_reply.decision, 'outstanding'); assert.ok(/say plainly what the records show/.test(e.seen[0]) && /reply ONCE with what you did/.test(e.seen[0]) && /Bedrock's management transfer fee/.test(e.seen[0]));
+  assert.strictEqual(r.needs_reply.decision, 'outstanding'); assert.ok(/say plainly what the records show/.test(e.seen[0]) && /reply ONCE, SHORT AND PLAIN/.test(e.seen[0]) && /Bedrock's management transfer fee/.test(e.seen[0]));
   assert.strictEqual(t.outbound_email_drafts.length, 1); assert.strictEqual(t.outbound_email_drafts[0].status, 'draft');
   // Title company: outstanding, but held for a person (#697 rule unchanged).
   const tt = base([ask({ sender_email: 'closer@exampletitle.test', classification: 'vendor_general' })]);
