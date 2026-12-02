@@ -521,6 +521,7 @@ const _STAFF_GATE_PUBLIC = [
   // be opened deliberately, not inherit the exemption.
   /^\/card\/[^/]+$/,                        // /card/:slug — the card page itself
   /^\/brand\.css$/,                         // card page stylesheet (tokens only, no data)
+  /^\/js\/chamber-poll\.js$/,               // portal chamber poll schedule (static code, no data; Ed 2026-12-02)
   /^\/api\/bd\/people$/,                    // roster for the BD tab
   /^\/api\/bd\/[a-z0-9_-]+$/,               // one card, public-safe JSON
   /^\/api\/bd\/[a-z0-9_-]+\/card\.vcf$/,    // the vCard download

@@ -796,6 +796,7 @@
 </div>
 </template>
 
+<script src="/js/chamber-poll.js"></script>
 <script>
 'use strict';
 
@@ -1727,8 +1728,9 @@ function renderPortal(ctx) {
   renderTiles(ctx);
 
   // Chamber — surface a live/upcoming board meeting at the top of the portal.
-  checkChamberLive();
-  if (!window._chamberPoll) window._chamberPoll = setInterval(checkChamberLive, 30000);
+  // Ed 2026-12-02: checked only around a meeting (live, or the hour before a scheduled start), paused in a hidden tab,
+  // stopped on an expired session (public/js/chamber-poll.js). Once at load otherwise.
+  if (!window._chamberPoll) window._chamberPoll = window.ChamberPoll.startChamberPoll({ profile: 'banner', fetchState: chamberState, render: renderChamberBanner });
 
   // Footer
   $('footerHoa').textContent = `${ctx.community.hoa_legal_name || ctx.community.name} · administered by Bedrock Association Management`;
@@ -1744,13 +1746,20 @@ function renderPortal(ctx) {
   }
 }
 
-async function checkChamberLive() {
-  const el = document.getElementById('chamberBanner'); if (!el) return;
+async function chamberState() {
   const pid = getStoredPropertyId();
   const qs = pid ? ('?property_id=' + encodeURIComponent(pid)) : '';
+  const r = await fetch('/api/portal/chamber' + qs, { credentials: 'same-origin' });
+  if (!r.ok) return { httpStatus: r.status, error: 'HTTP ' + r.status, qs };
+  const j = await r.json().catch(() => ({}));
+  return { httpStatus: r.status, broadcast: (j && j.broadcast) || null, qs };
+}
+function renderChamberBanner(st) {
+  const el = document.getElementById('chamberBanner'); if (!el) return;
+  const qs = (st && st.qs) || '';
   try {
-    const j = await (await fetch('/api/portal/chamber' + qs, { credentials: 'same-origin' })).json();
-    const b = j && j.broadcast;
+    const b = st && st.broadcast;
+    if (!st || st.error) { el.style.display = 'none'; el.innerHTML = ''; return; }
     if (b && b.status === 'live') {
       el.style.display = '';
       el.innerHTML = `<a href="/portal-chamber.html${qs}" style="display:flex; align-items:center; gap:14px; text-decoration:none; color:#fff; background:#dc2626; border-radius:12px; padding:14px 18px; box-shadow:0 2px 8px rgba(220,38,38,.25);">
@@ -1767,6 +1776,7 @@ async function checkChamberLive() {
     }
   } catch (_) { /* banner is best-effort */ }
 }
+async function checkChamberLive() { renderChamberBanner(await chamberState().catch(() => null)); }
 
 function renderTiles(ctx) {
   const cfg = ctx.community.portal_module_config || {};

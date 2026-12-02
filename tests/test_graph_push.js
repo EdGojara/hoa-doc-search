@@ -369,6 +369,34 @@ check('INGEST FAILURE on a notification schedules a delta reconciliation in 2 mi
   assert.strictEqual(a.g.deltaUrls.length, 1, 'the retry is a delta reconciliation');
 });
 
+// ---- single-runner recovery (Ed 2026-12-02, DB workload rec 4) ----
+check('RECOVERY LEASE: only the lease holder runs the boot pass; a dead holder\'s lease is taken over; a mailbox reconciled in the last 30 min is skipped; a missed notification is still recovered on any instance', async () => {
+  const leases = new Map(); let t = Date.parse('2026-10-04T20:00:00Z');
+  const lease = (holder) => async (job, ttl) => { const cur = leases.get(job); if (!cur || cur.exp < t || cur.holder === holder) { leases.set(job, { holder, exp: t + ttl * 1000 }); return true; } return false; };
+  const release = (holder) => async (job) => { const cur = leases.get(job); if (cur && cur.holder === holder) leases.delete(job); };
+  const inst = (holder, recent = new Set(), over = {}) => deltaPush({ ...over, push: { now: () => t, holder, tryLease: lease(holder), releaseLease: release(holder), recentlyReconciled: async () => recent } });
+  // A holds the lease (its boot pass is running): B boots and reads nothing.
+  leases.set('graph_push_recovery', { holder: 'A', exp: t + 900e3 });
+  const b = inst('B');
+  const rb = await b.p.recover('boot');
+  assert.ok(rb[0] && /another instance holds/.test(rb[0].skipped), 'B skipped the boot pass');
+  assert.strictEqual(b.g.deltaUrls.length, 0, 'no delta read on B');
+  // A dies; its lease expires; B's next recovery takes it over and reconciles.
+  t += 901e3;
+  await b.p.recover('boot');
+  assert.strictEqual(b.g.deltaUrls.length, 1, 'B reconciled after taking over the expired lease');
+  assert.ok(!leases.has('graph_push_recovery'), 'B released the lease when done');
+  // A mailbox another instance reconciled within 30 minutes is skipped.
+  const c = inst('C', new Set([AMANDA]));
+  const rc = await c.p.recover('boot');
+  assert.ok(rc.some((x) => x && x.skipped === 'reconciled in the last 30 minutes')); assert.strictEqual(c.g.deltaUrls.length, 0);
+  // A missed notification is recovered by the instance that receives it, lease or not.
+  leases.set('graph_push_recovery', { holder: 'A', exp: t + 900e3 });
+  const d = inst('D', new Set(), { pages: [{ value: [msg('<lost@x>', '2026-10-04T19:58:00Z')], '@odata.deltaLink': 'https://graph/delta?token=next' }], storeOnIngest: ['<lost@x>'] });
+  const r = await d.p.reconcile(AMANDA, 'missed');
+  assert.ok(r && r.ok === true && r.missing === 1 && r.recovered === 1, `the missed message is recovered: ${JSON.stringify(r)}`);
+});
+
 // ---- integration: push -> the real ingestMailbox ----
 check('INTEGRATION: a valid notification drives the REAL ingestMailbox for the identity mailbox; already-handled mail = 0 model calls, no filing', async () => {
   reset(); seenResult = allSeen();
