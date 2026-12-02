@@ -135,7 +135,7 @@ async function loadReadiness(){
     +'<div class="scroll"><table><tr><th>Association</th><th>Status</th><th class="num">Outstanding</th><th class="num">Print blockers</th></tr>'
     +((p&&p.portfolio&&p.portfolio.summary)||[]).map(a=>{ const st=RDST[a.status]||[a.status,'']; return '<tr><td>'+esc(a.code)+'</td><td><span class="pill '+st[1]+'">'+esc(st[0])+'</span></td><td class="num">'+esc(a.outstanding)+'</td><td class="num">'+esc(a.print_blockers)+'</td></tr>'; }).join('')+'</table></div>'
     +(p&&p.portfolio?rdRows(p.portfolio.rows):'')
-    +'<details'+(edItems.length?' open':'')+'><summary>Needs Ed: '+edItems.length+' decision(s)</summary><div class="scroll"><table><tr><th>Decision</th><th>Due</th><th>Sent to Ed</th></tr>'
+    +'<details'+(edItems.length?' open':'')+'><summary>Decision list for Ed: '+edItems.length+' (not emailed; only READY and runs awaiting approval are sent, one at a time)</summary><div class="scroll"><table><tr><th>Decision</th><th>Due</th><th>Sent to Ed</th></tr>'
     +edItems.map(i=>'<tr><td>'+esc(i.what)+'</td><td>'+esc(i.due||'')+'</td><td>'+(esc8[i.key]?esc(new Date(esc8[i.key]).toLocaleDateString('en-US',{timeZone:'America/Chicago'})):'')+'</td></tr>').join('')+'</table></div></details></div>';
   html+=(d.associations||[]).map(a=>{ const st=RDST[a.status]||[a.status,'']; const b=a.blockers||{};
     return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.name||a.code)+'</span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
