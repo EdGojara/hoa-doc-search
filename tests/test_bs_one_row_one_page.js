@@ -47,8 +47,10 @@ check('monthly statements print without a notes page by default; the statement P
   const r = fs.readFileSync(path.join(__dirname, '..', 'lib/statements/render.js'), 'utf8');
   assert.ok(r.includes('const notesHtml = withNotes && notes.length'));
   const ui = fs.readFileSync(path.join(__dirname, '..', 'public/accounting.html'), 'utf8');
-  assert.ok(ui.includes('/render?format=print&statements=income_budget&funds=active,all'), 'HTML view stays available');
-  assert.ok(ui.includes('render?format=pdf&download=1&') && ui.includes('statements=balance_sheet&as_of=') && ui.includes('statements=income_budget&funds=active,all&period_end='), 'Download PDF for the balance sheet and the income statement vs budget');
+  assert.ok(ui.includes('/render?format=print&statements=income_budget&funds=active&'), 'HTML view stays available');
+  assert.ok(ui.includes('render?format=pdf&download=1&') && ui.includes('statements=balance_sheet&as_of=') && ui.includes('statements=income_budget&funds=active&period_end='), 'Download PDF for the balance sheet and the income statement vs budget');
+  // Ed 2026-12-01: no separate all-funds statement of revenues and expenses; the fund statements are the package.
+  assert.ok(!ui.includes('funds=active,all'), 'no all-funds income statement requested by the Books screen');
   assert.ok((ui.match(/acctDownloadStatementPdf\(/g) || []).length >= 3, 'both buttons wired');
   const api = fs.readFileSync(path.join(__dirname, '..', 'api/financial_statements.js'), 'utf8');
   assert.ok(api.includes("req.query.download ? 'attachment' : 'inline'"), 'download=1 saves the file');

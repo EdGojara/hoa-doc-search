@@ -581,6 +581,8 @@ const CHECKS = [
   'tests/test_ar_aging_reconciliation.js',
   'tests/test_board_financials_gate.js',
   'tests/test_close_controls.js',
+  'tests/test_statement_review.js',
+  'tests/test_ap_check_voided.js',
   'tests/test_subledger_control.js',
   'tests/test_ap_autodraft_standing.js',                          // Emma: cleared drafts of bills awaiting approval (2026-11-28)
   'scripts/check_definer_writers.js',                             // engine-table writers are SECURITY DEFINER (migration 612)
