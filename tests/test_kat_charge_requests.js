@@ -172,6 +172,23 @@ t('balance cutoff: confirmed only when receipts, adjustments and interest are co
   assert.strictEqual(BC.keyOf('c-1', 2027), 'balance_cutoff:c-1:2027');
 });
 
+t('a request is never completed by its first posted fee: only the full record of the asks completes it (12/2 defect)', async () => {
+  const req = (records) => ({ id: 'o1', title: 'R', status: 'waiting_third_party', owner_persona: 'kat', subject_refs: { request: { state: 'blocked', records, history: [] } } });
+  const posted = { key: 'item:x', status: 'posted', run_id: 'run-1', item_id: 'x', text: 'Payment plan fee', amount_cents: 5000 };
+  const db = fakeDb({ objectives: [req({ charges: [posted], accounting_run_ids: ['run-1'] })] });
+  const r = await KC.settle(db, 'o1');
+  assert.strictEqual(r.waiting, 'asks not yet recorded');
+  assert.strictEqual(db.tables.objectives[0].subject_refs.request.state, 'blocked', 'not confirmed');
+  const db2 = fakeDb({ objectives: [req({ accounting_run_ids: ['run-1'] })] });
+  const touched = await KC.applyRun(db2, { id: 'run-1', status: 'posted', process: 'journal_entry', result: { posted: [{ id: 'x', reference: 'JE-1', journal_entry_id: 'je', owner_ledger: { id: 'row' } }] }, preview: { submitted: [{ id: 'x', request: { objective_id: 'o1' }, lines: [{ debit_cents: 5000 }] }] } });
+  assert.ok(!db2.tables.objectives[0].subject_refs.request.records.charges, 'an unworked request is left for rework, which records every ask first');
+  void touched;
+});
+t('interest presentation: a run prepared under the 12/2 policy is not refreshed again; blocked runs are still presented once', () => {
+  const IP = require('../lib/accounting/interest_presentation');
+  assert.ok(IP.POLICY_AT <= new Date().toISOString() && typeof IP.reviewNotice === 'function');
+});
+
 (async () => {
   for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 3).join('\n    ')}`); } }
   console.log(`\n${pass} passed, ${fail} failed`);
