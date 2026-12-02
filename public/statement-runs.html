@@ -40,6 +40,10 @@
   </div>
   <div id="msg" class="msg" role="status" aria-live="polite"></div>
 
+  <h2>Assessment readiness</h2>
+  <div class="bar"><button class="btn ghost" id="rdRefresh">Regenerate the report now</button><span class="k" id="rdAsOf"></span></div>
+  <div id="rd"><div class="k">Loading...</div></div>
+
   <h2>Approval package</h2>
   <div id="pkg"><div class="k">Loading...</div></div>
 
@@ -63,10 +67,11 @@
     <div class="bar">
       <div><label for="rComm">Association</label><select id="rComm"><option value="">Select...</option></select></div>
       <div><label for="rCut">Balance cutoff</label><input id="rCut" type="date"></div>
-      <div><label for="rMode">Kind</label><select id="rMode"><option value="final">Final (for approval)</option><option value="preview">Preview</option></select></div>
+      <div><label for="rMode">Kind</label><select id="rMode"><option value="preview">Sample preview (a few lots)</option><option value="final">Final (owner only)</option></select></div>
+      <div><label for="rCount">Sample lots</label><input id="rCount" type="number" min="1" max="25" value="5" style="width:80px;"></div>
       <button class="btn" id="rGo">Build</button>
     </div>
-    <div class="k">Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A new build replaces an unapproved one.</div>
+    <div class="k">Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A sample preview builds a few lots to validate the path and is never approved. A final run is initiated only by the owner, and only after Kat confirms the balance cutoff and the rate approval is verified; until the server has the licensed OCR-A font it is rendered locally through this same run, then appears here for approval.</div>
   </div>
 </div>
 
@@ -113,6 +118,33 @@ async function loadPackage(){
         +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;">'+release+approve+'</div></div>';
     }).join('');
 }
+// Amanda's consolidated readiness report (stored; regenerated on change, by her oversight sweep, or by the button).
+const RDST={not_ready:['Not ready','bad'],ready_for_authorization:['READY for Ed authorization to generate','ok'],final_run_in_progress:['Final run being generated','warn'],blocked:['Blocked for print','bad'],ready_to_build:['Ready to build','ok'],awaiting_approval:['Built, waiting for approval','warn'],approved:['Approved, to print and mail','ok'],mailed:['Released for mailing','ok'],board_pending:['Waiting on the board','warn'],not_in_cycle:['Not in this mailing',''],not_found:['Not found','bad']};
+function rdRows(rows){ return '<div class="scroll"><table><tr><th>Item</th><th>State</th><th>Responsible</th><th>Blocks</th><th>Due</th><th>Detail</th></tr>'
+  +(rows||[]).map(r=>'<tr><td>'+esc(r.item)+'</td><td><span class="pill '+(r.state==='complete'?'ok':(r.blocks||[]).length?'bad':'warn')+'">'+esc(r.state)+'</span></td><td>'+esc(r.owner)+'</td><td>'+esc((r.blocks||[]).join(', '))+(r.lots!=null?' ('+esc(r.lots)+' lots)':'')+'</td><td>'+esc(r.due||'')+'</td><td>'+esc(r.detail)+((r.related||[]).length?'<div class="k" style="margin-top:4px;">Tracked work: '+r.related.map(o=>esc(o.title)+' ('+esc(String(o.status).replace(/_/g,' '))+', '+esc(o.owner||'')+(o.last_event?'; last: '+esc(o.last_event):'')+')').join('; ')+'</div>':'')+'</td></tr>').join('')+'</table></div>'; }
+async function loadReadiness(){
+  const y=$('year').value;
+  const r=await af('/api/statement-runs/readiness?year='+encodeURIComponent(y)); const d=await r.json().catch(()=>({}));
+  if(!r.ok){ $('rd').innerHTML='<div class="card" style="color:#991b1b;">'+esc(d.error||'Could not load the readiness report')+'</div>'; return; }
+  const p=d.portfolio;
+  if(!p&&!(d.associations||[]).length){ $('rd').innerHTML='<div class="card k">No readiness report yet for '+esc(y)+'. Amanda generates it on her next oversight pass, or press Regenerate.</div>'; $('rdAsOf').textContent=''; return; }
+  $('rdAsOf').textContent=p&&p.generated_at?'Generated '+new Date(p.generated_at).toLocaleString('en-US',{timeZone:'America/Chicago'})+' Central':'';
+  const S=(p&&p.schedule)||{};
+  const edItems=(p&&p.ed_items)||[]; const esc8=(p&&p.escalated)||{};
+  let html='<div class="card"><div class="row"><span class="v">Portfolio</span><span class="k">Print '+esc(S.print_from||'')+' to '+esc(S.print_by||'')+', mail '+esc(S.mail_by||'')+'</span></div>'
+    +'<div class="scroll"><table><tr><th>Association</th><th>Status</th><th class="num">Outstanding</th><th class="num">Print blockers</th></tr>'
+    +((p&&p.portfolio&&p.portfolio.summary)||[]).map(a=>{ const st=RDST[a.status]||[a.status,'']; return '<tr><td>'+esc(a.code)+'</td><td><span class="pill '+st[1]+'">'+esc(st[0])+'</span></td><td class="num">'+esc(a.outstanding)+'</td><td class="num">'+esc(a.print_blockers)+'</td></tr>'; }).join('')+'</table></div>'
+    +(p&&p.portfolio?rdRows(p.portfolio.rows):'')
+    +'<details'+(edItems.length?' open':'')+'><summary>Needs Ed: '+edItems.length+' decision(s)</summary><div class="scroll"><table><tr><th>Decision</th><th>Due</th><th>Sent to Ed</th></tr>'
+    +edItems.map(i=>'<tr><td>'+esc(i.what)+'</td><td>'+esc(i.due||'')+'</td><td>'+(esc8[i.key]?esc(new Date(esc8[i.key]).toLocaleDateString('en-US',{timeZone:'America/Chicago'})):'')+'</td></tr>').join('')+'</table></div></details></div>';
+  html+=(d.associations||[]).map(a=>{ const st=RDST[a.status]||[a.status,'']; const b=a.blockers||{};
+    return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.name||a.code)+'</span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
+      +'<div class="k">Blocks print: '+esc((b.print||[]).join('; ')||'nothing')+'. Blocks mail: '+esc((b.mail||[]).join('; ')||'nothing')+'. Blocks portal: '+esc((b.portal||[]).join('; ')||'nothing')+'.</div>'
+      +'<details><summary>'+esc((a.counts||{}).complete||0)+' complete, '+esc((a.counts||{}).outstanding||0)+' outstanding</summary>'+rdRows(a.rows)+'</details>'
+      +((a.transition||[]).length?'<details><summary>Vantaca transition: '+a.transition.filter(r=>r.state==='complete').length+' of '+a.transition.length+' complete</summary>'+rdRows(a.transition)+'</details>':'')+'</div>'; }).join('');
+  $('rd').innerHTML=html;
+}
+$('rdRefresh').onclick=async()=>{ try{ say('Regenerating...'); await jpost('/api/statement-runs/readiness/refresh?year='+encodeURIComponent($('year').value),{}); say('Report regenerated.'); loadReadiness(); }catch(e){ say(e.message,true); } };
 async function approveRun(id,name){
   if(!confirm('Approve the '+name+' statement run for mailing? This approves exactly this build.')) return;
   try{ await jpost('/api/statement-runs/runs/'+id+'/approve',{}); say('Approved.'); loadPackage(); }catch(e){ say(e.message,true); }
@@ -148,15 +180,15 @@ async function releaseHold(id, restricted){
   }catch(e){ say(e.message,true); }
 }
 $('hAdd').onclick=async()=>{ try{ await jpost('/api/statement-runs/holds',{ community_id:$('community').value, account_number:$('hAcct').value.trim(), fiscal_year:Number($('year').value), reason_category:$('hCat').value, reason:$('hReason').value.trim(), resolution_owner:$('hOwner').value.trim() }); say('Hold recorded.'); $('hAcct').value=''; $('hReason').value=''; loadHolds(); }catch(e){ say(e.message,true); } };
-$('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
-$('reload').onclick=()=>{ loadPackage(); loadHolds(); };
-$('year').onchange=()=>{ loadPackage(); loadHolds(); };
+$('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value, sample_count:Number($('rCount').value)||5 }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
+$('reload').onclick=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
+$('year').onchange=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
 $('community').onchange=loadHolds;
 (async()=>{
   const y=new Date().getFullYear(); $('year').innerHTML=[y+1,y].map(v=>'<option>'+v+'</option>').join('');
   try{ const cfg=await (await fetch('/api/auth/config')).json(); if(cfg&&cfg.enabled&&window.supabase){ _supa=window.supabase.createClient(cfg.supabase_url,cfg.supabase_anon_key); } }catch(_){}
   try{ const r=await af('/api/communities'); const j=await r.json(); _comms=(j.communities||j||[]).filter(Boolean).sort((a,b)=>String(a.name).localeCompare(b.name));
     const opts='<option value="">Select...</option>'+_comms.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''); $('community').innerHTML=opts; $('rComm').innerHTML=opts; }catch(_){}
-  loadPackage();
+  loadReadiness(); loadPackage();
 })();
 </script>
