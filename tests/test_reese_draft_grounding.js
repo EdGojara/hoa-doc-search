@@ -131,7 +131,7 @@ check('the rendered reply is short, plain, grounded, carries no ids, and passes 
   assert.strictEqual(body, 'Hi Sam,\n\nThe resale certificate and closing packet for 100 Example Creek Ln are filed, and the closing is recorded.\nThe $900.00 check (#100001, $450.00 dues and $450.00 working capital) is prepared and with Kat to record.\nThe $350.00 check is Bedrock\'s transfer fee, handled through Bedrock\'s own receipts.');
   assert.deepStrictEqual(CR.draftIssues(body, f), []);
   assert.deepStrictEqual(require('../lib/team/completion_claims').unverifiedClaims(body, f.evidence), []);
-  assert.ok(!/2014/.test(body), "no em-dashes");
+  assert.ok(!/—/.test(body), 'no em-dashes');
 });
 
 // ---- 3. staff-mail rules for every teammate --------------------------------------------------------------------
