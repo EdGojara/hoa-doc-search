@@ -15,7 +15,7 @@ const { createClient } = require('@supabase/supabase-js');
   const [id, mode] = process.argv.slice(2);
   if (!id || !['--dry', '--send'].includes(mode)) { console.error('usage: send_staged_internal_reply.js <draft id> --dry|--send'); process.exit(2); }
   const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
-  const out = await require('../lib/amanda/internal_replies').adoptStagedDraft(supabase, id, { dryRun: mode === '--dry' });
+  const out = await require('../lib/amanda/internal_replies').adoptStagedDraft(supabase, id, { dryRun: mode === '--dry', deps: { initiatedBy: 'claude_code' } });   // a shell run is never an independent teammate send (Ed 2026-12-01 provenance)
   console.log(JSON.stringify(out, null, 2));
   process.exit(['sent', 'would_send'].includes(out.action) ? 0 : 1);
 })().catch((e) => { console.error('FAILED:', e.message); process.exit(1); });
