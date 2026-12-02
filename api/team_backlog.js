@@ -48,7 +48,7 @@ router.post('/drafts/:id/verify-release', async (req, res) => {
   if (!requesterOf(u)) return res.status(403).json({ error: 'staff_only' });
   if (!UUID.test(String(req.params.id || ''))) return res.status(400).json({ error: 'draft_queue_id_required' });
   try {
-    const r = await require('../lib/team/reese_backlog').verifyAndRelease(supabase, { draftId: req.params.id });
+    const r = await require('../lib/team/reese_backlog').verifyAndRelease(supabase, { draftId: req.params.id, deps: { releasedBy: u.email || null } });   // the person who released it
     res.status(r.ok ? 200 : 409).json(r);
   } catch (err) {
     console.error('[team_backlog] verify-release failed:', err.message);

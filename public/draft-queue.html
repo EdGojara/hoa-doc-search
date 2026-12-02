@@ -167,6 +167,7 @@ function renderView(){
   if(d.draft_kind) ctxBits.push(esc(d.draft_kind));
   if(d.status==='draft' && d.disposition) ctxBits.push((d.disposition==='auto_ok'?'✓ handled':'⚠ needs action')+(d.disposition_reason?': '+esc(d.disposition_reason):''));
   if(d.draft_reason) ctxBits.push(esc(d.draft_reason));
+  const backlog = !!(d.policy && d.policy.backlog && d.policy.backlog.held);
   $('view').innerHTML = `
     ${d.status==='sent'?`<div class="sentnote">Sent ${fmtDate(d.sent_at)}${d.sent_from?' from '+esc(d.sent_from):''}.</div>`:''}
     ${d.send_error?`<div class="errnote">Last send attempt failed: ${esc(d.send_error)}</div>`:''}
@@ -194,6 +195,10 @@ function renderView(){
       </div>
     </div>`:''}
     ${atts.length?`<div class="field"><label>Attachments (exactly what Send attaches)</label><div class="atts">${atts.map((a,i)=>`<span class="att">📎 <a href="/api/email-drafts/${encodeURIComponent(d.id)}/attachments/${i}" target="_blank" rel="noopener" title="Open the attached file">${esc(a.name||'file')}</a>${a.size?` · ${Math.round(a.size/1024)} KB`:''}${a.sha256?` · <span title="SHA-256 ${esc(a.sha256)}">${esc(String(a.sha256).slice(0,8))}</span>`:''} · <a href="/api/email-drafts/${encodeURIComponent(d.id)}/attachments/${i}?download=1">download</a></span>`).join('')}</div></div>`:''}
+    ${editable && backlog?`<div class="actions">
+      <button class="btn ghost" onclick="backlogWork()">Work this item again</button>
+      <button class="btn primary" onclick="backlogVerifyRelease()">Verify and release</button>
+    </div><div style="font-size:11.5px;color:var(--muted);margin-top:6px;text-align:right;">Historical mail: released only after Reese's recorded review and Amanda's verification; a reply outside Bedrock is sent by a person with Send.</div>`:''}
     ${editable?`<div class="actions">
       <button class="btn ghost" onclick="toggleForward()">↪ Forward for help</button>
       <button class="btn danger" onclick="discardDraft()">Discard</button>
@@ -301,6 +306,25 @@ async function sendDraft(){
     if(!r.ok) throw new Error(j.message||j.error||'send failed');
     toast(j.scheduled ? (j.message || 'Approved; it goes out shortly') : 'Sent ✓'); current=null; await loadList();
   }catch(e){ toast(e.message,true); const b=$('sendBtn'); if(b) b.disabled=false; }
+}
+// Reese's held replies on historical mail (Ed 2026-12-02), as the signed-in person.
+async function backlogWork(){
+  const emailId = current && (current.inbound_email_id || current.source_email_ref);
+  if(!emailId){ toast('No original message on this draft',true); return; }
+  if(!confirm('Have Reese work the original message again? Her reply stays held.')) return;
+  try{
+    const r = await af('/api/team/backlog/work',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email_id:emailId})});
+    const j = await r.json(); if(!r.ok) throw new Error(j.detail||j.error||'not worked');
+    toast('Reese worked it; the reply is held'); await loadList();
+  }catch(e){ toast(e.message,true); }
+}
+async function backlogVerifyRelease(){
+  if(!confirm('Verify the evidence and release this reply? A reply outside Bedrock stays held for a person.')) return;
+  try{
+    const r = await af('/api/team/backlog/drafts/'+encodeURIComponent(current.id)+'/verify-release',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const j = await r.json(); if(!r.ok) throw new Error(j.detail||(j.unverified||[]).join('; ')||j.error||'not released');
+    toast('Verified and sent'); current=null; await loadList();
+  }catch(e){ toast(e.message,true); }
 }
 async function redraftDraft(){
   const notes = ($('f-notes') && $('f-notes').value.trim()) || '';
