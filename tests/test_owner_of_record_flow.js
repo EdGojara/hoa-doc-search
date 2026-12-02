@@ -122,6 +122,34 @@ t('the action registry: scope owner_of_record_corrections, executed by Reese, ti
   assert.strictEqual(a.targetOf({ set_id: S1 }), S1);
 });
 
+t('listPending: an open request is listed with who is named now and after (a new contact by its planned name), and whether it is current', async () => {
+  // Scar 2026-12-02: the request query left out `scope`, so every request was skipped and Ownership Review showed none.
+  const K = '44444444-4444-4444-8444-444444444444', N = '55555555-5555-4555-8555-555555555555';
+  const tables = {
+    owner_authorizations: [{ id: A1, scope: 'owner_of_record_corrections', subject: 'Owner authorization ABCD1234: owner-of-record correction', summary: 's', status: 'requested',
+      requested_at: '2026-12-01T00:00:00Z', expires_at: '2099-01-01T00:00:00Z', requested_by: 'ai-team:reese', items: [{ correction_id: C1, fingerprint: FP, address: '1 Test Lane' }] }],
+    owner_of_record_corrections: [{ id: C1, operation: 'reassign_tenure_owner', reason: 'r', evidence: { deed_instrument: 'X' }, provenance: null, planned: {
+      before: { ownerships: [{ contact_id: K }], balances: { t: 100 }, ledger: [{}] }, after: { ownerships: [{ contact_id: K, end_date: '2022-03-28' }, { contact_id: N, start_date: '2022-03-29' }], balances: { t: 100 } },
+      writes: [{ table: 'contacts', op: 'insert', id: N, full_name: 'Buyer Person' }, { table: 'homeowner_transactions', op: 'restamp' }] } }],
+    contacts: [{ id: K, full_name: 'Seller Person' }],
+    record_provenance_notes: [{ subject_id: C1, provenance: 'claude_code_direct', note: 'n' }],
+  };
+  const selects = [];
+  const sb = {
+    rpc: async (name) => ({ data: { ok: true, fingerprint: FP, name }, error: null }),
+    from: (tb) => { const q = { select: (cols) => { selects.push([tb, cols]); return q; }, eq: () => q, in: () => q, order: () => q, limit: () => q,
+      then: (res, rej) => Promise.resolve({ data: tables[tb] || [], error: null }).then(res, rej) }; return q; },
+  };
+  const out = await OOR.listPending(sb);
+  assert.strictEqual(out.length, 1, 'the open request is listed');
+  assert.ok(/\bscope\b/.test(selects.find((s) => s[0] === 'owner_authorizations')[1]), 'the request query reads scope');
+  const r = out[0];
+  assert.strictEqual(r.code, 'ABCD1234'); assert.strictEqual(r.current, true);
+  assert.deepStrictEqual(r.lots[0].before.map((x) => x.name), ['Seller Person']);
+  assert.deepStrictEqual(r.lots[0].after.map((x) => x.name), ['Seller Person', 'Buyer Person (new contact)']);
+  assert.strictEqual(r.lots[0].restamps, 1); assert.strictEqual(r.provenance_notes.length, 1);
+});
+
 t('the chat recorder: the scope executes once recorded; one correction or one set per request', async () => {
   assert.ok(REC.SCOPES.includes('owner_of_record_corrections'));
   assert.deepStrictEqual(REC.refsOf('owner_of_record_corrections', [{ set_id: S1 }]), [S1]);
