@@ -87,6 +87,10 @@ async function modelsFor(cid, q) {
     const out = [];
     if (ordered.includes('OPR')) out.push(await M.buildProposedBudgetModel(supabase, { ...args, fund: 'OPR', summary: true }));
     for (const f of ordered) out.push(await M.buildProposedBudgetModel(supabase, { ...args, fund: f }));
+    // Ed 2026-12-02: the summary must agree with the detail (lib/statements/budget_package_check). A disagreement is
+    // printed as a warning on the summary so the package can never reach the board looking clean.
+    const pc = require('../lib/statements/budget_package_check').checkBudgetPackage(out);
+    if (!pc.ok && out[0]) out[0].warnings = [...(out[0].warnings || []), { code: 'summary_detail_mismatch', text: `The summary does not agree with the fund detail (${pc.issues.length} difference${pc.issues.length === 1 ? '' : 's'}: ${pc.issues.slice(0, 3).map((i) => `${i.fund} ${i.row}${i.column ? ` ${i.column}` : ''}`).join('; ')}). Do not distribute until resolved.` }];
     return out;
   }
   const out = [];
