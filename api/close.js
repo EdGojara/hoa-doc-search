@@ -67,6 +67,26 @@ router.post('/:cid/periods/:pid/run', express.json(), async (req, res) => {
   } catch (err) { fail(res, 'run', err); }
 });
 
+// Controlled void-date correction (Ed 2026-12-02, lib/accounting/void_redate): an entry voided by a reversal dated in a
+// later month. GET previews the append-only correction and its GL / owner-ledger effects (read-only); POST has Kat
+// prepare it as a journal-entry run for the owner's approval in her queue. Nothing posts here. OWNER only.
+router.get('/:cid/void-redate/:jeId', async (req, res) => {
+  try { if (!ids(req, res)) return; const u = await requireOwner(req, res); if (!u) return;
+    if (!UUID.test(req.params.jeId || '')) return res.status(400).json({ error: 'bad_id' });
+    const V = require('../lib/accounting/void_redate');
+    const p = V.plan(await V.loadFacts(supabase, { community_id: req.params.cid, journal_entry_id: req.params.jeId }));
+    res.json({ items: p.items.map((i) => ({ id: i.id, posting_date: i.posting_date, description: i.description, lines: i.lines, owner_items: i.owner_items || [] })), effects: p.effects });
+  } catch (err) { fail(res, 'void-redate preview', err); }
+});
+router.post('/:cid/void-redate/:jeId', express.json(), async (req, res) => {
+  try { if (!ids(req, res)) return; const u = await requireOwner(req, res); if (!u) return;
+    if (!UUID.test(req.params.jeId || '')) return res.status(400).json({ error: 'bad_id' });
+    const a = actorOf(u);
+    res.json(await require('../lib/accounting/void_redate').prepare(supabase, { community_id: req.params.cid, journal_entry_id: req.params.jeId,
+      by: { provenance: 'teammate_independent', executor: `kat_void_redate:owner_request:${String(a.name).slice(0, 80)}` } }));
+  } catch (err) { fail(res, 'void-redate prepare', err); }
+});
+
 // POST /:cid/periods/:pid/statement-review   OWNER: Kat's financial statement review for this association and month,
 // on request (Ed 2026-12-02: never scheduled; one association, one period, one review at a time, a bounded read).
 router.post('/:cid/periods/:pid/statement-review', express.json(), async (req, res) => {
