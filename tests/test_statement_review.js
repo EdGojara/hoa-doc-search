@@ -265,11 +265,9 @@ check('readiness: not presented as clean while findings are open; past Kat\'s de
 });
 
 console.log('wiring');
-check('Kat runs the review herself: the close job is part of her monthly accounting and prepares with her own provenance', () => {
+check('the review is never scheduled (Ed 2026-12-02): on request only, and the checklist prepares corrections without posting', () => {
   const sched = fs.readFileSync(path.join(__dirname, '..', 'lib/scheduler.js'), 'utf8');
-  assert.ok(/name: 'kat_close_review',/.test(sched) && !/name: 'kat_close_review',\s*enabledWith/.test(sched), 'off unless named (12/2 incident)');
-  const tick = require('../lib/close/review_tick');
-  assert.deepStrictEqual({ ...tick.KAT_CLOSE_REVIEW }, { provenance: 'teammate_independent', executor: 'kat_close_review' });
+  assert.ok(!/name: 'kat_close_review'/.test(sched) && !/review_tick/.test(sched));
   const svc = fs.readFileSync(path.join(__dirname, '..', 'lib/close/service.js'), 'utf8');
   assert.ok(/prepareCorrections/.test(svc) && !/approveAndPost/.test(svc), 'the checklist prepares corrections and never posts them');
 });
@@ -296,9 +294,9 @@ console.log('two instances (migration 640 claims)');
     assert.ok(a.ready && b.ready);
     for (const i of items) assert.strictEqual(Number(a.mine.has(i.id)) + Number(b.mine.has(i.id)), 1, i.id);
   });
-  check('the scheduler runs Kat\'s close review and monthly accounting on one instance at a time (lease)', () => {
+  check('Kat\'s monthly accounting keeps its single-runner lease', () => {
     const sched = fs.readFileSync(path.join(__dirname, '..', 'lib/scheduler.js'), 'utf8');
-    assert.ok(/name: 'kat_close_review',[\s\S]{0,400}lease: 3600/.test(sched) && /name: 'kat_monthly_accounting',[\s\S]{0,80}lease: 3600/.test(sched) && /scheduler_try_lease/.test(sched));
+    assert.ok(/name: 'kat_monthly_accounting',[\s\S]{0,80}lease: 3600/.test(sched) && /scheduler_try_lease/.test(sched));
   });
   console.log(`\n${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);

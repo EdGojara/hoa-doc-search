@@ -3,7 +3,9 @@
 // ----------------------------------------------------------------------------
 //   GET  /:cid/periods                         months with close status + closed-through
 //   GET  /:cid/periods/:pid                    close record, latest run, results, history
-//   POST /:cid/periods/:pid/run                Kat's cutoff review = the checklist (staff may request it)
+//   POST /:cid/periods/:pid/run                Kat's cutoff review = the checklist (staff may request it);
+//                                              {statement_review:true} (owner) starts the close WITH the review
+//   POST /:cid/periods/:pid/statement-review   OWNER: Kat's financial statement review, one association + period
 //   POST /:cid/periods/:pid/override           {run_id, control_code, reason}  OWNER only
 //   POST /:cid/periods/:pid/accept-warnings    {run_id, control_codes[], note} admin/owner
 //   POST /:cid/periods/:pid/close              {run_id}                         OWNER only, on Kat's review
@@ -55,8 +57,22 @@ router.get('/:cid/periods/:pid', async (req, res) => {
 
 router.post('/:cid/periods/:pid/run', express.json(), async (req, res) => {
   try { if (!ids(req, res)) return; const u = await requireStaff(req, res); if (!u) return;
+    // Starting the month-end close explicitly with the review (owner only): one association, one period, bounded.
+    if (req.body && req.body.statement_review === true) {
+      const a = actorOf(u);
+      if (a.role !== 'owner') return res.status(403).json({ error: 'Only the owner (or Amanda) starts the month-end close with the financial statement review.' });
+      return res.json(await require('../lib/close/statement_review_request').requestReview(supabase, { community_id: req.params.cid, period_id: req.params.pid, requested_by: `close_start:${a.name}` }));
+    }
     res.json(await C.runChecklist(supabase, req.params.cid, req.params.pid, actorOf(u)));
   } catch (err) { fail(res, 'run', err); }
+});
+
+// POST /:cid/periods/:pid/statement-review   OWNER: Kat's financial statement review for this association and month,
+// on request (Ed 2026-12-02: never scheduled; one association, one period, one review at a time, a bounded read).
+router.post('/:cid/periods/:pid/statement-review', express.json(), async (req, res) => {
+  try { if (!ids(req, res)) return; const u = await requireOwner(req, res); if (!u) return;
+    res.json(await require('../lib/close/statement_review_request').requestReview(supabase, { community_id: req.params.cid, period_id: req.params.pid, requested_by: `owner:${actorOf(u).name}` }));
+  } catch (err) { fail(res, 'statement-review', err); }
 });
 
 router.post('/:cid/periods/:pid/override', express.json(), async (req, res) => {
