@@ -111,7 +111,7 @@ async function heldDraft(w, body, { to = 'staffer@bedrocktx.com', records = {} }
 }
 check('release refuses without Reese\'s review, and without Amanda\'s verification; then sends once through the gate', async () => {
   const w = world({ library_documents: [{ id: DOC, title: 'resale certificate: 100 Example Creek Ln' }] });
-  const d = await heldDraft(w, `Hi Sam,\n\nI filed the resale certificate on the lot (document ${DOC}).`, { records: { library_document_ids: [DOC] } });
+  const d = await heldDraft(w, `Hi Sam,\n\nI filed the resale certificate on the lot.`, { records: { library_document_ids: [DOC] } });
   const sent = [];
   const deps = { internalReplies: { handleInternal: async (a) => { sent.push(a); return { action: 'sent' }; } } };
   assert.strictEqual((await RB.releaseBacklogReply(w.db, { draftId: d.id, deps })).error, 'reese_review_required');

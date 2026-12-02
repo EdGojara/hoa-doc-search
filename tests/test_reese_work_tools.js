@@ -92,7 +92,7 @@ function world(extra = {}) {
   const opened = new Map(); const calls = { attach: [], prepare: [], external: [], internal: [], ocr: 0 };
   const deps = {
     reeseMailbox: REESE,
-    attachOrOpen: async (_s, a) => { calls.attach.push(a); if (opened.has(a.subjectKey)) return { obj: { id: opened.get(a.subjectKey), created: false } }; const id = `obj-${opened.size + 1}`; opened.set(a.subjectKey, id); tables.objectives.push({ id, subject_key: a.subjectKey, owner_persona: a.ownerPersona, accountable_persona: a.accountablePersona, status: 'open' }); return { obj: { id, created: true } }; },
+    attachOrOpen: async (_s, a) => { calls.attach.push(a); if (opened.has(a.subjectKey)) return { obj: { id: opened.get(a.subjectKey), created: false } }; const id = `obj-${opened.size + 1}`; opened.set(a.subjectKey, id); tables.objectives.push({ id, subject_key: a.subjectKey, owner_persona: a.ownerPersona, accountable_persona: a.accountablePersona, status: 'open', subject_refs: a.refs || null }); return { obj: { id, created: true } }; },
     readAttachments: async (files) => files.map((f) => ({ name: f.name, kind: 'pdf', text: '', readable: false })),
     pageCount: async () => 9,
     ocr: async () => { calls.ocr++; return 'CLOSING PACKET page text: Pay to the order of Example Creek HOA $900.00; Pay to Bedrock Association Management $350.00'; },
@@ -255,6 +255,10 @@ check('request_kat_accounting opens one tracked item owned by Kat, accountable A
   assert.ok(/posts/.test(w.calls.attach[0].refs.controls));
   const again = await run('request_kat_accounting', w.ctx(), { property_id: P, summary: 'Record check #5001 $900.00 from the packet: seller dues and buyer working capital' });
   assert.strictEqual(again.objective_id, r.objective_id); assert.strictEqual(again.created, false);
+  // A re-run (a resume after a deploy) words the request differently: same receipt, the same item, never a second one.
+  const reworded = await run('request_kat_accounting', w.ctx(), { property_id: P, summary: 'Please record the closing check (dues and working capital split) for this lot', receipt_ids: [SALE] });
+  assert.strictEqual(reworded.objective_id, r.objective_id); assert.strictEqual(reworded.created, false);
+  assert.strictEqual(w.tables.objectives.filter((o) => String(o.subject_key).startsWith(`reese_accounting:${P}:`)).length, 1);
 });
 
 check('track_closing keeps ONE checklist per closing (owner Reese, accountable Amanda) with due dates', async () => {
