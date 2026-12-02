@@ -451,6 +451,16 @@ let _rateLimitLastPrune = Date.now();
 /** Check whether `key` has exceeded `limit` hits within the rolling window.
  *  Returns { allowed: bool, retryAfterSeconds: number }. Increments the
  *  count if allowed (side-effecting on purpose — simpler call sites). */
+// The caller's address for rate limits. Render's edge proxy appends the real client
+// address as the LAST X-Forwarded-For entry (a client can prepend fake entries,
+// never append after Render's), and 'trust proxy' is not set on this app, so req.ip
+// is Render's proxy node: per-IP limits keyed on req.ip spread across proxy nodes
+// and did not hold (found 12/2 in the registration test). (Ed 2026-12-02)
+function _clientIp(req) {
+  const parts = String((req.headers && req.headers['x-forwarded-for']) || '').split(',').map((x) => x.trim()).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : (req.ip || 'unknown');
+}
+
 function _consumeRateLimit(key, limit) {
   const now = Date.now();
   // Periodic prune to prevent unbounded growth (run at most once / 5 min)
@@ -623,7 +633,7 @@ const ACCESS_FIELD_ERRORS = new Set(['name_required', 'address_required', 'accou
 
 router.post('/access-request', express.json({ limit: '8kb' }), async (req, res) => {
   try {
-    const ip = _consumeRateLimit(`access_request:ip:${req.ip || 'unknown'}`, ACCESS_REQUEST_PER_IP);
+    const ip = _consumeRateLimit(`access_request:ip:${_clientIp(req)}`, ACCESS_REQUEST_PER_IP);
     if (!ip.allowed) { res.setHeader('Retry-After', String(ip.retryAfterSeconds)); return res.status(429).json({ error: 'too_many_requests', detail: 'Too many requests from this connection. Please try again later or call (832) 588-2485.' }); }
     const AR = require('../lib/portal/access_request');
     const v = AR.validateRequest(req.body || {});
@@ -643,7 +653,7 @@ router.post('/access-request', express.json({ limit: '8kb' }), async (req, res) 
 
 router.post('/access-request/send-code', express.json({ limit: '2kb' }), async (req, res) => {
   try {
-    const ip = _consumeRateLimit(`access_code:ip:${req.ip || 'unknown'}`, ACCESS_CODE_PER_IP);
+    const ip = _consumeRateLimit(`access_code:ip:${_clientIp(req)}`, ACCESS_CODE_PER_IP);
     if (!ip.allowed) { res.setHeader('Retry-After', String(ip.retryAfterSeconds)); return res.status(429).json({ error: 'too_many_requests' }); }
     const AR = require('../lib/portal/access_request');
     const r = await AR.sendCode(supabase, String((req.body && req.body.request_id) || ''));
@@ -657,7 +667,7 @@ router.post('/access-request/send-code', express.json({ limit: '2kb' }), async (
 
 router.post('/access-request/verify', express.json({ limit: '2kb' }), async (req, res) => {
   try {
-    const ip = _consumeRateLimit(`access_code:ip:${req.ip || 'unknown'}`, ACCESS_CODE_PER_IP);
+    const ip = _consumeRateLimit(`access_code:ip:${_clientIp(req)}`, ACCESS_CODE_PER_IP);
     if (!ip.allowed) { res.setHeader('Retry-After', String(ip.retryAfterSeconds)); return res.status(429).json({ error: 'too_many_requests' }); }
     const AR = require('../lib/portal/access_request');
     const r = await AR.verifyCode(supabase, String((req.body && req.body.request_id) || ''), String((req.body && req.body.code) || ''));
@@ -697,7 +707,7 @@ router.post('/request-link', express.json({ limit: '8kb' }), async (req, res) =>
     // leak which limit fired, but set Retry-After header for legitimate
     // clients that respect it. Log a warn for visibility — if these fire
     // frequently for a real user, the limits are too tight.
-    const ipKey = `ip:${req.ip || 'unknown'}`;
+    const ipKey = `ip:${_clientIp(req)}`;
     const emailKey = `email:${email}`;
     const ipCheck = _consumeRateLimit(ipKey, RATE_LIMIT_PER_IP);
     const emailCheck = _consumeRateLimit(emailKey, RATE_LIMIT_PER_EMAIL);

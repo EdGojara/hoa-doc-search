@@ -406,6 +406,8 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
       const i = portal.indexOf(r); assert.ok(i > 0, r);
       assert.ok(/_consumeRateLimit\(/.test(portal.slice(i, i + 500)), `${r} is rate limited`);
     }
+    assert.ok(/function _clientIp\(req\)[\s\S]{0,400}parts\[parts\.length - 1\]/.test(portal), 'rate limits key on the last X-Forwarded-For entry (Render appends the real client)');
+    assert.ok(!/access_(request|code):ip:\$\{req\.ip/.test(portal), 'no access-request limit keyed on req.ip');
     const login = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-login.html'), 'utf8');
     assert.ok(login.includes('href="/portal-register.html"'));
   });
