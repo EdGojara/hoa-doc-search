@@ -858,9 +858,15 @@ router.get('/connect/portfolio-status', async (req, res) => {
     const key = process.env.STRIPE_SECRET_KEY || '';
     const mode = /^sk_live_/.test(key) ? 'live' : (/^sk_test_/.test(key) ? 'test' : 'unconfigured');
     const { data, error } = await supabase.from('communities')
-      .select('id, name, stripe_connected_account_id, stripe_onboarding_status, portal_active, portal_module_config, is_demo, management_status, financials_active')
+      .select('id, name, stripe_connected_account_id, stripe_onboarding_status, portal_active, portal_module_config, is_demo, management_status, financials_active, gl_cutover_date')
       .order('name');
     if (error) return res.status(500).json({ error: error.message });
+    // Go-live gates per association (lib/payments/go_live.js): read-only, the same
+    // list the readiness report reads from GET /connect/go-live.
+    const GL = require('../lib/payments/go_live');
+    let goLiveInputs = {};
+    try { goLiveInputs = await GL.loadGoLiveInputs(supabase, (data || []).map((c) => c.id)); }
+    catch (e) { console.warn('[payments] go-live inputs failed (gates shown as not done):', e.message); }
     // E1: check each stored account exists IN THIS MODE (cached 2 minutes per
     // account, in parallel; a handful of communities). A sandbox account stored
     // as 'enabled' is not ready under the live key.
@@ -906,6 +912,11 @@ router.get('/connect/portfolio-status', async (req, res) => {
           && c.is_demo !== true
           && c.financials_active !== false
           && !['terminating', 'terminated'].includes(c.management_status || 'active'),
+        // Real, managed associations only (demo, prospects, archived: none).
+        go_live: (c.is_demo === true || c.financials_active === false
+          || ['archived', 'terminating', 'terminated', 'prospect'].includes(c.management_status || 'active')) ? null
+          : GL.goLiveChecklist({ community: c, mode, accountCheck: chk,
+          roles: (goLiveInputs[c.id] || {}).roles || [], verification: (goLiveInputs[c.id] || {}).verification || null }),
       };
     });
     const summary = {
@@ -919,6 +930,21 @@ router.get('/connect/portfolio-status', async (req, res) => {
     res.json({ ok: true, mode, summary, communities });
   } catch (err) {
     console.error('[payments] portfolio status failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// GET /api/payments/connect/go-live[?community_id=]   (staff, read-only)
+// Each managed association's go-live gates in order (lib/payments/go_live.js):
+// live account, KYC, books, fee schedule, balances verified, payments switch,
+// live $1 verification, launch hold. Gate states only; changes nothing.
+router.get('/connect/go-live', async (req, res) => {
+  try {
+    const GL = require('../lib/payments/go_live');
+    const ids = req.query.community_id ? [String(req.query.community_id)] : null;
+    res.json({ ok: true, ...(await GL.goLiveState(supabase, stripeLib, { communityIds: ids })) });
+  } catch (err) {
+    console.error('[payments] go-live state failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });
