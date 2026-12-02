@@ -1,0 +1,71 @@
+{
+  "migration": "636_statement_hold_evidence_release.sql",
+  "summary": "Ed 2026-12-01: a statement mailing hold is released only with evidence that the issue is resolved, validated against the lot (email, audit event, document, applied owner-of-record correction or set, approved transfer, posted accounting run, owner authorization). Counsel, legal, ownership, owner-decision and owner-reserved holds release only on evidence the owner approved (no second approval when it exists). statement_hold_release() is the only release path; the guard allows only Amanda's review fields (assigned_to, follow_up_due, objective_id, last_reviewed_at, reserved_for_owner false->true) on an active hold. Existing holds are unchanged; none is released.",
+  "requires": [
+    "629_statement_runs_holds_and_run_provenance.sql",
+    "626_owner_of_record_corrections.sql",
+    "630_owner_of_record_correction_sets.sql",
+    "631_routine_correspondence_and_provenance.sql"
+  ],
+  "preflight": [
+    {
+      "name": "629 is applied",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'statement_mail_holds' AND relkind = 'r'",
+      "expect": 1
+    },
+    {
+      "name": "no hold is released yet",
+      "sql": "SELECT count(*)::int FROM statement_mail_holds WHERE status = 'released'",
+      "expect": 0
+    },
+    {
+      "name": "the release function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('statement_hold_release', 'statement_hold_evidence_check', 'statement_hold_is_restricted')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "statement_mail_holds: adds reserved_for_owner (default false), assigned_to, follow_up_due, objective_id, last_reviewed_at, release_evidence, release_authorization_id and constraint statement_mail_holds_release_evidence. No existing value changes; no hold is released.",
+    "Adds functions statement_hold_is_restricted, statement_hold_evidence_check and statement_hold_release (service_role only); replaces statement_mail_holds_guard (releases only through statement_hold_release)."
+  ],
+  "objects": {
+    "added": [
+      "column:statement_mail_holds.assigned_to",
+      "column:statement_mail_holds.follow_up_due",
+      "column:statement_mail_holds.last_reviewed_at",
+      "column:statement_mail_holds.objective_id",
+      "column:statement_mail_holds.release_authorization_id",
+      "column:statement_mail_holds.release_evidence",
+      "column:statement_mail_holds.reserved_for_owner",
+      "constraint:statement_mail_holds.statement_mail_holds_release_evidence",
+      "function:statement_hold_evidence_check",
+      "function:statement_hold_is_restricted",
+      "function:statement_hold_release"
+    ],
+    "changed": [
+      "function:statement_mail_holds_guard"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "statement_mail_holds": 0
+  },
+  "protected": [
+    {
+      "table": "statement_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the release function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('statement_hold_release', 'statement_hold_evidence_check', 'statement_hold_is_restricted')",
+      "expect": 3
+    },
+    {
+      "name": "no hold was released or reserved by the migration",
+      "sql": "SELECT count(*)::int FROM statement_mail_holds WHERE status = 'released' OR reserved_for_owner",
+      "expect": 0
+    }
+  ]
+}
