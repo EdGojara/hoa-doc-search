@@ -59,7 +59,7 @@ function fakeDb(tables) {
   return { from, log, tables, storage: { from: () => ({ upload: async () => ({ error: null }), download: async () => ({ data: { arrayBuffer: async () => Buffer.from('x') }, error: null }) }) } };
 }
 
-const backlogRow = (o = {}) => ({ id: M, mailbox: REESE, direction: 'inbound', sender_email: 'staffer@bedrocktx.com', sender_name: 'Sam Staffer', classification: 'internal', community_id: C, subject: 'Closing for 100 Example Creek Ln',
+const backlogRow = (o = {}) => ({ id: M, mailbox: REESE, direction: 'inbound', sender_email: 'staffer@bedrocktx.com', sender_name: 'Sam Staffer', classification: 'internal', community_id: C, subject: 'Closing for 100 Example Creek Ln', body_full: 'Please add the resale certificate to this account and apply the checks.', received_at: '2099-01-15T15:00:00Z', conversation_id: 'conv-1',
   internet_message_id: '<backlog-1@example.test>', recipients: [REESE], extracted: { recipients: { to: [{ address: REESE }], cc: [{ address: 'amandaalbright@bedrocktx.com' }] }, backlog_review: { connected_at: '2099-01-20T00:00:00Z', at: '2099-01-20T00:00:00Z', reason: 'before connect' } }, ...o });
 function world(extra = {}) {
   const tables = { email_messages: [backlogRow()], outbound_email_drafts: [], objectives: [], objective_events: [], audit_events: [], library_documents: [], homeowner_check_receipts: [], home_sales: [], ownership_change_proposals: [],

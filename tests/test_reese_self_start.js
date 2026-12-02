@@ -33,7 +33,7 @@ function fakeDb(tables, { lease = true } = {}) {
     };
     const q = { select() { return q; }, order() { return q; }, limit(n) { st.lim = n; return q; }, contains() { return q; },
       eq(k, v) { st.f.push([k, 'eq', v]); return q; }, neq() { return q; }, is(k) { st.f.push([k, 'is']); return q; }, in(k, v) { st.f.push([k, 'in', v]); return q; },
-      like(k, v) { st.f.push([k, 'like', v]); return q; }, lte(k, v) { st.f.push([k, 'lte', v]); return q; }, gte() { return q; },
+      like(k, v) { st.f.push([k, 'like', v]); return q; }, ilike(k, v) { st.f.push([k, 'like', v]); return q; }, lte(k, v) { st.f.push([k, 'lte', v]); return q; }, gte() { return q; },
       insert(row) { st.op = 'insert'; st.row = row; return q; }, update(p) { st.op = 'update'; st.patch = p; return q; },
       single() { return Promise.resolve(exec(true)); }, maybeSingle() { return Promise.resolve(exec(true)); }, then(res, rej) { return Promise.resolve(exec(false)).then(res, rej); } };
     return q;
@@ -97,13 +97,15 @@ check('the order: stale-check closings (oldest void first), then backlog by prio
       { id: uid(2), community_id: C, property_id: P1, check_number: '7001', check_date: '2098-08-01', status: 'matched', front_document_id: uid(901), extracted: { source: 'closing_packet' } },
       { id: uid(3), community_id: C, property_id: P1, check_number: '7003', check_date: '2099-01-20', status: 'scanned', front_document_id: uid(903), extracted: { source: 'closing_packet' } },
     ],
-    library_documents: [901, 902, 903].map((n, i) => ({ id: uid(n), community_id: C, uploaded_at: '2098-08-02', extraction_notes: JSON.stringify({ kind: 'closing_packet', property_id: [P1, P2, P1][i], closing_date: '2098-08-01' }) })),
+    library_documents: [901, 902, 903].map((n, i) => ({ id: uid(n), community_id: C, uploaded_at: '2098-08-02', extraction_notes: JSON.stringify({ kind: 'closing_packet', property_id: [P1, P2, P1][i], closing_date: '2098-08-01',
+      checks: [[{ check_number: '7001', amount_cents: 90000, check_date: '2098-08-01', payee: 'Example Creek HOA', classification: 'ASSOCIATION_PAYMENT' }], [{ check_number: '7002', amount_cents: 45000, check_date: '2098-09-10', payee: 'Example Creek HOA', classification: 'ASSOCIATION_PAYMENT' }], [{ check_number: '7003', amount_cents: 30000, check_date: '2099-01-20', payee: 'Example Creek HOA', classification: 'ASSOCIATION_PAYMENT' }]][i] }) })),
     properties: [{ id: P1, street_address: '1 Example Way', community_id: C, trusted_account_number: '9900000001', communities: { name: 'Example Creek' } }, { id: P2, street_address: '2 Example Way', community_id: C, trusted_account_number: '9900000002', communities: { name: 'Example Creek' } }],
     home_sales: [],
   } });
   t.objectives[3].priority = 'high';
   const db = fakeDb(t);
   const refreshClosing = async (_s, { propertyId }) => ({ objective_id: `closing-${propertyId === P1 ? 'one' : 'two'}` });
+  t.objectives.push({ id: 'closing-one', subject_key: `closing:${P1}:2098-08-01`, owner_persona: 'reese', status: 'open', subject_refs: {} }, { id: 'closing-two', subject_key: `closing:${P2}:2098-08-01`, owner_persona: 'reese', status: 'open', subject_refs: {} });
   const stale = await RB.staleCheckClosings(db, { now: new Date('2099-01-25T12:00:00Z'), deps: { refreshClosing } });
   assert.deepStrictEqual(stale.map((s) => [s.objective_id, s.void_on]), [['closing-one', '2098-10-30'], ['closing-two', '2098-12-09']], 'only checks past void, oldest void first, resolved by lot identity');
   assert.ok(stale.every((s) => s.lot && s.lot.account_number && s.lot.community_id && s.lot.property_id));
@@ -111,7 +113,9 @@ check('the order: stale-check closings (oldest void first), then backlog by prio
   assert.strictEqual(backlog[0].email_id, t.objectives[3].subject_refs.email_id, 'a high-priority item comes first');
   assert.ok(backlog.slice(1).every((b, i, arr) => i === 0 || b.rank[1] >= arr[i - 1].rank[1]), 'attachments before none');
   const order = RB.selfStartOrder(stale, backlog, 5);
-  assert.deepStrictEqual(order.map((o) => o.kind), ['stale_check', 'stale_check', 'backlog', 'backlog', 'backlog']);
+  assert.deepStrictEqual(order.map((o) => o.kind), ['backlog', 'stale_check', 'stale_check', 'backlog', 'backlog'], 'the high-priority assignment first, then stale checks, then the rest');
+  assert.strictEqual(order[0].email_id, t.objectives[3].subject_refs.email_id);
+  assert.ok(t.audit_events.some((e) => e.action === 'closing.check_status_verified' && e.actor_persona === 'reese'), 'each check\'s rung is recorded');
 });
 
 check('a stale-check closing is reviewed once per void date', async () => {
@@ -124,7 +128,7 @@ check('a stale-check closing is reviewed once per void date', async () => {
   await RB.selfStart(db, { deps: { ...deps, refreshClosing: async () => ({ objective_id: 'closing-one' }) }, leased: true });
   assert.strictEqual(ran.length, 0, 'no receipts in this world');
   t.homeowner_check_receipts.push({ id: uid(2), community_id: C, property_id: P1, check_number: '7001', check_date: '2098-08-01', status: 'scanned', front_document_id: uid(901), extracted: { source: 'closing_packet' } });
-  t.library_documents = [{ id: uid(901), community_id: C, extraction_notes: JSON.stringify({ kind: 'closing_packet', property_id: P1, closing_date: '2098-08-01' }) }];
+  t.library_documents = [{ id: uid(901), community_id: C, extraction_notes: JSON.stringify({ kind: 'closing_packet', property_id: P1, closing_date: '2098-08-01', checks: [{ check_number: '7001', amount_cents: 90000, check_date: '2098-08-01', payee: 'Example Creek HOA', classification: 'ASSOCIATION_PAYMENT' }] }) }];
   t.properties = [{ id: P1, street_address: '1 Example Way', community_id: C, trusted_account_number: '9900000001', communities: { name: 'Example Creek' } }];
   t.home_sales = [];
   await RB.selfStart(db, { now: new Date('2099-01-25T12:00:00Z'), deps: { ...deps, refreshClosing: async () => ({ objective_id: 'closing-one' }) }, leased: true });
