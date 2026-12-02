@@ -820,6 +820,16 @@ $('refreshBtn').addEventListener('click', (e) => { e.preventDefault(); loadQueue
 // ----------------------------------------------------------------------------
 function oorPeople(list) { return (list || []).map((o) => escapeHtml(o.name) + (o.start_date ? ' from ' + fmtDay(o.start_date) : '') + (o.end_date ? ' to ' + fmtDay(o.end_date) : '')).join('; ') || '(nobody)'; }
 function oorMoney(b) { const v = Object.values(b || {}); return v.length ? v.map((c) => pkgMoney(c)).join(', ') : 'no ledger rows'; }
+function oorOwners(list) { return (list || []).length ? list.map((b) => pkgMoney(b.cents) + (b.owners ? ' (' + escapeHtml(b.owners) + ')' : '')).join(', ') : '$0.00 (no rows in the ledger)'; }
+// Every owner-ledger row on the lot: the ledger of record, and superseded history (a reverted import) marked as not in the ledger.
+function oorLedger(l) {
+  const rows = l.ledger || [];
+  if (!rows.length) return '<div style="font-size:12px;color:var(--ink-faint)">No owner-ledger rows on this lot.</div>';
+  const tr = rows.map((r) => '<tr style="' + (r.in_ledger ? '' : 'color:var(--ink-faint)') + '"><td>' + fmtDay(r.date) + '</td><td>' + escapeHtml(r.description || '') + '</td><td style="text-align:right">' + pkgMoney(r.amount_cents) + '</td><td>'
+    + (r.in_ledger ? 'in the ledger' + (r.owner_after ? ', ' + escapeHtml(r.owner_after) + ' after' : '') : 'not in the ledger (' + escapeHtml(r.batch) + ')') + '</td></tr>').join('');
+  return '<details style="font-size:12px;margin-top:4px"><summary>All ' + rows.length + ' owner-ledger row' + (rows.length === 1 ? '' : 's') + ' on this lot (' + (rows.length - l.history_rows) + ' in the ledger, ' + l.history_rows + ' superseded history)</summary>'
+    + '<table style="width:100%;border-collapse:collapse;font-size:12px"><tbody>' + tr + '</tbody></table></details>';
+}
 function oorEvidence(e) { e = e || {}; return ['deed_instrument', 'deed_date', 'appraisal_record', 'resale_certificate', 'county_roll'].filter((k) => e[k]).map((k) => escapeHtml(k.replace(/_/g, ' ') + ': ' + e[k])).join('<br>'); }
 async function loadOwnerOfRecord() {
   const box = $('oorSection');
@@ -836,7 +846,8 @@ async function loadOwnerOfRecord() {
       + (r.code ? ' <span class="badge pending">request ' + escapeHtml(r.code) + '</span>' : '') + '</div>'
       + r.lots.map((l) => '<div style="font-size:13px;margin:6px 0 0 0"><div>' + escapeHtml(l.address || '') + '</div>'
         + '<div>Now: ' + oorPeople(l.before) + '</div><div>After: ' + oorPeople(l.after) + '</div>'
-        + '<div style="font-size:12px;color:var(--ink-faint)">Balance ' + oorMoney(l.balances_before) + ' before and ' + oorMoney(l.balances_after) + ' after; ' + l.ledger_rows + ' ledger row' + (l.ledger_rows === 1 ? '' : 's') + ' unchanged' + (l.restamps ? ', ' + l.restamps + ' row stamped to its own owner period' : '') + '</div>'
+        + '<div style="font-size:12px">Balance before: ' + oorOwners(l.balance_owners_before) + '. After: ' + oorOwners(l.balance_owners_after) + '. ' + l.ledger_rows + ' ledger row' + (l.ledger_rows === 1 ? '' : 's') + ' unchanged' + (l.restamps ? ', ' + l.restamps + ' row stamped to its own owner period' : '') + '.</div>'
+        + oorLedger(l)
         + '<div style="font-size:12px;color:var(--ink-faint)">' + escapeHtml(l.reason || '') + '</div><div style="font-size:12px;color:var(--ink-faint)">' + oorEvidence(l.evidence) + '</div></div>').join('')
       + (r.provenance_notes.length ? '<div style="font-size:11.5px;color:var(--ink-faint);margin-top:4px">Prepared by a Claude Code session (not production Reese).</div>' : '')
       + (r.current ? '<div class="actions" style="margin-top:8px"><button class="primary-btn" data-oor-approve="' + escapeHtml(r.id) + '" data-fp="' + escapeHtml(r.fingerprint) + '">Approve and apply</button> <span class="oor-out" style="font-size:12.5px"></span></div>'
