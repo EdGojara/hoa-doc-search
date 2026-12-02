@@ -58,6 +58,7 @@ function world({ start = '2088-02-21' } = {}) {
     ownerOfRecord: { propose: async () => { calls.propose++; return { id: 'corr' }; }, requestApproval: async () => ({ id: 'a', code: 'X' }) },
     audit: async (row) => { tables.audit_events.push(row); return 'ae'; },
     runWorkTool: async (name, _c, input) => { calls.tools.push([name, input]); return { ok: true, revoked: [], kept: [] }; },
+    postCorrection: { updateOwnerContact: async (_s, a) => { calls.contact = a; return { ok: true, contact_id: 'k-new', result: { mailing_change: 'teammate_change', letters_flagged: 0 } }; }, flagResidencies: async () => [{ id: 'res-1', residency_type: 'renter' }], payorDraft: async () => ({ line: ',"0001",NEW OWNER,,,,,,,,"020",,,,,,', lockbox_verified: true }), statementPreview: async (_s, a) => { calls.preview = a; return { ok: true, run_id: 'run-1' }; } },
   };
   return { db, tables, calls, deps };
 }
@@ -79,8 +80,23 @@ check('a recorded start that differs from the effective date takes the transfer 
   // Approved by the owner -> the follow-through, without a Vantaca item (the transfer moved it).
   w.tables.ownership_change_proposals[0].status = 'approved';
   const f = await HC.runRequest(w.db, o.objective_id, { deps: w.deps });
-  assert.ok(f.done.includes('portal_access') && f.done.includes('kat_balance') && f.done.includes('amanda_verification'));
+  assert.ok(f.done.includes('portal_access') && f.done.includes('kat_balance') && f.done.includes('amanda_verification') && f.done.includes('contact_details'));
+  assert.deepStrictEqual([w.calls.contact.basisKind, w.calls.contact.basisId], ['ownership_transfer', PROP]);
   assert.ok(!f.done.includes('vantaca_reference'));
+});
+
+check('when the owner names the revoke and the request carries the recorded deed, Reese revokes before the approval, once (also on a request already waiting)', async () => {
+  const w = world();
+  const o = await HC.openRequest(w.db, request({ instruction: 'Approved. Verify the identity of the existing portal account holder and revoke any former-owner access to this property (synthetic).' }), { deps: w.deps });
+  // A request already waiting for the owner (approval requested earlier, before this step existed).
+  const obj = w.tables.objectives.find((x) => x.id === o.objective_id);
+  obj.subject_refs.steps = { proposed: { path: 'transfer', proposal_id: PROP }, approval_requested: { code: 'ABCD1234', authorization_id: 'a' } };
+  w.tables.ownership_change_proposals.push({ id: PROP, property_id: P, status: 'pending' });
+  const r = await HC.runRequest(w.db, o.objective_id, { deps: w.deps });
+  assert.strictEqual(r.stage, 'awaiting_owner');
+  assert.deepStrictEqual(w.calls.tools, [['revoke_former_owner_access', { property_id: P, instruction_objective_id: o.objective_id }]]);
+  await HC.runRequest(w.db, o.objective_id, { deps: w.deps });
+  assert.strictEqual(w.calls.tools.length, 1, 'once');
 });
 
 check('an unrecorded start keeps the 626 owner-of-record correction', async () => {

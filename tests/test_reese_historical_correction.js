@@ -56,6 +56,7 @@ function world() {
     },
     audit: async (row) => { require('../lib/audit/record_event').buildAiAuditEvent((({ provenance, ...r }) => r)(row)); tables.audit_events.push(row); return `ae-${tables.audit_events.length}`; },
     runWorkTool: async (name, _ctx, input) => { calls.tools.push([name, input]); return { ok: true, revoked: [{ portal_user_id: 'u-former' }], kept: [] }; },
+    postCorrection: { updateOwnerContact: async (_s, a) => { calls.contact = a; return { ok: true, contact_id: 'k-new', result: { mailing_change: 'teammate_change', letters_flagged: 0 } }; }, flagResidencies: async () => [{ id: 'res-1', residency_type: 'renter' }], payorDraft: async () => ({ line: ',"0001",NEW OWNER,,,,,,,,"020",,,,,,', lockbox_verified: true }), statementPreview: async (_s, a) => { calls.preview = a; return { ok: true, run_id: 'run-1' }; } },
   };
   return { db, tables, calls, deps };
 }
@@ -92,7 +93,11 @@ check('after the owner approved and the correction is applied: revoke former-own
   await HC.runRequest(w.db, o.objective_id, { deps: w.deps });
   w.tables.owner_of_record_corrections[0].status = 'applied';
   const r = await HC.runRequest(w.db, o.objective_id, { deps: w.deps });
-  assert.deepStrictEqual(r.done, ['portal_access', 'kat_balance', 'contact_and_mailing', 'vantaca_reference', 'payor_and_statement', 'amanda_verification']);
+  assert.deepStrictEqual(r.done, ['portal_access', 'kat_balance', 'contact_details', 'residency_review', 'payor_review', 'vantaca_reference', 'amanda_verification']);
+  assert.deepStrictEqual([w.calls.contact.basisKind, w.calls.contact.updates.email, w.calls.contact.updates.preferences.billing], ['owner_of_record_correction', 'alex@example.test', 'paper']);
+  assert.ok(w.calls.preview && w.calls.preview.communityId === C, 'a statement preview through the statement runs');
+  const payor = w.tables.objectives.find((x) => x.subject_key.endsWith(':payor_review'));
+  assert.ok(payor, 'the payor row is a draft on an owned item, never sent');
   assert.deepStrictEqual(w.calls.tools, [['revoke_former_owner_access', { property_id: P }]]);
   const items = w.tables.objectives.filter((x) => x.subject_key.includes(':kat_balance') || x.subject_key.includes(':amanda_verification'));
   assert.deepStrictEqual(items.map((x) => x.owner_persona).sort(), ['amanda', 'kat']);
