@@ -436,6 +436,7 @@ const CHECKS = [
   'tests/sql/469_apply_one_e2e.mjs',
   'tests/sql/631_apply_one_e2e.mjs',
   'tests/sql/640_apply_one_e2e.mjs',
+  'tests/sql/642_apply_one_e2e.mjs',
   'tests/sql/473_apply_one_e2e.mjs',
   'tests/sql/474_apply_one_e2e.mjs',
   'tests/sql/475_apply_one_e2e.mjs',
