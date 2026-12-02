@@ -29,6 +29,11 @@
   .meta b{color:var(--navy);font-weight:600;}
   .empty{color:var(--muted);text-align:center;padding:48px 10px;}
   .count{font-size:12.5px;color:var(--muted);}
+  .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;}
+  .acts button{font:inherit;font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:8px;border:1px solid var(--navy);background:var(--navy);color:#fff;cursor:pointer;}
+  .acts button.ghost{background:transparent;color:var(--navy);}
+  .acts button:disabled{opacity:.5;cursor:default;}
+  .actnote{font-size:12px;color:var(--muted);margin-top:6px;}
 </style>
 </head>
 <body>
@@ -43,8 +48,12 @@
   <div id="list"><div class="empty">Loading…</div></div>
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script>
 const $ = (id) => document.getElementById(id);
+// The signed-in person's own session: the buttons act as that person (Ed 2026-12-02).
+let af = (u,o)=>fetch(u,o);
+(async function authBoot(){ try{ const cfg = await (await fetch('/api/auth/config')).json(); if(cfg && cfg.enabled && window.supabase){ const supa = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key); af = async (u,o)=>{ o=o||{}; const h=Object.assign({},o.headers||{}); try{ const s=(await supa.auth.getSession()).data.session; if(s&&s.access_token) h.Authorization='Bearer '+s.access_token; }catch(_){} return fetch(u,Object.assign({},o,{headers:h})); }; } }catch(_){} })();
 const esc = (s) => String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
 const ago = (d) => { if(!d) return ''; const h=Math.round((Date.now()-new Date(d).getTime())/3600000); if(h<1) return 'just now'; if(h<48) return h+'h ago'; return Math.round(h/24)+'d ago'; };
 const due = (d) => { if(!d) return ''; const h=Math.round((new Date(d).getTime()-Date.now())/3600000); if(h<0) return `overdue ${Math.round(-h/24)||1}d`; if(h<48) return `due ${h}h`; return `due ${Math.round(h/24)}d`; };
@@ -74,7 +83,40 @@ function card(o){
       <span><b>Last activity:</b> ${ago(o.last_activity_at)}</span>
       ${o.resident_email?`<span>${esc(o.resident_email)}</span>`:''}
     </div>
+    ${backlogActions(o)}
   </div>`;
+}
+// Reese's historical (backlog) mail: work it now, or verify and release her held reply (Ed 2026-12-02).
+function backlogActions(o){
+  const r = o.subject_refs || {};
+  if(r.held_kind !== 'backlog' || o.owner_persona !== 'reese' || !r.email_id) return '';
+  const run = r.backlog_run || {};
+  const draft = run.draft_queue_id || r.draft_queue_id || '';
+  return `<div class="acts">
+      <button onclick="workItem(this,'${esc(r.email_id)}')" ${run.status==='running'?'disabled':''}>${run.status==='done'?'Work this item again':'Work this item'}</button>
+      ${draft?`<button class="ghost" onclick="verifyRelease(this,'${esc(draft)}')">Verify and release</button>`:''}
+    </div><div class="actnote" id="note-${esc(o.id)}">${run.status?`Last run: ${esc(run.status)}${run.finished_at?' '+ago(run.finished_at):''}.`:''} Replies on historical mail stay held until Reese reviews and Amanda verifies; a reply outside Bedrock always waits for a person.</div>`;
+}
+async function workItem(btn, emailId){
+  if(!confirm('Have Reese work this message now? Her reply will be held, not sent.')) return;
+  btn.disabled = true; const t = btn.textContent; btn.textContent = 'Working…';
+  try{
+    const r = await af('/api/team/backlog/work',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email_id:emailId})});
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.detail||j.error||'not worked');
+    alert(j.draft_queue_id ? 'Reese worked it. Her reply is held in the Draft Queue for review.' : 'Reese worked it. No reply was drafted.');
+    load();
+  }catch(e){ alert('Not worked: '+e.message); btn.disabled=false; btn.textContent=t; }
+}
+async function verifyRelease(btn, draftId){
+  if(!confirm('Verify the evidence and release this held reply? A reply outside Bedrock stays held for a person.')) return;
+  btn.disabled = true;
+  try{
+    const r = await af('/api/team/backlog/drafts/'+encodeURIComponent(draftId)+'/verify-release',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+    const j = await r.json();
+    if(!r.ok) throw new Error(j.detail||(j.unverified||[]).join('; ')||j.error||'not released');
+    alert('Verified and sent.'); load();
+  }catch(e){ alert('Not released: '+e.message); btn.disabled=false; }
 }
 load();
 </script>
