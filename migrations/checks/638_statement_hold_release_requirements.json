@@ -1,0 +1,98 @@
+{
+  "migration": "638_statement_hold_release_requirements.sql",
+  "summary": "Ed 2026-12-01 (the Sanchez properties): database-level release conditions. statement_hold_requirements holds a per-hold set of required evidence (types, exact record, contact, field, teammate). statement_hold_release() is replaced: a hold with requirements releases only when every requirement is satisfied by evidence validated against that lot (re-checked at release) or waived by the owner, AND the release is the owner's own authorization. Requirements are added, satisfied (validated) and waived (owner only) through functions; never deleted or edited. No existing hold changes.",
+  "requires": [
+    "636_statement_hold_evidence_release.sql"
+  ],
+  "preflight": [
+    {
+      "name": "636 is applied",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('statement_hold_release', 'statement_hold_evidence_check')",
+      "expect": 2
+    },
+    {
+      "name": "the requirements table does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'statement_hold_requirements' AND relkind = 'r'",
+      "expect": 0
+    },
+    {
+      "name": "no hold is released yet",
+      "sql": "SELECT count(*)::int FROM statement_mail_holds WHERE status = 'released'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds table statement_hold_requirements (RLS on; service_role SELECT; written only by its functions; never deleted) with its guard trigger.",
+    "Adds functions statement_hold_requirement_check, statement_hold_requirement_add, statement_hold_requirement_satisfy, statement_hold_requirement_waive (owner only), statement_hold_requirements_guard; replaces statement_hold_release (requirements enforced). No hold changes."
+  ],
+  "objects": {
+    "added": [
+      "column:statement_hold_requirements.created_at",
+      "column:statement_hold_requirements.created_by",
+      "column:statement_hold_requirements.created_provenance",
+      "column:statement_hold_requirements.hold_id",
+      "column:statement_hold_requirements.id",
+      "column:statement_hold_requirements.label",
+      "column:statement_hold_requirements.satisfied_at",
+      "column:statement_hold_requirements.satisfied_by",
+      "column:statement_hold_requirements.satisfied_evidence",
+      "column:statement_hold_requirements.satisfied_provenance",
+      "column:statement_hold_requirements.spec",
+      "column:statement_hold_requirements.status",
+      "column:statement_hold_requirements.waived_at",
+      "column:statement_hold_requirements.waived_by_user_id",
+      "column:statement_hold_requirements.waived_reason",
+      "constraint:statement_hold_requirements.statement_hold_requirements_actor_shape",
+      "constraint:statement_hold_requirements.statement_hold_requirements_hold_id_fkey",
+      "constraint:statement_hold_requirements.statement_hold_requirements_label_check",
+      "constraint:statement_hold_requirements.statement_hold_requirements_pkey",
+      "constraint:statement_hold_requirements.statement_hold_requirements_satisfied_shape",
+      "constraint:statement_hold_requirements.statement_hold_requirements_spec_check",
+      "constraint:statement_hold_requirements.statement_hold_requirements_status_check",
+      "constraint:statement_hold_requirements.statement_hold_requirements_waived_shape",
+      "function:statement_hold_requirement_add",
+      "function:statement_hold_requirement_check",
+      "function:statement_hold_requirement_satisfy",
+      "function:statement_hold_requirement_waive",
+      "function:statement_hold_requirements_guard",
+      "index:idx_statement_hold_requirements_hold",
+      "index:statement_hold_requirements_pkey",
+      "table:statement_hold_requirements",
+      "trigger:statement_hold_requirements.trg_statement_hold_requirements_guard"
+    ],
+    "changed": [
+      "function:statement_hold_release"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "statement_mail_holds": 0
+  },
+  "protected": [
+    {
+      "table": "statement_mail_holds",
+      "order_by": "id"
+    },
+    {
+      "table": "statement_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the requirements table exists with RLS on",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'statement_hold_requirements' AND relkind = 'r' AND relrowsecurity",
+      "expect": 1
+    },
+    {
+      "name": "the guard and functions exist",
+      "sql": "SELECT ((SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_statement_hold_requirements_guard' AND tgenabled = 'O') + (SELECT count(*) FROM pg_proc WHERE proname IN ('statement_hold_requirement_check', 'statement_hold_requirement_add', 'statement_hold_requirement_satisfy', 'statement_hold_requirement_waive')))::int",
+      "expect": 5
+    },
+    {
+      "name": "no requirement exists yet and no hold was released",
+      "sql": "SELECT ((SELECT count(*) FROM statement_hold_requirements) + (SELECT count(*) FROM statement_mail_holds WHERE status = 'released'))::int",
+      "expect": 0
+    }
+  ]
+}
