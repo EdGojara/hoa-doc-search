@@ -433,6 +433,7 @@ const CHECKS = [
   'tests/test_migrations_superseded.js',   // Superseded migrations are never pending or applied (2026-11-28)
   'tests/sql/469_apply_one_e2e.mjs',
   'tests/sql/631_apply_one_e2e.mjs',
+  'tests/sql/640_apply_one_e2e.mjs',
   'tests/sql/473_apply_one_e2e.mjs',
   'tests/sql/474_apply_one_e2e.mjs',
   'tests/sql/475_apply_one_e2e.mjs',

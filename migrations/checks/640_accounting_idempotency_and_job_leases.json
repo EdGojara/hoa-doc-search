@@ -1,0 +1,82 @@
+{
+  "migration": "640_accounting_idempotency_and_job_leases.sql",
+  "summary": "Ed 2026-12-01: durable concurrency and idempotency for Kat's accounting. A Kat journal-entry item posts at most one GL entry (unique KATJE source reference); an item is prepared at most once (accounting_run_item_claims, primary key on community, process and item, with its period and content hash); a scheduled job runs on one instance at a time (scheduler_job_leases with scheduler_try_lease / scheduler_release_lease, expiring). Changes no journal entry, run or balance.",
+  "requires": [
+    "510_accounting_runs.sql",
+    "522_accounting_run_followups.sql"
+  ],
+  "preflight": [
+    {
+      "name": "no Kat journal-entry source reference is posted twice today (the unique index can be built)",
+      "sql": "SELECT count(*)::int FROM (SELECT community_id, source_reference FROM journal_entries WHERE source_reference LIKE 'KATJE:%' GROUP BY community_id, source_reference HAVING count(*) > 1) d",
+      "expect": 0
+    },
+    {
+      "name": "the claim and lease tables do not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('accounting_run_item_claims', 'scheduler_job_leases')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds unique index uq_journal_entries_katje_ref on journal_entries (community_id, source_reference) for KATJE references.",
+    "Adds table accounting_run_item_claims (service_role only) and its run index.",
+    "Adds table scheduler_job_leases and functions scheduler_try_lease, scheduler_release_lease (service_role only).",
+    "No row is added, changed or removed in any existing table."
+  ],
+  "objects": {
+    "added": [
+      "column:accounting_run_item_claims.claimed_at",
+      "column:accounting_run_item_claims.claimed_by",
+      "column:accounting_run_item_claims.community_id",
+      "column:accounting_run_item_claims.content_sha256",
+      "column:accounting_run_item_claims.item_id",
+      "column:accounting_run_item_claims.period_month",
+      "column:accounting_run_item_claims.process",
+      "column:accounting_run_item_claims.run_id",
+      "column:scheduler_job_leases.acquired_at",
+      "column:scheduler_job_leases.expires_at",
+      "column:scheduler_job_leases.holder",
+      "column:scheduler_job_leases.job_name",
+      "constraint:accounting_run_item_claims.accounting_run_item_claims_claimed_by_check",
+      "constraint:accounting_run_item_claims.accounting_run_item_claims_content_sha256_check",
+      "constraint:accounting_run_item_claims.accounting_run_item_claims_pkey",
+      "constraint:scheduler_job_leases.scheduler_job_leases_pkey",
+      "function:scheduler_release_lease",
+      "function:scheduler_try_lease",
+      "index:accounting_run_item_claims_pkey",
+      "index:ix_accounting_run_item_claims_run",
+      "index:scheduler_job_leases_pkey",
+      "index:uq_journal_entries_katje_ref",
+      "table:accounting_run_item_claims",
+      "table:scheduler_job_leases"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "journal_entries": 0,
+    "accounting_runs": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "accounting_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the KATJE unique index exists",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'uq_journal_entries_katje_ref'",
+      "expect": 1
+    },
+    {
+      "name": "the lease functions exist",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('scheduler_try_lease', 'scheduler_release_lease')",
+      "expect": 2
+    }
+  ]
+}
