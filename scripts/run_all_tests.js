@@ -452,6 +452,7 @@ const CHECKS = [
   'tests/test_payment_method_switch.js', // per-method on/off (cards fail-closed), disclosures, apply-to-all associations
   'tests/test_payment_terms.js',         // versioned Payment Terms: fail-closed, acceptance + fee snapshot, append-only (mig 647)
   'tests/test_partial_payments.js',      // partial online payments: under the balance, $1.00 floor, fee on the amount paid
+  'tests/test_refund_fee_retention.js',  // refunds: homeowner request keeps the fee; our error / duplicate refund it (Terms 4.7)
   'tests/test_payment_quote.js',          // funding-aware fees: credit-only surcharge cap, server-side confirm, PI webhook settlement
   'tests/test_homeowner_pay_paths.js',    // every homeowner pay entry (home, balance page, pay link) -> /portal/pay; fee only from the schedule, fail-closed; fee never on the ledger
   'tests/test_payments_go_live.js', // per-association go-live gates (Online Payments, readiness report); ACH preselected; payments switch refuses when payments cannot post to the books
