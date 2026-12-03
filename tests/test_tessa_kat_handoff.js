@@ -1,0 +1,215 @@
+// Tessa hands accounting work to Kat, never to Ed (Ed 2026-12-02). Synthetic data only.
+//   lib/team/tessa_kat_handoff     classify, hand-off as a tracked request, Kat's reply recorded
+//   lib/team/owner_email_guard     an accounting email to Ed needs a real owner authorization
+//   lib/onboarding/owner_authorization.graphSendTracked  the guard runs before anything is sent
+//   lib/accounting/interest_presentation.reviewNotice    blocked runs stay on Kat's objective, no email
+//   lib/team/inbox_answer          Tessa is accepted as requester only on an open hand-off
+//   lib/team/work_requests         Kat's confirmation goes to Tessa in the same thread
+//   lib/team/oversight             one owner item at a time, only his decision, never a digest
+process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost';
+process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'test';
+const assert = require('assert');
+const fs = require('fs'); const path = require('path');
+const TK = require('../lib/team/tessa_kat_handoff');
+const G = require('../lib/team/owner_email_guard');
+const SR = require('../lib/authorization/standing_rules');
+const OV = require('../lib/team/oversight');
+const gs = require('../lib/email/graph_send');
+
+let pass = 0, fail = 0; const queue = [];
+const t = (name, fn) => queue.push([name, fn]);
+
+function fakeDb(tables) {
+  const db = { tables, inserts: [], updates: [] };
+  db.from = (name) => {
+    const f = []; let op = 'select'; let payload = null;
+    const q = {
+      select() { return q; }, order() { return q; }, limit() { return q; }, like() { return q; }, not() { return q; }, ilike() { return q; },
+      eq(k, v) { f.push((r) => getPath(r, k) === v); return q; }, in(k, v) { f.push((r) => v.includes(getPath(r, k))); return q; },
+      update(p) { op = 'update'; payload = p; return q; }, insert(p) { op = 'insert'; payload = p; return q; },
+      maybeSingle() { return q.then((r) => ({ data: (r.data || [])[0] || null, error: null })); }, single() { return q.maybeSingle(); },
+      then(res, rej) {
+        const rows = (tables[name] || []).filter((r) => f.every((fn) => fn(r)));
+        if (op === 'update') { rows.forEach((r) => Object.assign(r, payload)); db.updates.push({ name, payload }); }
+        if (op === 'insert') { db.inserts.push({ name, payload }); (tables[name] = tables[name] || []).push(payload); }
+        return Promise.resolve({ data: rows, error: null }).then(res, rej);
+      },
+    };
+    return q;
+  };
+  return db;
+}
+// "subject_refs->request->>state" style paths.
+function getPath(r, k) { const parts = String(k).split(/->>?/); let v = r; for (const p of parts) v = v == null ? undefined : v[p]; return v; }
+
+const COMS = [{ id: 'c-1', name: 'Example Estates' }, { id: 'c-2', name: 'Sample Creek Ranch' }];
+const TESSA = String(gs.TESSA_MAILBOX).toLowerCase(); const KAT = String(gs.KAT_MAILBOX).toLowerCase(); const ED = String(gs.ED_MAILBOX).toLowerCase();
+
+t('classify: association accounting support goes to Kat; personal mail, approvals and ambiguity stay with Tessa', () => {
+  const hit = TK.classify({ subject: 'Fwd: Example Estates deposit slip', body: 'Please post these receipts to the owner ledger.', attachmentNames: ['deposit.pdf'] }, COMS);
+  assert.deepStrictEqual(hit, { community: { id: 'c-1', name: 'Example Estates' } });
+  assert.ok(TK.classify({ subject: 'Sample Creek invoice', body: 'Attached is the landscaping invoice for Sample Creek.' }, COMS), 'short name matches');
+  assert.strictEqual(TK.classify({ subject: 'Your personal bank statement', body: 'Statement for your checking account' }, COMS), null, 'no association: Ed\'s own mail never leaves Tessa');
+  assert.strictEqual(TK.classify({ subject: 'Lunch Friday?', body: 'Example Estates board lunch' }, COMS), null, 'no accounting cue');
+  assert.strictEqual(TK.classify({ subject: 'RE: Owner authorization 1A2B3C4D: 1 accounting run (Example Estates)', body: 'approved' }, COMS), null, 'owner approvals are Tessa\'s own hook');
+  assert.strictEqual(TK.classify({ subject: 'Invoices', body: 'Example Estates and Sample Creek invoices attached' }, COMS), null, 'two associations: not guessed');
+});
+
+t('hand-off: forwarded to Kat with the documents, a tracked request owned by Kat for Tessa; nothing to Ed', async () => {
+  const sends = []; const opened = [];
+  const r = await TK.handOff(fakeDb({}), { source: { graphId: 'g-1', subject: 'Fwd: Example Estates receipts', documents: ['deposit.pdf'] }, community: COMS[0], summary: 'Deposit for Example Estates',
+    deps: { graphSend: gs, forward: async (id, comment) => { sends.push({ id, comment }); return { internetMessageId: '<m1@x>', conversationId: 'conv-1', subject: 'FW: Example Estates receipts' }; },
+      send: async () => { throw new Error('a hand-off with a message is forwarded, never re-sent'); },
+      workRequests: { openRequest: async (_sb, a) => { opened.push(a); return { objective: { id: 'o-1' }, created: true }; } } } });
+  assert.deepStrictEqual(r, { objective_id: 'o-1', created: true, message_id: '<m1@x>' });
+  assert.strictEqual(sends[0].id, 'g-1');
+  assert.ok(/record the entries within your authority, verify the postings/.test(sends[0].comment) && /confirm to me in this thread/.test(sends[0].comment));
+  const a = opened[0];
+  assert.strictEqual(a.owner, 'kat'); assert.strictEqual(a.requester.email, TESSA); assert.strictEqual(a.requester.kind, 'teammate');
+  assert.strictEqual(a.thread.mailbox, gs.KAT_MAILBOX); assert.strictEqual(a.thread.internet_message_id, '<m1@x>', 'same key as Kat\'s inbox engine: one request');
+  assert.deepStrictEqual(a.records.documents, ['deposit.pdf']);
+  // No message: a new internal email from Tessa to Kat (never to Ed).
+  const mails = [];
+  await TK.handOff(fakeDb({}), { source: { subject: 'For Kat: blocked interest runs' }, summary: 'Clear the 2420 receipts', deps: { graphSend: gs, send: async (m) => { mails.push(m); return { internetMessageId: '<m2@x>', conversationId: 'conv-2' }; }, workRequests: { openRequest: async () => ({ objective: { id: 'o-2' }, created: true }) } } });
+  assert.strictEqual(mails[0].from, gs.TESSA_MAILBOX); assert.strictEqual(mails[0].to, gs.KAT_MAILBOX);
+  // The request opener itself: accountable Amanda, a due date.
+  const src = fs.readFileSync(path.join(__dirname, '../lib/team/work_requests.js'), 'utf8');
+  assert.ok(/accountablePersona: 'amanda'/.test(src) && /next_action_due: dueFor\('received'\)/.test(src));
+});
+
+t('guard: Tessa\'s "for review" interest email to Ed is held; a real owner authorization still reaches him', async () => {
+  const none = { graphSend: gs, authorizationExists: async () => false };
+  const blocked = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'For review: 5 prepared interest runs and what blocks them', text: 'None can be approved yet: 1 unidentified receipt in 2420' }, none);
+  assert.strictEqual(blocked.allow, false);
+  const fyi = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'For your awareness', text: 'Kat posted the journal entries JE-2026-00001 today.' }, none);
+  assert.strictEqual(fyi.allow, false, 'FYI about entries: held');
+  const katToEd = await G.check({ from: gs.KAT_MAILBOX, to: gs.ED_MAILBOX, subject: 'Interest runs', text: 'interest runs ready soon' }, none);
+  assert.strictEqual(katToEd.allow, false, 'Kat is held the same way');
+  const real = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Owner authorization 1A2B3C4D: 2 accounting runs (Example Estates)', text: 'Homeowner interest' }, { graphSend: gs, authorizationExists: async (c) => c === '1A2B3C4D' });
+  assert.strictEqual(real.allow, true, 'interest approval request still goes to Ed');
+  const done = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Done: Owner authorization 1A2B3C4D: 2 accounting runs', text: 'posted (2 entries)' }, { graphSend: gs, authorizationExists: async () => true });
+  assert.strictEqual(done.allow, true, 'the result of his own decision');
+  const fake = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Owner authorization FFFFFFFF: interest runs', text: 'interest runs' }, none);
+  assert.strictEqual(fake.allow, false, 'a code with no request behind it');
+  assert.strictEqual((await G.check({ from: gs.TESSA_MAILBOX, to: gs.KAT_MAILBOX, subject: 'For Kat: interest runs', text: 'journal entries' }, none)).allow, true, 'to Kat: not this guard');
+  assert.strictEqual((await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Lunch on Friday', text: 'Booked for noon' }, none)).allow, true, 'not accounting');
+});
+
+t('graphSendTracked: a held accounting email to Ed never reaches Graph', async () => {
+  const OA = require('../lib/onboarding/owner_authorization');
+  let touched = false;
+  const fakeGs = { ...gs, isConfigured: () => { touched = true; return true; }, getToken: async () => { touched = true; return 'x'; } };
+  await assert.rejects(OA.graphSendTracked(fakeGs, { from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'For review: 3 prepared interest runs and what blocks them', text: 'unidentified receipts' }, { ownerGuard: { authorizationExists: async () => false } }), (e) => e.code === 'held_owner_accounting_email');
+  assert.strictEqual(touched, false);
+});
+
+t('blocked interest runs: kept on Kat\'s objective (accountable Amanda, due date), no email to Ed', async () => {
+  const IP = require('../lib/accounting/interest_presentation');
+  const db = fakeDb({ objectives: [{ id: 'obj-1', status: 'waiting_third_party' }], objective_events: [] });
+  let opened = null;
+  const r = await IP.reviewNotice(db, { runs: [{ community_id: 'c-1', run_date: '2026-12-01', run_id: 'run-aaaaaaaa', issues: [{ blocking: true, text: '1 unidentified receipt in 2420' }] }], names: { 'c-1': 'Example Estates' }, summary: 's',
+    deps: { request: { attachOrOpen: async (_sb, a) => { opened = a; return { obj: { id: 'obj-1', created: true } }; } }, sendNotice: async () => { throw new Error('Ed must not be emailed'); } } });
+  assert.strictEqual(r.sent, false); assert.strictEqual(r.kept_with_kat, true);
+  assert.strictEqual(opened.ownerPersona, 'kat'); assert.strictEqual(opened.accountablePersona, 'amanda');
+  const o = db.tables.objectives[0];
+  assert.strictEqual(o.status, 'open'); assert.ok(o.next_action_due); assert.strictEqual(o.subject_refs.owner_emailed, false);
+  assert.ok(/unidentified receipt/.test(o.subject_refs.blockers[0]));
+  const src = fs.readFileSync(path.join(__dirname, '../lib/accounting/interest_presentation.js'), 'utf8');
+  assert.ok(!/For review: \$\{ids\.length\} prepared interest runs/.test(src), 'the "for review" email is gone');
+  assert.ok(/OR\.requestPackage\)\(\{ supabase, rpc, list: ok\.map/.test(src) && /ownerEmail: g\.ED_MAILBOX/.test(src), 'verified runs still go to Ed for approval');
+});
+
+t('authority preserved: interest and restricted classes still escalate to Ed; routine charges are Kat\'s', () => {
+  assert.strictEqual(SR.decide({ authority: { action_class: 'interest' }, classes: ['interest'] }).decision, 'escalate');
+  assert.ok(SR.decide({ authority: { action_class: 'interest' }, classes: ['interest'] }).reasons.some((x) => x.code === 'interest_posting_paused'));
+  const restricted = [...SR.RESTRICTED][0];
+  if (restricted) assert.strictEqual(SR.decide({ authority: { action_class: restricted }, classes: [restricted] }).decision, 'escalate');
+  assert.strictEqual(SR.decide({ authority: { action_class: 'assessment_charge' }, classes: ['assessment_charge'], amount_cents: 2500 }).decision, 'execute');
+});
+
+t('Kat\'s inbox: Tessa is a requester only on an open hand-off, with staff access, never the owner\'s', async () => {
+  const IA = require('../lib/team/inbox_answer');
+  const ctx = require('../lib/amanda/context'); const orig = ctx.ownerUserId; ctx.ownerUserId = async () => 'owner-uid';
+  try {
+    const email = { id: 'e1', mailbox: gs.KAT_MAILBOX, sender_email: gs.TESSA_MAILBOX, internet_message_id: '<m1@x>' };
+    const db = fakeDb({ objectives: [{ id: 'o-1', owner_persona: 'kat', subject_key: 'request:kat:<m1@x>', subject_refs: { request: { requester: { email: TESSA } } } }] });
+    const ok = await IA.senderPrincipal(db, email);
+    assert.strictEqual(ok.principal.kind, 'staff'); assert.strictEqual(ok.asker.kind, 'teammate'); assert.strictEqual(ok.asker.email, TESSA);
+    const none = await IA.senderPrincipal(fakeDb({ objectives: [] }), email);
+    assert.strictEqual(none.error, 'teammate_without_handoff');
+  } finally { ctx.ownerUserId = orig; }
+});
+
+t('Kat\'s confirmation reaches Tessa in the same thread through the internal send gate', async () => {
+  const WR = require('../lib/team/work_requests');
+  const inbound = { id: 'e1', mailbox: gs.KAT_MAILBOX, direction: 'inbound', sender_email: gs.TESSA_MAILBOX, internet_message_id: '<m1@x>', conversation_id: 'conv-1' };
+  const db = fakeDb({ email_messages: [inbound], objective_events: [] });
+  const objective = { id: 'o-1', owner_persona: 'kat', subject_refs: { request: { owner: 'kat', requester: { email: TESSA, name: 'Tessa McCall', kind: 'teammate' }, cc: [], thread: { mailbox: gs.KAT_MAILBOX, internet_message_id: '<m1@x>', conversation_id: 'conv-1' } } } };
+  let gate = null;
+  const r = await WR.sendInThread(db, objective, { text: 'Tessa, posted JE-2026-00001 and read back the owner row.', suffix: 'request:o-1:confirmed', evidence: 'JE-2026-00001', label: 'completion',
+    deps: { backlogDeps: { isBacklog: () => false }, handleInternal: async (a) => { gate = a; return { action: 'sent' }; } } });
+  assert.strictEqual(r.sent, true);
+  assert.strictEqual(gate.inbound.id, 'e1', 'the hand-off message in Kat\'s mailbox'); assert.strictEqual(gate.draft.persona, 'kat'); assert.strictEqual(gate.draft.work_report, true);
+  // Kat's reply in Tessa's mailbox is recorded on the request and not drafted for Ed.
+  const db2 = fakeDb({ objectives: [{ id: 'o-1', owner_persona: 'kat', status: 'resolved', subject_refs: { request: { channel: 'teammate', state: 'confirmed', thread: { conversation_id: 'conv-1' } } } }], objective_events: [] });
+  const kr = await TK.onKatReply(db2, { fromEmail: gs.KAT_MAILBOX, conversationId: 'conv-1', subject: 'RE: Example Estates receipts', text: 'Posted JE-2026-00001' });
+  assert.deepStrictEqual(kr, { objective_id: 'o-1', state: 'confirmed' });
+  assert.strictEqual(await TK.onKatReply(db2, { fromEmail: 'someone@bedrocktx.com', conversationId: 'conv-1' }), null);
+  const inbox = fs.readFileSync(path.join(__dirname, '../lib/ea/tessa_inbox.js'), 'utf8');
+  assert.ok(/onKatReply/.test(inbox) && /TK\.handOff\(supabase/.test(inbox), 'Tessa\'s inbox hands off and files Kat\'s replies');
+});
+
+t('oversight: only a decision that is Ed\'s, one at a time, never a digest', () => {
+  const now = '2026-12-02T12:00:00Z';
+  const mk = (id, state, auth, created) => ({ cond: 'overdue', key: id, o: { id, created_at: created, title: `request ${id}`, subject_refs: { request: { state, records: { authorization_id: auth } } } } });
+  const fresh = [mk('a', 'blocked', null, '2026-11-01'), mk('b', 'awaiting_authorization', 'auth-2', '2026-11-20'), mk('c', 'awaiting_authorization', 'auth-1', '2026-11-10'), mk('d', 'awaiting_authorization', 'missing', '2026-11-01'),
+    { cond: 'no_progress', key: 'e', o: { id: 'e', created_at: '2026-10-01', subject_refs: {} } }];
+  const pick = OV.ownerEscalation(fresh, { authorizationExists: (id) => id !== 'missing' });
+  assert.strictEqual(pick.o.id, 'c', 'the oldest overdue request waiting on a REAL owner authorization');
+  assert.strictEqual(OV.ownerEscalation(fresh.filter((x) => x.o.id === 'a' || x.o.id === 'e')), null, 'a stall is Amanda\'s to move, not Ed\'s');
+  const src = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');
+  assert.ok(!/need attention`/.test(src) && !/by\[c\.o\.owner_persona\]/.test(src), 'no digest to Ed');
+  assert.ok(/kat_interest_review:/.test(src) && /interest_review'\)\.runIfDue/.test(src) && /owner_instructions'\)\.runPending/.test(src), 'Kat\'s accounting conditions and the sweep\'s other work are kept');
+  void now;
+});
+
+t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, only Ed\'s decisions go to Ed in ONE request, interest untouched', async () => {
+  const KQ = require('../lib/accounting/kat_queue');
+  const runs = [
+    { id: 'r-post', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '1' },
+    { id: 'r-review', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '2' },
+    { id: 'r-credit1', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '3' },
+    { id: 'r-credit2', process: 'journal_entry', status: 'prepared', community_id: 'c-2', created_at: '4' },
+    { id: 'r-interest', process: 'interest', status: 'prepared', community_id: 'c-1', created_at: '5' },
+    { id: 'r-pending', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '6' },
+    { id: 'r-inreview', process: 'bank_reconciliation', status: 'prepared', community_id: 'c-1', created_at: '7' },
+  ];
+  const JE = '33333333-3333-4333-8333-333333333333';
+  const db = fakeDb({ accounting_runs: runs, owner_authorizations: [{ id: 'oa-1', status: 'requested', scope: 'accounting_runs', items: [{ run_id: 'r-pending' }] }],
+    objectives: [{ id: 'rv', status: 'open', subject_key: 'standing_review:kat:x', subject_refs: { standing_review: { items: [{ run_id: 'r-inreview' }] } } }], journal_entries: [{ id: JE, reference: 'JE-2026-09999', status: 'posted' }] });
+  const asked = []; const requests = [];
+  const standing = { REVIEW_PREFIX: 'standing_review:', authorize: async ({ items, persona }) => {
+    const id = items[0].run_id; asked.push([id, persona]);
+    if (id === 'r-post') { const r = runs.find((x) => x.id === id); r.status = 'posted'; r.result = { posted: [{ journal_entry_id: JE }] }; return { decision: 'execute', results: [{ decision: 'execute' }] }; }
+    if (id === 'r-review') return { decision: 'review', results: [{ reasons: [{ code: 'unsupported', text: 'no source' }] }], review: { objective_id: 'rev-1' } };
+    return { decision: 'escalate', results: [{ reasons: [{ code: 'restricted_class', text: 'homeowner_credit is reserved for the owner' }] }], escalation: { reasons: [{ code: 'restricted_class', text: 'homeowner_credit' }], targets: [id], prepared: [{ target_id: id }] } };
+  } };
+  const out = await KQ.workQueue(db, { deps: { standing, requestEscalation: async (esc) => { requests.push(esc); return { id: 'oa-new', subject: 'Owner authorization ABCDEF12: 2 accounting runs' }; } } });
+  assert.ok(asked.every(([, p]) => p === 'kat'), 'decided as Kat, through standing authority');
+  assert.ok(!asked.some(([id]) => ['r-interest', 'r-pending', 'r-inreview'].includes(id)), 'interest, pending owner requests and open reviews are never re-decided');
+  assert.deepStrictEqual(out.posted, [{ run_id: 'r-post', references: ['JE-2026-09999'], entries: 1 }], 'posted and read back with the JE reference');
+  assert.strictEqual(out.review[0].run_id, 'r-review');
+  assert.strictEqual(requests.length, 1, 'ONE owner request'); assert.deepStrictEqual(requests[0].targets, ['r-credit1', 'r-credit2']);
+  assert.strictEqual(out.owner_request.id, 'oa-new');
+  assert.strictEqual(KQ.skipReason(runs.find((r) => r.id === 'r-interest')).startsWith('interest is the owner'), true);
+  const dry = await KQ.workQueue(fakeDb({ accounting_runs: [{ id: 'r9', process: 'journal_entry', status: 'prepared', community_id: 'c-1' }], owner_authorizations: [], objectives: [] }), { dryRun: true, deps: { standing: { authorize: async () => ({ decision: 'escalate', results: [{ reasons: [] }], escalation: { reasons: [], targets: ['r9'] } }) }, requestEscalation: async () => { throw new Error('a dry run asks nobody'); } } });
+  assert.strictEqual(dry.owner_request, null);
+  const ov = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');
+  assert.ok(/kat_queue'\)\)\.workQueue\(supabase, \{ limit: 40 \}\)/.test(ov), 'inside Amanda\'s existing sweep, bounded');
+});
+
+(async () => {
+  for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 4).join('\n    ')}`); } }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  if (fail) process.exit(1);
+})();
