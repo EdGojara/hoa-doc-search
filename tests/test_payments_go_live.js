@@ -146,7 +146,7 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
   await t('pay page: bank account (ACH) listed first and preselected', () => {
     const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-pay.html'), 'utf8');
     assert.ok(html.indexOf('id="chBank"') < html.indexOf('id="chCard"'), 'ACH is not listed first');
-    assert.ok(/value="us_bank_account"\]'\);\s*\n\s*if \(ach\) \{ ach\.checked = true; choose\('us_bank_account'\); \}/.test(html), 'ACH is not preselected');
+    assert.ok(/const first = types\.includes\('us_bank_account'\) \? 'us_bank_account' : types\[0\];[\s\S]{0,200}choose\(first\)/.test(html), 'ACH is not preselected');
   });
 
   await t('payments switch refuses when the books gate is not done', () => {

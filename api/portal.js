@@ -4729,7 +4729,7 @@ router.post('/autopay/complete', express.json({ limit: '8kb' }), async (req, res
     if (!existing) return res.status(404).json({ error: 'no_enrollment_in_progress' });
 
     const r = await completeEnrollment({ autopayId: existing.id, sessionId: String(session_id) }, intentDeps());
-    if (!r.ok) return res.status(400).json({ error: r.error });
+    if (!r.ok) return res.status(400).json({ error: r.error, ...(r.hint ? { hint: r.hint } : {}) });
     res.json({ ok: true, autopay: await statusForProperty(scoped.property.id) });
   } catch (err) {
     console.error('[portal] autopay complete failed:', err.message);

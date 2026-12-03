@@ -11,7 +11,9 @@ const SC = require('../lib/payments/stripe_costs');
 let failed = 0;
 const t = (name, fn) => { try { fn(); console.log('PASS ', name); } catch (e) { failed++; console.log('FAIL ', name, '\n   ', e.stack || e.message); } };
 
-const R = (percent_bps, fixed_cents = 0, min_cents = null, max_cents = null) => ({ percent_bps, fixed_cents, min_cents, max_cents });
+// Rules default to enabled: true here so the pricing checks see every method;
+// the on/off checks below set enabled explicitly.
+const R = (percent_bps, fixed_cents = 0, min_cents = null, max_cents = null, enabled = true) => ({ enabled, percent_bps, fixed_cents, min_cents, max_cents });
 const V2 = (o = {}) => ({ version: 2, ach: R(100, 0, 295, 995), credit_card: R(300), debit_card: R(0), ...o });
 const fee = (config, cents, methodKind, funding) => FQ.computeFee({ assessmentCents: cents, config, methodKind, funding }).fee_cents;
 
@@ -58,7 +60,8 @@ const V1 = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ac
 t('legacy v1 converts: card % for credit and debit, ACH two tiers kept', () => {
   const v = FQ.validateFeeConfig(V1);
   assert.ok(v.ok); assert.strictEqual(v.config.version, 2);
-  assert.deepStrictEqual(v.config.credit_card, R(350)); assert.deepStrictEqual(v.config.debit_card, R(350));
+  assert.deepStrictEqual(v.config.credit_card, R(350, 0, null, null, false)); assert.deepStrictEqual(v.config.debit_card, R(350, 0, null, null, false));
+  assert.strictEqual(v.config.ach.enabled, true, 'v1 had no switch: bank on, cards off');
   assert.strictEqual(fee(v.config, 35000, 'us_bank_account'), 295);
   assert.strictEqual(fee(v.config, 35001, 'us_bank_account'), 595);
   assert.strictEqual(fee(v.config, 25000, 'card', 'debit'), 875);

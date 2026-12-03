@@ -70,7 +70,13 @@ const P1 = 'prop-1', P2 = 'prop-2', C = 'comm-1', SELLER = 'ten-seller', BUYER =
 // Ed's PROPOSED fee schedule (2026-12-01), used here as a TEST FIXTURE only; the
 // final per-association fees are Ed's to approve and are never written by tests.
 const FEES = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
-function world({ tenureId = SELLER, balance = 25000, trusted = '1004384184', sandbox = false, demo = sandbox, enabled = true, fees = FEES } = {}) {
+// Cards ON (v2, Ed 2026-12-03): a v1 config keeps cards off, so the world uses
+// the v2 equivalent with every method accepted. ACH is a flat $2.95 here (v2
+// has no two-tier ACH); the v1 tier is covered by the pure legacy checks.
+const FEES_ON = { version: 2, ach: { enabled: true, percent_bps: 0, fixed_cents: 295, min_cents: null, max_cents: null },
+  credit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null },
+  debit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null } };
+function world({ tenureId = SELLER, balance = 25000, trusted = '1004384184', sandbox = false, demo = sandbox, enabled = true, fees = FEES_ON } = {}) {
   return fakeSupabase({
     properties: [{ id: P1, community_id: C, street_address: sandbox ? 'DC-45-060' : '4707 Lakes of Pine Forest Ct', trusted_account_number: trusted, vantaca_account_id: '2013059', payment_sandbox: sandbox }],
     communities: [{ id: C, name: demo ? 'Drama Creek Estates' : 'Lakes of Pine Forest', slug: demo ? 'drama-creek' : 'lopf', stripe_connected_account_id: 'acct_test_1', gl_cutover_date: '2026-08-01', is_demo: demo,
