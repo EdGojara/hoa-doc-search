@@ -36,14 +36,32 @@
   "objects": {
     "added": [
       "column:ap_invoices.payment_hold_kept_at",
+      "column:ap_vendor_payment_holds.community_id",
+      "column:ap_vendor_payment_holds.evidence",
+      "column:ap_vendor_payment_holds.id",
+      "column:ap_vendor_payment_holds.opened_at",
+      "column:ap_vendor_payment_holds.opened_by",
+      "column:ap_vendor_payment_holds.reason",
+      "column:ap_vendor_payment_holds.release_reason",
+      "column:ap_vendor_payment_holds.released_at",
+      "column:ap_vendor_payment_holds.released_by",
+      "column:ap_vendor_payment_holds.vendor_id",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_community_id_fkey",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_evidence_check",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_opened_by_check",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_pkey",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_reason_check",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_release_shape",
+      "constraint:ap_vendor_payment_holds.ap_vendor_payment_holds_vendor_id_fkey",
       "function:ap_payment_applications_release_check",
-      "trigger:ap_payment_applications.trg_ap_payment_applications_release_check",
-      "table:ap_vendor_payment_holds",
-      "index:idx_ap_vendor_payment_holds_open",
-      "function:ap_vendor_payment_holds_guard",
-      "trigger:ap_vendor_payment_holds.trg_ap_vendor_payment_holds_guard",
       "function:ap_payments_vendor_hold_check",
-      "trigger:ap_payments.trg_ap_payments_vendor_hold_check"
+      "function:ap_vendor_payment_holds_guard",
+      "index:ap_vendor_payment_holds_pkey",
+      "index:idx_ap_vendor_payment_holds_open",
+      "table:ap_vendor_payment_holds",
+      "trigger:ap_payment_applications.trg_ap_payment_applications_release_check",
+      "trigger:ap_payments.trg_ap_payments_vendor_hold_check",
+      "trigger:ap_vendor_payment_holds.trg_ap_vendor_payment_holds_guard"
     ],
     "changed": [
       "function:gl_ap_reconcile_invoice"
