@@ -262,11 +262,51 @@ t('Amanda manages: one re-run per state through the owner\'s engine and send gat
   const r2 = await AM.intervene(db, { rows: [again], oneBusinessDayAgo: '2026-12-02T00:00:00Z', deps });
   assert.strictEqual(r2.rerun, 0); assert.strictEqual(r2.skipped_unchanged, 1, 'no retry on an unchanged state'); assert.strictEqual(engine, 1);
   assert.strictEqual(AM.candidateOf({ ...o, owner_persona: 'tessa' }, { oneBusinessDayAgo: '2026-12-02' }), null, 'Tessa keeps her own rules');
-  assert.strictEqual(AM.candidateOf({ ...o, last_activity_at: '2026-12-02T12:00:00Z' }, { oneBusinessDayAgo: '2026-12-02T00:00:00Z' }), null, 'recent work is not stalled');
+  assert.strictEqual(AM.candidateOf({ ...o, last_activity_at: '2026-12-02T12:00:00Z' }, { oneBusinessDayAgo: '2026-12-02T00:00:00Z', now: '2026-12-02T12:30:00Z' }), null, 'recent work is not stalled');
   const failed = await AM.intervene(fakeDb({ objectives: [], email_messages: [] }), { rows: [{ ...o, id: 'o-9', subject_refs: { request: { ...o.subject_refs.request } } }], oneBusinessDayAgo: '2026-12-02T00:00:00Z', deps });
   assert.strictEqual(failed.results[0].action, 'escalate', 'no original message: escalated, not retried');
   const ov = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');
-  assert.ok(/amanda_manage'\)\)\.intervene\(supabase, \{ rows, oneBusinessDayAgo: back\.toISOString\(\), limit: 8 \}\)/.test(ov) && /oversight:rerun_failed:/.test(ov));
+  assert.ok(/amanda_manage'\)\)\.intervene\(supabase, \{ rows, oneBusinessDayAgo: back\.toISOString\(\), now, limit: 24, budgetMs: 30 \* 60000 \}\)/.test(ov) && /oversight:rerun_failed:/.test(ov));
+});
+
+t('Amanda manages (12/3): a hand-off never worked is re-run within the hour; held follow-ups are worked ONCE as their request, earliest due first, and closed when the reply goes out', async () => {
+  const AM = require('../lib/team/amanda_manage');
+  const now = '2026-12-03T18:14:00Z'; const dayAgo = '2026-12-02T18:14:00Z';
+  // Received at 02:59, nothing since: not stalled by the business-day rule, but never worked.
+  const fresh = { id: 'r-1', owner_persona: 'kat', created_at: '2026-12-03T02:59:00Z', last_activity_at: '2026-12-03T02:59:00Z', next_action_due: '2026-12-04T03:00:00Z',
+    subject_refs: { request: { state: 'received', owner: 'kat', summary: 'clear the blocked interest runs', thread: { internet_message_id: '<h1@x>' }, records: {}, history: [{ state: 'received' }] } } };
+  const c = AM.candidateOf(fresh, { oneBusinessDayAgo: dayAgo, now });
+  assert.ok(c && c.why === 'never_worked', 'never worked: a candidate the same day');
+  assert.strictEqual(AM.candidateOf(fresh, { oneBusinessDayAgo: dayAgo, now: '2026-12-03T03:30:00Z' }), null, 'not within its first hour');
+  assert.strictEqual(AM.candidateOf({ ...fresh, subject_refs: { request: { ...fresh.subject_refs.request, state: 'prepared', history: [{}, {}] } } }, { oneBusinessDayAgo: dayAgo, now }), null, 'worked today: not stalled');
+  // A request worked once (prepared), with two of Kat's replies to Tessa's follow-ups held: ONE candidate, on the latest follow-up.
+  const prepared = { id: 'r-2', owner_persona: 'kat', created_at: '2026-12-03T03:13:00Z', last_activity_at: '2026-12-03T03:14:00Z', next_action_due: '2026-12-04T03:14:00Z',
+    subject_refs: { request: { state: 'prepared', owner: 'kat', summary: 'reconcile the $32.40', thread: { internet_message_id: '<p1@x>' }, records: { ap_invoice_ids: ['i-1'] }, history: [{}, {}] } } };
+  const older = { id: 'r-0', owner_persona: 'kat', created_at: '2026-12-01T00:00:00Z', last_activity_at: '2026-12-03T10:00:00Z', next_action_due: '2026-12-05T00:00:00Z',
+    subject_refs: { request: { state: 'prepared', owner: 'kat', summary: 'older work', thread: { internet_message_id: '<o1@x>' }, records: {}, history: [{}, {}] } } };
+  const held = (id, email, at) => ({ id, owner_persona: 'kat', status: 'open', subject_key: `held_reply:kat:${id}`, created_at: at, subject_refs: { kind: 'held_reply', held_kind: 'held', email_id: email, reasons: [`the generic drafter answered (${id})`] } });
+  const emails = [
+    { id: 'e-f1', direction: 'inbound', mailbox: gs.KAT_MAILBOX, received_at: '2026-12-03T03:43:00Z', internet_message_id: '<f1@x>', conversation_id: 'cv-2' },
+    { id: 'e-f2', direction: 'inbound', mailbox: gs.KAT_MAILBOX, received_at: '2026-12-03T03:53:00Z', internet_message_id: '<f2@x>', conversation_id: 'cv-2' },
+    { id: 'e-o', direction: 'inbound', mailbox: gs.KAT_MAILBOX, received_at: '2026-12-03T03:50:00Z', internet_message_id: '<of@x>', conversation_id: 'cv-0' },
+    { id: 'e-h1', direction: 'inbound', mailbox: gs.KAT_MAILBOX, received_at: '2026-12-03T02:59:00Z', internet_message_id: '<h1@x>', conversation_id: 'cv-1' }];
+  const H = [held('h-1', 'e-f1', '2026-12-03T03:44:00Z'), held('h-2', 'e-f2', '2026-12-03T03:54:00Z'), held('h-3', 'e-o', '2026-12-03T03:51:00Z')];
+  const db = fakeDb({ objectives: [fresh, prepared, older, ...H], objective_events: [], email_messages: emails });
+  const owner = { 'e-f1': prepared, 'e-f2': prepared, 'e-o': older };
+  const workRequests = { openRequestForEmail: async (_db, m) => (owner[m.id] ? { objective: owner[m.id], original: false } : null) };
+  const dry = await AM.intervene(db, { rows: [older, fresh, prepared], oneBusinessDayAgo: dayAgo, now, dryRun: true, deps: { workRequests } });
+  assert.deepStrictEqual(dry.candidates.map((x) => [x.objective_id, x.why, x.held]), [['r-1', 'never_worked', 0], ['r-2', 'follow_up', 2], ['r-0', 'follow_up', 1]], 'earliest due first; held replies folded into their request, never re-run one by one');
+  assert.strictEqual(dry.folded, 3);
+  const ran = []; const closed = [];
+  const deps = { workRequests, heldReplies: { closeById: async (_db, id) => { closed.push(id); return { closed: true }; } },
+    inboxAnswer: { draftFields: () => ({}), answerInbound: async (a) => { ran.push([a.email.id, /unanswered follow-up/.test(a.text), /generic drafter answered \(h-1\)/.test(a.text) && /\(h-2\)/.test(a.text)]); return { draftable: true, body: 'Tessa, reconciled; ids attached.' }; } },
+    handleInternal: async () => ({ action: 'sent' }) };
+  const r = await AM.intervene(db, { rows: [older, fresh, prepared], oneBusinessDayAgo: dayAgo, now, limit: 2, deps });
+  assert.deepStrictEqual([r.rerun, r.deferred], [2, 1], 'bounded: the rest waits for the next sweep');
+  assert.deepStrictEqual(ran, [['e-h1', false, false], ['e-f2', true, true]], 'the never-worked hand-off on its own message; the follow-ups on the LATEST one, every held reason fed in');
+  assert.deepStrictEqual(closed.sort(), ['h-1', 'h-2'], 'the reply that went out closes the held replies it answered');
+  const again = await AM.intervene(db, { rows: db.tables.objectives.filter((o) => o.id.startsWith('r-')), oneBusinessDayAgo: dayAgo, now, limit: 2, deps });
+  assert.deepStrictEqual([again.skipped_unchanged >= 2, ran.length], [true, 3], 'once per state: only the deferred request runs next');
 });
 
 t('financial reporting history: delivery found from our own records, recorded only with re-read evidence, reviews decided by Amanda', async () => {
