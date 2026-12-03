@@ -489,6 +489,9 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/phone\/init$/,
   /^\/api\/phone\/llm\/(?:claire|amanda)(?:\/chat\/completions)?$/,
   /^\/api\/phone\/(?:status|setup)$/,
+  // Claude Code relaying the owner's VERIFIED chat instruction to the existing Stripe onboarding
+  // function (Ed 2026-12-03). The handler requires the ops key (an HMAC of the service key).
+  /^\/api\/payments\/connect\/onboard-owner-chat$/,
   /^\/api\/voice\/incoming$/,
   /^\/api\/voice\/status$/,
   /^\/api\/voice\/stream$/,

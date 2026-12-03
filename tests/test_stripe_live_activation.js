@@ -187,12 +187,16 @@ t('E1: an account that exists in this mode and takes charges passes the gate unc
 });
 t('E1: wiring — onboarding replaces only a missing account, audit first; status screens and /me re-check', () => {
   const pay = fs.readFileSync(path.join(__dirname, '..', 'api', 'payments.js'), 'utf8');
-  const onboard = pay.slice(pay.indexOf("router.post('/connect/onboard'"), pay.indexOf("router.get('/connect/status'"));
+  // The staff route and the owner-chat route both run the one function in
+  // lib/payments/connect_onboarding.js (behavior: tests/test_stripe_connect_onboarding.js).
+  const route = pay.slice(pay.indexOf("router.post('/connect/onboard'"), pay.indexOf("router.get('/connect/status'"));
+  assert.ok((route.match(/connect_onboarding'\)\.startConnectOnboarding|CO\.startConnectOnboarding/g) || []).length >= 2, 'both onboarding routes use the one function');
+  const onboard = fs.readFileSync(path.join(__dirname, '..', 'lib', 'payments', 'connect_onboarding.js'), 'utf8');
   assert.ok(/checkConnectedAccount\(stripeLib, accountId, \{ mode, useCache: false \}\)/.test(onboard), 'onboard re-reads the stored account uncached');
-  assert.ok(/if \(!chk\.ok\) return res\.status\(502\)/.test(onboard), 'a failed lookup refuses, never replaces');
+  assert.ok(/if \(!chk\.ok\) return \{ ok: false, status: 502/.test(onboard), 'a failed lookup refuses, never replaces');
   const auditAt = onboard.indexOf("'stripe_connected_account_replaced'"); const clearAt = onboard.indexOf('accountId = null');
   assert.ok(auditAt > 0 && clearAt > auditAt, 'old id is audit-logged before it is replaced');
-  assert.ok(/if \(aErr\)[\s\S]{0,200}return res\.status\(500\)/.test(onboard), 'no replacement without the audit row');
+  assert.ok(/if \(aErr\)[\s\S]{0,200}return \{ ok: false, status: 500/.test(onboard), 'no replacement without the audit row');
   const status = pay.slice(pay.indexOf("router.get('/connect/status'"), pay.indexOf("router.get('/connect/portfolio-status'"));
   assert.ok(/isMissingAccountResult\(st\)[\s\S]{0,400}not_in_current_mode/.test(status), 'status reports not_in_current_mode');
   const pf = pay.slice(pay.indexOf("router.get('/connect/portfolio-status'"), pay.indexOf("router.post('/connect/test-onboard'"));

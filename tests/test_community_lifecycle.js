@@ -130,8 +130,11 @@ check('Stripe onboarding checks it', () => {
   // onboarding creates an account in the ASSOCIATION's name and asks a board
   // officer for identity documents.
   const src = fs.readFileSync(path.join(__dirname, '..', 'api', 'payments.js'), 'utf8');
+  // Both onboarding routes run lib/payments/connect_onboarding.js startConnectOnboarding, which gates on canDo.
   const onboard = src.slice(src.indexOf("router.post('/connect/onboard'"), src.indexOf("router.get('/connect/status'"));
-  assert.ok(/canDo\('payments'/.test(onboard), 'onboarding must refuse a community that is winding down');
+  assert.ok(/startConnectOnboarding/.test(onboard), 'onboarding runs the one gated function');
+  const lib = fs.readFileSync(path.join(__dirname, '..', 'lib', 'payments', 'connect_onboarding.js'), 'utf8');
+  assert.ok(/\.canDo\)\('payments', communityId\)/.test(lib), 'onboarding must refuse a community that is winding down');
 });
 check('checkout checks it', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'api', 'payments.js'), 'utf8');

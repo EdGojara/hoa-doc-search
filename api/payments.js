@@ -711,86 +711,65 @@ router.post('/payment-link', express.json({ limit: '8kb' }), async (req, res) =>
 // ============================================================================
 router.post('/connect/onboard', express.json(), async (req, res) => {
   try {
-    if (!stripeLib.isConfigured()) return res.status(503).json({ error: 'payment_not_configured', hint: 'Set STRIPE_SECRET_KEY first.' });
     const { community_id, return_url } = req.body || {};
-    if (!community_id) return res.status(400).json({ error: 'community_id_required' });
-
-    // Don't onboard a community we are winding down.
-    //
-    // Ed 2026-08-21: "we aren't going to onboard eaglewood, we are losing them
-    // as a client." Connect onboarding creates a real Stripe account in the
-    // ASSOCIATION's name and asks a board officer for their identity documents.
-    // Starting that for a client we stop managing on 9/30 wastes their time and
-    // leaves an orphaned account nobody closes.
-    //
-    // Enforced here rather than only in the UI, because the UI lists every
-    // community and one wrong click is all it takes.
-    const { canDo } = require('../lib/community/lifecycle');
-    const gate = await canDo('payments', community_id);
-    if (!gate.allowed) {
-      return res.status(409).json({ error: 'community_not_taking_payments', detail: gate.reason });
-    }
-
-    const { data: community, error: cErr } = await supabase.from('communities')
-      .select('id, name, hoa_legal_name, stripe_connected_account_id, stripe_onboarding_status').eq('id', community_id).maybeSingle();
-    if (cErr) throw cErr;
-    if (!community) return res.status(404).json({ error: 'community_not_found' });
-
-    let accountId = community.stripe_connected_account_id;
-    // E1 (Ed 2026-11-27): a stored account that does not exist in THIS Stripe
-    // mode (a sandbox account read with the live key) is treated as missing: the
-    // old id goes to the audit log and a fresh account is made. Only Stripe's
-    // definite "no such account" does this; a lookup that fails for any other
-    // reason refuses, so a network blip can never orphan a real account.
-    if (accountId) {
-      const { stripeMode } = require('../lib/payments/stripe_mode');
-      const mode = stripeMode();
-      const CAC = require('../lib/payments/connected_account_check');
-      const chk = await CAC.checkConnectedAccount(stripeLib, accountId, { mode, useCache: false });
-      if (!chk.ok) return res.status(502).json({ error: 'stripe_status_unavailable', hint: 'Could not confirm the stored Stripe account. Try again in a minute.' });
-      if (!chk.exists) {
-        const staleId = accountId;
-        const actor = await require('./_require_admin').getAuthedUser(req).catch(() => null);
-        const { error: aErr } = await supabase.from('portal_audit_log').insert({
-          action: 'stripe_connected_account_replaced', resource_type: 'community', resource_id: community.id,
-          performed_by: (actor && actor.email) || 'staff',
-          notes: `stored account ${staleId} (status ${community.stripe_onboarding_status || 'none'}) does not exist in ${mode} mode; replaced by a new ${mode} account`,
-        });
-        if (aErr) {
-          console.error('[payments] connect onboard: audit of stale account failed, not replacing:', aErr.message);
-          return res.status(500).json({ error: 'audit_failed' });
-        }
-        console.warn(`[payments] connect onboard: ${community.name} stored account ${staleId} not found in ${mode} mode; starting a new one`);
-        CAC.clearAccountCheck(staleId);
-        accountId = null;
-      }
-    }
-    if (!accountId) {
-      // Recover an account we already created for this community (DB link may
-      // have been lost on an earlier store failure) before making a new one.
-      const existing = await stripeLib.findConnectedAccountByCommunity(community.id);
-      if (existing.ok && existing.account_id) {
-        accountId = existing.account_id;
-      } else {
-        const acct = await stripeLib.createConnectedAccount({ communityId: community.id, communityName: community.hoa_legal_name || community.name });
-        if (!acct.ok) return res.status(500).json({ error: acct.error || 'account_create_failed', stripeCode: acct.stripeCode });
-        accountId = acct.account_id;
-      }
-      const { error: upErr } = await supabase.from('communities').update({ stripe_connected_account_id: accountId, stripe_onboarding_status: 'in_progress', stripe_onboarded_at: null }).eq('id', community.id);
-      if (upErr) {
-        console.error(`[payments] connect onboard: account ${accountId} created but not stored for ${community.id}: ${upErr.message}`);
-        return res.status(500).json({ error: 'account_link_store_failed' });
-      }
-    }
-    const base = return_url || `${req.protocol}://${req.get('host')}/admin/accounting`;
-    const link = await stripeLib.createAccountLink({
-      accountId, refreshUrl: base,
-      returnUrl: base + (base.includes('?') ? '&' : '?') + 'stripe_onboarded=1',
+    const { stripeMode } = require('../lib/payments/stripe_mode');
+    const actor = await require('./_require_admin').getAuthedUser(req).catch(() => null);
+    const r = await require('../lib/payments/connect_onboarding').startConnectOnboarding({
+      supabase, stripeLib, communityId: community_id, mode: stripeMode(),
+      returnBase: return_url || `${req.protocol}://${req.get('host')}/admin/accounting`,
+      performedBy: (actor && actor.email) || 'staff',
     });
-    if (!link.ok) return res.status(500).json({ error: link.error || 'link_create_failed' });
-    res.json({ ok: true, account_id: accountId, onboarding_url: link.url });
+    if (!r.ok) { const { ok, status, ...body } = r; return res.status(status || 500).json(body); }
+    res.json({ ok: true, account_id: r.account_id, onboarding_url: r.onboarding_url });
   } catch (err) {
     console.error('[payments] connect onboard failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// ============================================================================
+// POST /api/payments/connect/onboard-owner-chat   (Ed 2026-12-03)
+// { community_id, evidence }   header x-trusted-ops (see lib/authorization/owner_chat_save opsKeyFor)
+// Runs ONLY the "Set up online payments" function above (create or reuse the
+// community's Express account, prefill from our records, make the hosted
+// onboarding link) on the owner's VERIFIED chat instruction, relayed by Claude
+// Code (scripts/save_on_owner_chat_instruction.js, action
+// stripe_connect_onboarding_start). The Stripe key lives only here, so the
+// local script verifies the owner's line and this route executes.
+// Auth: the ops key (an HMAC of the service key: it grants nothing the service
+// key does not). It never enables payments, never touches fees, terms or the
+// launch hold, and never takes identity or bank data: those go only into
+// Stripe's hosted form, entered by the owner.
+// ============================================================================
+router.post('/connect/onboard-owner-chat', express.json({ limit: '16kb' }), async (req, res) => {
+  const SAVE = require('../lib/authorization/owner_chat_save');
+  if (!SAVE.opsKeyMatches(req.headers['x-trusted-ops'])) return res.status(401).json({ error: 'unauthorized' });
+  try {
+    const { community_id, evidence } = req.body || {};
+    const c = SAVE.checkAction('stripe_connect_onboarding_start', { community_id });
+    if (!c.ok) return res.status(400).json({ error: c.error });
+    if (!SAVE.evidenceShapeOk(evidence)) return res.status(400).json({ error: 'verified owner_chat evidence is required' });
+    const { stripeMode } = require('../lib/payments/stripe_mode');
+    const mode = stripeMode();
+    const CO = require('../lib/payments/connect_onboarding');
+    const base = (process.env.APP_BASE_URL || process.env.PUBLIC_BASE_URL || `https://${req.get('host')}`).replace(/\/+$/, '') + '/admin/accounting';
+    const r = await CO.startConnectOnboarding({ supabase, stripeLib, communityId: community_id, mode, returnBase: base, performedBy: SAVE.ONBOARDING_ACTOR });
+    const { error: aErr } = await supabase.from('portal_audit_log').insert({
+      action: r.ok ? 'stripe_connect_onboarding_started_on_owner_chat' : 'stripe_connect_onboarding_failed_on_owner_chat',
+      resource_type: 'community', resource_id: community_id, performed_by: SAVE.ONBOARDING_ACTOR,
+      notes: `${mode} mode; ${r.ok ? `account ${r.account_id}${r.created ? ' created' : ' reused'}${r.replaced_stale_id ? `, replaced stale ${r.replaced_stale_id}` : ''}; prefill applied=${((r.prefill && r.prefill.applied) || []).join('/') || 'none'} declined=${((r.prefill && r.prefill.declined) || []).map((d) => d.group).join('/') || 'none'}` : `refused: ${r.error}`}; payments not enabled; ${SAVE.chatRef(evidence)}`,
+    });
+    if (aErr) console.error('[payments] onboard-owner-chat audit failed:', aErr.message);
+    if (!r.ok) { const { ok, status, ...body } = r; return res.status(status || 500).json(body); }
+    const reqs = await stripeLib.retrieveAccountRequirements(r.account_id);
+    const due = reqs.ok ? { currently_due: reqs.currently_due, eventually_due: reqs.eventually_due, past_due: reqs.past_due,
+      pending_verification: reqs.pending_verification, disabled_reason: reqs.disabled_reason || null,
+      charges_enabled: reqs.charges_enabled, payouts_enabled: reqs.payouts_enabled, details_submitted: reqs.details_submitted } : { error: reqs.error };
+    res.json({ ok: true, mode, account_id: r.account_id, created: r.created, replaced_stale_id: r.replaced_stale_id, prefill: r.prefill,
+      onboarding_url: r.onboarding_url, expires_at: r.expires_at, requirements: due,
+      split: reqs.ok ? CO.splitRequirements([...new Set([...(reqs.currently_due || []), ...(reqs.eventually_due || [])])]) : null });
+  } catch (err) {
+    console.error('[payments] onboard-owner-chat failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });
