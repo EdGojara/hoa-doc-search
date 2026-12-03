@@ -1103,7 +1103,7 @@ async function finishAutopayIfReturning() {
       body: JSON.stringify({ session_id: sid }),
     });
     const j = await r.json();
-    if (!r.ok || j.error) throw new Error(j.error || 'could not finish setting up automatic payments');
+    if (!r.ok || j.error) throw new Error(j.hint || j.error || 'could not finish setting up automatic payments');
     banner.style.cssText += 'background:#f0fdf4; border:1px solid #86efac; color:#166534;';
     banner.innerHTML = '<b>Automatic payments are on.</b> We\'ll email you the exact amount at least 10 days before each payment, and you can turn this off any time.';
   } catch (e) {

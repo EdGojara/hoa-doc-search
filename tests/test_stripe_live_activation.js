@@ -76,7 +76,13 @@ function fakeSupabase(tables) {
 
 const P1 = 'prop-1', C = 'comm-1', TEN = 'ten-1';
 const FEES = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
-function world({ acct, balance = 71900, paymentsOn = true, demo = false, sandbox = false, fees = FEES } = {}) {
+// Cards ON (v2, Ed 2026-12-03): a v1 config keeps cards off, so the world uses
+// the v2 equivalent with every method accepted. ACH is a flat $2.95 here (v2
+// has no two-tier ACH); the v1 tier is covered by the pure legacy checks.
+const FEES_ON = { version: 2, ach: { enabled: true, percent_bps: 0, fixed_cents: 295, min_cents: null, max_cents: null },
+  credit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null },
+  debit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null } };
+function world({ acct, balance = 71900, paymentsOn = true, demo = false, sandbox = false, fees = FEES_ON } = {}) {
   const cfg = { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-11-01', verified_by: 'owner', payments: paymentsOn } };
   if (!paymentsOn) delete cfg.homeowner_financials;
   if (fees) cfg.payment_fees = fees;

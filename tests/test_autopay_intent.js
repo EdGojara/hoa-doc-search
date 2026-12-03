@@ -57,9 +57,15 @@ function fakeSupabase(tables) {
 
 const P1 = 'prop-1', C = 'comm-1', TEN = 'ten-1', ACCT = 'acct_test_1', AP1 = 'ap-1';
 const FEES = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
+// Cards ON (v2, Ed 2026-12-03): a v1 config keeps cards off, so the world uses
+// the v2 equivalent with every method accepted. ACH is a flat $2.95 here (v2
+// has no two-tier ACH); the v1 tier is covered by the pure legacy checks.
+const FEES_ON = { version: 2, ach: { enabled: true, percent_bps: 0, fixed_cents: 295, min_cents: null, max_cents: null },
+  credit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null },
+  debit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null } };
 const TODAY = '2026-12-15';
 const NOTICED_AT = '2026-12-03T13:00:00Z';  // 12 days before
-function world({ balance = 71900, fees = FEES, payments = true, autopay = null, extraPayments = [] } = {}) {
+function world({ balance = 71900, fees = FEES_ON, payments = true, autopay = null, extraPayments = [] } = {}) {
   const cfg = { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-11-01', verified_by: 'owner', payments } };
   if (fees) cfg.payment_fees = fees;
   return fakeSupabase({
@@ -140,7 +146,7 @@ t('enrollment: platform customer, setup session on_behalf_of the association, di
   const sb = world({ balance: 0 }); const st = fakeStripe();
   const terms = (await AI.autopayEnrollmentTerms(deps(sb, st), { propertyId: P1 })).terms;
   assert.ok(terms.disclosure.some((l) => /calculated on that payment's actual amount at the time of the charge/.test(l)));
-  assert.ok(terms.disclosure.some((l) => /Today's schedule: Bank account: \$2\.95 up to and including \$350\.00; \$5\.95 above \$350\.00; Credit card: 3\.5%; Debit or prepaid card: 3\.5%\./.test(l)));
+  assert.ok(terms.disclosure.some((l) => /Today's schedule: Bank account: \$2\.95; Credit card: 3\.5%; Debit or prepaid card: 3\.5%\./.test(l)));
   assert.ok(terms.disclosure.some((l) => /info@bedrocktx\.com, at least 3 business days before the scheduled payment date/.test(l)));
   assert.ok(terms.disclosure.some((l) => /10 days before each payment/.test(l) && /total that will be debited/.test(l)));
   assert.ok(!terms.disclosure.join(' ').includes('—'), 'no em dashes in homeowner text');
@@ -159,13 +165,26 @@ t('enrollment: platform customer, setup session on_behalf_of the association, di
   assert.strictEqual(row.authorized_terms_version, terms.version); assert.ok(/at the time of the charge/.test(row.authorized_terms));
   assert.strictEqual(row.tenure_id, TEN); assert.strictEqual(row.max_amount_cents, 100000);
 });
+t('enrollment with cards off (v1 / pre-switch schedule): setup session offers only the bank account; terms list only it', async () => {
+  const sb = world({ balance: 0, fees: FEES }); const st = fakeStripe();
+  const terms = (await AI.autopayEnrollmentTerms(deps(sb, st), { propertyId: P1 })).terms;
+  assert.deepStrictEqual(terms.fee_schedule.list, ['Bank account: $2.95 up to and including $350.00; $5.95 above $350.00']);
+  const r = await AP.beginEnrollment({ propertyId: P1, payer: { name: 'O', email: 'o@example.com' }, successUrl: 'a', cancelUrl: 'b', env: ON, acceptedTermsVersion: terms.version }, deps(sb, st));
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepStrictEqual(st.sessions[0].paymentMethodTypes, ['us_bank_account']);
+});
+t('a saved card enrollment is not charged once cards are off', async () => {
+  const sb = world({ fees: FEES, autopay: enrollment() }); const st = fakeStripe();
+  await AP.chargeDue({ today: TODAY, log: quiet, env: ON }, deps(sb, st));
+  assert.strictEqual(st.created.length, 0); assert.deepStrictEqual(runs(sb), ['skipped_not_payable']);
+});
 t('enrollment refused when the association has payments switched off', async () => {
   const sb = world({ payments: false }); const st = fakeStripe();
   const r = await AP.beginEnrollment({ propertyId: P1, acceptedTermsVersion: 'x', successUrl: 'a', cancelUrl: 'b', env: ON }, deps(sb, st));
   assert.strictEqual(r.error, 'online_payments_not_enabled'); assert.strictEqual(st.customers.length, 0);
 });
 t('complete: records method kind and card funding from the saved PaymentMethod; wrong on_behalf_of refused', async () => {
-  const pending = { id: AP1, property_id: P1, status: 'pending_setup', stripe_customer_id: 'cus_platform_1', connected_account_id: ACCT, setup_session_id: 'cs_setup_1' };
+  const pending = { id: AP1, community_id: C, property_id: P1, status: 'pending_setup', stripe_customer_id: 'cus_platform_1', connected_account_id: ACCT, setup_session_id: 'cs_setup_1' };
   const pm = { id: 'pm_saved_card', type: 'card', card: { brand: 'visa', funding: 'debit', last4: '5556' } };
   const good = { ok: true, session: { id: 'cs_setup_1', customer: 'cus_platform_1' }, setup_intent: { id: 'seti_1', status: 'succeeded', on_behalf_of: ACCT, mandate: null }, payment_method: pm };
   let sb = world({ autopay: pending });
@@ -187,7 +206,8 @@ t('complete: records method kind and card funding from the saved PaymentMethod; 
 
 // ---------------------------------------------------------------- the charge
 async function chargeOnce({ kind, funding, balance }) {
-  const sb = world({ balance, autopay: enrollment({ kind, funding, noticed: balance }) }); const st = fakeStripe({ outcome: kind === 'card' ? 'succeeded' : 'processing' });
+  // ACH charges use the v1 two-tier schedule (bank on in v1); cards need the v2 cards-on world.
+  const sb = world({ balance, fees: kind === 'card' ? FEES_ON : FEES, autopay: enrollment({ kind, funding, noticed: balance }) }); const st = fakeStripe({ outcome: kind === 'card' ? 'succeeded' : 'processing' });
   const r = await AP.chargeDue({ today: TODAY, log: quiet, env: ON }, deps(sb, st));
   return { sb, st, r };
 }
@@ -277,7 +297,7 @@ t('card authentication_required / decline: run failed with the reason, PI cancel
 
 // ---------------------------------------------------------------- Reg E notice
 t('notice names the assessment, the fee for the saved method and the total; records all three', async () => {
-  const sb = world({ balance: 35001, autopay: enrollment({ kind: 'us_bank_account', over: { notice_sent_at: null, noticed_amount_cents: null, noticed_fee_cents: null, next_notice_at: TODAY } }) });
+  const sb = world({ balance: 35001, fees: FEES, autopay: enrollment({ kind: 'us_bank_account', over: { notice_sent_at: null, noticed_amount_cents: null, noticed_fee_cents: null, next_notice_at: TODAY } }) });
   const sent = [];
   const r = await AP.sendDueNotices({ today: TODAY, log: quiet, env: ON, sendEmail: async (o) => sent.push(o) }, deps(sb, fakeStripe()));
   assert.strictEqual(r.sent, 1);
@@ -296,7 +316,7 @@ t('notice names the assessment, the fee for the saved method and the total; reco
   await assert.rejects(sendNotice({ to: 'x@example.com', subject: 's', autopay: ap, amountCents: 100, feeCents: 5, totalCents: 104, associationName: 'A' }), /total does not equal/);
 });
 t('fee rules changed since the notice: re-noticed, not charged', async () => {
-  const sb = world({ fees: { ...FEES, card_fee_bps: 300 }, autopay: enrollment() }); const st = fakeStripe();
+  const sb = world({ fees: { ...FEES_ON, credit_card: { ...FEES_ON.credit_card, percent_bps: 300 } }, autopay: enrollment() }); const st = fakeStripe();
   await AP.chargeDue({ today: TODAY, log: quiet, env: ON }, deps(sb, st));
   assert.strictEqual(st.created.length, 0); assert.deepStrictEqual(runs(sb), ['skipped_fee_changed']);
   const ap = sb._db.assessment_autopay[0];

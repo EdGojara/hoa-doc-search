@@ -287,8 +287,14 @@
     $('assocName').textContent = setup.association_name || 'your association';
     if (liveVerify) $('assocName').parentElement.textContent = 'Owner live verification for ' + (setup.association_name || 'this association') + ' (refunded automatically)';
     $('dueAmt').textContent = usd(setup.assessment_cents);
-    $('feeCard').textContent = setup.fee_schedule.credit_card + '. ' + setup.fee_schedule.debit_card + '.';
-    $('feeAch').textContent = setup.fee_schedule.ach + '.';
+    // Only the methods this association accepts are offered (the server sends
+    // just those in elements.paymentMethodTypes and fee_schedule).
+    const types = (setup.elements && setup.elements.paymentMethodTypes) || [];
+    const fs = setup.fee_schedule || {};
+    $('chCard').classList.toggle('hidden', !types.includes('card'));
+    $('chBank').classList.toggle('hidden', !types.includes('us_bank_account'));
+    $('feeCard').textContent = [fs.credit_card, fs.debit_card].filter(Boolean).map((l) => l + '.').join(' ');
+    $('feeAch').textContent = fs.ach ? fs.ach + '.' : '';
     document.querySelectorAll('input[name="kind"]').forEach((i) => i.addEventListener('change', () => choose(i.value)));
     $('btnReview').addEventListener('click', review);
     $('btnPay').addEventListener('click', pay);
@@ -296,8 +302,9 @@
     show('stepMethod');
     // Bank account (ACH) is the default: the lower fee for nearly every assessment.
     // The homeowner can still pick a card; each fee is shown before authorizing.
-    const ach = document.querySelector('input[name="kind"][value="us_bank_account"]');
-    if (ach) { ach.checked = true; choose('us_bank_account'); }
+    const first = types.includes('us_bank_account') ? 'us_bank_account' : types[0];
+    const pick = first && document.querySelector(`input[name="kind"][value="${first}"]`);
+    if (pick) { pick.checked = true; choose(first); }
   }
   start();
 })();

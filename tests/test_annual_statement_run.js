@@ -32,7 +32,16 @@ const stmt = () => ({
 console.log('\nAnnouncement validation');
 let r = AS.resolveAnnouncement(annRaw(), { community: comm({ payment_fees: FEES }), year: 2027 });
 check('a complete announcement with fees configured resolves for a final run', r.ok, r.errors.join('; '));
-check('fee lines come from fee_quote (card 3.5%, ACH up to and including $350.00)', r.ok && r.ann.fees.lines.credit_card === 'Credit card: 3.5%' && /^Bank account: \$2\.95 .*up to and including \$350\.00; \$5\.95 above/.test(r.ann.fees.lines.ach) && !r.ann.fees.pending);
+check('fee lines come from fee_quote (v1: ACH up to and including $350.00; cards off, so not listed)', r.ok && r.ann.fees.lines.credit_card === undefined && r.ann.fees.lines.list.length === 1 && /^Bank account: \$2\.95 .*up to and including \$350\.00; \$5\.95 above/.test(r.ann.fees.lines.ach) && !r.ann.fees.pending);
+// Ed's approved schedule (2026-12-03): ACH on, cards saved but off -> only the bank line prints.
+const ED_FEES = { version: 2, ach: { enabled: true, percent_bps: 100, fixed_cents: 195, min_cents: 299, max_cents: 1195 },
+  credit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null }, debit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null } };
+const rEd = AS.resolveAnnouncement(annRaw(), { community: comm({ payment_fees: ED_FEES }), year: 2027 });
+check('printed statement lists only enabled methods (Ed schedule: bank only)', rEd.ok && JSON.stringify(rEd.ann.fees.lines.list) === JSON.stringify(['Bank account: 1% + $1.95 (minimum $2.99, maximum $11.95)']));
+const rOn = AS.resolveAnnouncement(annRaw(), { community: comm({ payment_fees: { ...ED_FEES, credit_card: { ...ED_FEES.credit_card, enabled: true } } }), year: 2027 });
+check('a card method turned on is printed', rOn.ok && rOn.ann.fees.lines.list.length === 2 && rOn.ann.fees.lines.credit_card === 'Credit card: 3.75%');
+const rNone = AS.resolveAnnouncement(annRaw(), { community: comm({ payment_fees: { ...ED_FEES, ach: { ...ED_FEES.ach, enabled: false } } }), year: 2027 });
+check('every method off: a final run is refused', !rNone.ok && rNone.errors.some((e) => /no online payment method is accepted/.test(e)));
 r = AS.resolveAnnouncement(annRaw(), { community: comm(), year: 2027 });
 check('final run: fees not configured -> refused with a clear error', !r.ok && r.errors.some((e) => /payment fees are not configured/.test(e)), r.errors.join('; '));
 r = AS.resolveAnnouncement(annRaw(), { community: comm(), year: 2027, preview: true });
@@ -57,7 +66,7 @@ const html = AS.renderStatementsHTML([stmt()], { announcement: annOk });
 const pages = html.split('<section class="page').length - 1;
 check('announcement page prints before each statement (2 pages per homeowner)', pages === 2 && html.indexOf('trustEd homeowner portal') < html.indexOf('ACCOUNT STATEMENT'));
 check('portal URL and two-click sign-in steps', /portal\.example\.test\/portal-login\.html/.test(html) && /click <b>Sign in<\/b>/.test(html));
-check('fee schedule printed', /<li>Credit card: 3\.5%<\/li>/.test(html) && /<li>Debit or prepaid card: 3\.5%<\/li>/.test(html) && /\$5\.95 above \$350\.00/.test(html) && /no fee to pay by check/.test(html));
+check('fee schedule printed (only enabled methods: cards off under v1)', !/<li>Credit card/.test(html) && !/<li>Debit or prepaid card/.test(html) && /\$5\.95 above \$350\.00/.test(html) && /no fee to pay by check/.test(html));
 check('autopay does not transfer; pay each time in trustEd or by check', /Automatic payments do not transfer/.test(html) && /does not offer automatic payments yet/.test(html) && !/set up autopay again/.test(html));
 check('Vantaca change note with dates', /Starting January 4, 2027, trustEd is the only place to pay online/.test(html) && /end on January 3, 2027/.test(html));
 check('check instructions use the remit address and account number', /PO Box 1/.test(html) && /account number <b>9990001<\/b>/.test(html));

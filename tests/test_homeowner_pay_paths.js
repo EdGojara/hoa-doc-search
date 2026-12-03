@@ -84,6 +84,11 @@ function fakeSupabase(tables) {
 const P1 = 'prop-1', C = 'comm-1', TEN = 'ten-1';
 // Ed's proposed schedule, TEST FIXTURE ONLY.
 const ED_PROPOSED = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
+// v2 with cards ON (a v1 schedule keeps cards off, Ed 2026-12-03).
+const V2ON = ({ card = 350, debit = card, achFixed = 295 } = {}) => ({ version: 2,
+  ach: { enabled: true, percent_bps: 0, fixed_cents: achFixed, min_cents: null, max_cents: null },
+  credit_card: { enabled: true, percent_bps: card, fixed_cents: 0, min_cents: null, max_cents: null },
+  debit_card: { enabled: true, percent_bps: debit, fixed_cents: 0, min_cents: null, max_cents: null } });
 function world({ balance = 25000, fees = ED_PROPOSED, sandbox = false, communityId = C } = {}) {
   const cfg = { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-11-01', verified_by: 'owner', payments: true } };
   if (fees !== undefined) cfg.payment_fees = fees;
@@ -218,7 +223,7 @@ t('no hardcoded fee left: the 2.9% + $0.30 gross-up is gone from every payment p
   }
 });
 t('the staff test Checkout charges only from the saved schedule (fail-closed), never a built-in fee', async () => {
-  const sb = world({ sandbox: true }); const st = fakeStripe();
+  const sb = world({ sandbox: true, fees: V2ON() }); const st = fakeStripe();
   const r = await AC.createAssessmentCheckout(deps(sb, st, TEST), { propertyId: P1, paymentMethod: 'card', initiatedBy: 'staff_test', testAmountCents: 10000, ...urls });
   assert.ok(r.ok, JSON.stringify(r));
   assert.strictEqual(r.fee_cents, 350); assert.strictEqual(r.total_cents, 10350);
@@ -229,7 +234,7 @@ t('the staff test Checkout charges only from the saved schedule (fail-closed), n
   assert.strictEqual(r2.error, 'payment_fees_not_configured');
   assert.strictEqual(none._db.payments.length + st2.sessions.length, 0);
   // A debit-specific rate cannot be honoured by Checkout (funding unknown up front): refused, not guessed.
-  const split = world({ sandbox: true, fees: { ...ED_PROPOSED, debit_card_fee_bps: 100 } }); const st3 = fakeStripe();
+  const split = world({ sandbox: true, fees: V2ON({ debit: 100 }) }); const st3 = fakeStripe();
   const r3 = await AC.createAssessmentCheckout(deps(split, st3, TEST), { propertyId: P1, paymentMethod: 'card', initiatedBy: 'staff_test', testAmountCents: 10000, ...urls });
   assert.strictEqual(r3.error, 'card_fee_depends_on_funding'); assert.strictEqual(st3.sessions.length, 0);
 });
@@ -259,7 +264,8 @@ t('card 3.5% (credit and debit) and ACH $2.95 up to AND INCLUDING $350.00, $5.95
     [2500, 'pm_bank_ach', 295], [34999, 'pm_bank_ach', 295], [35000, 'pm_bank_ach', 295], [35001, 'pm_bank_ach', 595], [150000, 'pm_bank_ach', 595],
   ];
   for (const [balance, pm, fee] of cases) {
-    const sb = world({ balance }); const st = fakeStripe();
+    // Cards need a v2 schedule with cards on; the v1 schedule (bank on) carries the ACH tier.
+    const sb = world({ balance, fees: pm === 'pm_bank_ach' ? ED_PROPOSED : V2ON() }); const st = fakeStripe();
     const { q } = await quoteAndConfirm(sb, st, pm);
     assert.strictEqual(q.fee_cents, fee, `${pm} on ${balance}`);
     assert.strictEqual(st.created[0].amountCents, balance + fee, `${pm} on ${balance}: charged total`);
@@ -267,7 +273,7 @@ t('card 3.5% (credit and debit) and ACH $2.95 up to AND INCLUDING $350.00, $5.95
   }
 });
 t('the schedule is per association: two associations, two schedules, two fees', async () => {
-  const a = world({ communityId: 'comm-a' }); const b = world({ communityId: 'comm-b', fees: { card_fee_bps: 300, debit_card_fee_bps: null, ach_fee_cents: 150, ach_tier_threshold_cents: null, ach_fee_above_cents: null } });
+  const a = world({ communityId: 'comm-a' }); const b = world({ communityId: 'comm-b', fees: V2ON({ card: 300, achFixed: 150 }) });
   const qa = await AI.quoteAssessmentPayment(deps(a, fakeStripe()), { ...base, paymentMethodId: 'pm_bank_ach' });
   const qb = await AI.quoteAssessmentPayment(deps(b, fakeStripe()), { ...base, paymentMethodId: 'pm_bank_ach' });
   assert.strictEqual(qa.fee_cents, 295); assert.strictEqual(qb.fee_cents, 150);
@@ -292,7 +298,7 @@ t('the quote the homeowner reviews carries assessment, processing fee and total;
 
 // ============================================================ 6. accounting: fee kept apart from the homeowner ledger
 t('the fee is its own row (Bedrock, application fee); only the assessment reaches the homeowner ledger and AR', async () => {
-  const sb = world({ balance: 25000 }); const st = fakeStripe();
+  const sb = world({ balance: 25000, fees: V2ON() }); const st = fakeStripe();
   const { q, r } = await quoteAndConfirm(sb, st, 'pm_credit_visa');
   const group = sb._db.payments.filter((p) => p.payment_group_id === r.group_id);
   const a = group.find((p) => p.fee_type === 'assessment'); const f = group.find((p) => p.fee_type === 'card_fee');

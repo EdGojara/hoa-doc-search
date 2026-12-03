@@ -706,62 +706,99 @@ router.post('/community/:communityId/homeowner-payments', async (req, res) => {
 
 // ============================================================================
 // POST /api/portal-admin/community/:communityId/payment-fees   (OWNER ONLY)
-//   { ach, credit_card, debit_card }  each { percent_bps, fixed_cents, min_cents|null, max_cents|null }
+//   { ach, credit_card, debit_card }  each { enabled, percent_bps, fixed_cents, min_cents|null, max_cents|null }
+//   card_warning_acknowledged: true   required when this save turns a card method ON
 //   { clear: true }                   -> remove them (online payment refused)
-// The ONLY writer of portal_module_config.payment_fees (lib/payments/fee_quote.js).
-// Writes the v2 (per-method) shape only. Validated by the same function the
-// payment flow uses, so a value that would be refused at payment time is
-// refused here. Saving fees never turns homeowner payments on (that is the
-// separate owner switch, POST .../homeowner-payments). Returns the preview
-// warnings (lib/payments/stripe_costs.js); they are advice, never a block.
+// The ONLY writers of portal_module_config.payment_fees (lib/payments/fee_quote.js)
+// are this route and the owner's apply-to-all route below; both go through
+// prepareFees + writeFees. Writes the v2 (per-method) shape only. Validated by
+// the same function the payment flow uses, so a value that would be refused at
+// payment time is refused here. enabled: cards are OFF unless true, ACH is ON
+// unless false (Ed 2026-12-03). Saving fees never turns homeowner payments on
+// (that is the separate owner switch, POST .../homeowner-payments). Returns the
+// preview warnings (lib/payments/stripe_costs.js); advice, never a block.
 // ============================================================================
-function feeBodyV2(b) {
-  const pick = (r) => (r && typeof r === 'object' && !Array.isArray(r)) ? {
-    percent_bps: r.percent_bps, fixed_cents: r.fixed_cents,
-    min_cents: r.min_cents == null || r.min_cents === '' ? null : r.min_cents,
-    max_cents: r.max_cents == null || r.max_cents === '' ? null : r.max_cents,
-  } : null;
-  return { version: 2, ach: pick(b.ach), credit_card: pick(b.credit_card), debit_card: pick(b.debit_card) };
-}
-const feeAuditText = (c) => ['ach', 'credit_card', 'debit_card'].map((m) => {
-  const r = c[m];
-  return `${m} ${r.percent_bps}bps+${r.fixed_cents}c min ${r.min_cents == null ? '-' : r.min_cents + 'c'} max ${r.max_cents == null ? '-' : r.max_cents + 'c'}`;
-}).join('; ');
+const FA_ = require('../lib/payments/fee_admin');
+const cardAckRequired = (res, methods) => res.status(409).json({ error: 'card_warning_ack_required', methods, warning: FA_.CARD_ENABLE_WARNING });
 
 router.post('/community/:communityId/payment-fees', async (req, res) => {
   try {
     const { requireOwner } = require('./_require_admin');
     const owner = await requireOwner(req, res);
     if (!owner) return;
+    const by = owner.email || owner.id;
     const communityId = req.params.communityId;
     const b = req.body || {};
     const { data: current, error: curErr } = await supabase.from('communities')
       .select('id, name, portal_module_config').eq('id', communityId).maybeSingle();
     if (curErr) throw curErr;
     if (!current) return res.status(404).json({ error: 'community_not_found' });
-    const cfg = { ...(current.portal_module_config || {}) };
-    let fees = null;
-    let warnings = [];
     if (b.clear === true) {
+      const cfg = { ...(current.portal_module_config || {}) };
       delete cfg.payment_fees;
-    } else {
-      const { validateFeeConfig } = require('../lib/payments/fee_quote');
-      const v = validateFeeConfig(feeBodyV2(b));
-      if (!v.ok) return res.status(400).json({ error: v.error, detail: v.detail });
-      warnings = require('../lib/payments/stripe_costs').feePreview(v.config).warnings;
-      fees = { ...v.config, set_by: owner.email || owner.id, set_at: new Date().toISOString() };
-      cfg.payment_fees = fees;
+      const { error: upErr } = await supabase.from('communities').update({ portal_module_config: cfg }).eq('id', communityId);
+      if (upErr) throw upErr;
+      await logAudit('payment_fees_cleared', { resource_type: 'community', resource_id: communityId, performed_by: by, notes: 'cleared' });
+      return res.json({ ok: true, community_id: communityId, payment_fees: null, warnings: [] });
     }
-    const { error: upErr } = await supabase.from('communities').update({ portal_module_config: cfg }).eq('id', communityId);
-    if (upErr) throw upErr;
-    await logAudit(fees ? 'payment_fees_set' : 'payment_fees_cleared', {
-      resource_type: 'community', resource_id: communityId, performed_by: owner.email || owner.id,
-      notes: fees ? `v2 ${feeAuditText(fees)}${warnings.length ? ` (saved with ${warnings.length} warning${warnings.length === 1 ? '' : 's'})` : ''}` : 'cleared',
+    const p = FA_.prepareFees(b);
+    if (!p.ok) return res.status(p.status).json({ error: p.error, detail: p.detail });
+    const turning = FA_.cardsTurnedOn((current.portal_module_config || {}).payment_fees, p.config);
+    if (turning.length && b.card_warning_acknowledged !== true) return cardAckRequired(res, turning);
+    const w = await FA_.writeFees(supabase, current, p.config, {
+      by, note: p.warnings.length ? ` (saved with ${p.warnings.length} warning${p.warnings.length === 1 ? '' : 's'})` : '',
     });
-    res.json({ ok: true, community_id: communityId, payment_fees: fees, warnings });
+    if (!w.ok) throw new Error(w.error);
+    res.json({ ok: true, community_id: communityId, payment_fees: w.fees, warnings: p.warnings, cards_turned_on: w.cards_on });
   } catch (err) {
     console.error('[portal_admin] payment-fees failed:', err.message);
     res.status(500).json({ error: 'payment_fees_failed' });
+  }
+});
+
+// ============================================================================
+// Apply one fee schedule to every association   (OWNER ONLY, Ed 2026-12-03)
+//   GET  /api/portal-admin/payment-fees/apply-all/targets
+//     -> { targets: [{id,name}], excluded: [{id,name,reason}] }
+//   POST /api/portal-admin/payment-fees/apply-all
+//     { ach, credit_card, debit_card, community_ids: [the targets the owner
+//       was shown], card_warning_acknowledged }
+//     -> { ok, results: [{ community_id, name, ok, error?, cards_turned_on }] }
+// Targets: associations Bedrock manages now (lib/community/lifecycle
+// isOperational: active / onboarding / terminating in notice; never archived,
+// terminated, past their last day, or prospects) that are not demo. Writes
+// ONLY portal_module_config.payment_fees, the same as the single save: the
+// homeowner payments switch, balances, Stripe settings and every other key are
+// untouched. One audit entry per community. Refused when the target list
+// changed since the owner confirmed it.
+// ============================================================================
+router.get('/payment-fees/apply-all/targets', async (req, res) => {
+  try {
+    const { requireOwner } = require('./_require_admin');
+    const owner = await requireOwner(req, res);
+    if (!owner) return;
+    res.json({ ok: true, ...(await FA_.applyAllTargets(supabase)) });
+  } catch (err) {
+    console.error('[portal_admin] apply-all targets failed:', err.message);
+    res.status(500).json({ error: 'apply_all_targets_failed' });
+  }
+});
+
+router.post('/payment-fees/apply-all', async (req, res) => {
+  try {
+    const { requireOwner } = require('./_require_admin');
+    const owner = await requireOwner(req, res);
+    if (!owner) return;
+    const r = await FA_.applyFeesToAll(supabase, { body: req.body || {}, by: owner.email || owner.id });
+    if (!r.ok && r.status) {
+      if (r.error === 'card_warning_ack_required') return cardAckRequired(res, r.methods);
+      return res.status(r.status).json({ error: r.error, detail: r.detail, targets: r.targets });
+    }
+    if (r.failed) console.error(`[portal_admin] apply-all batch ${r.batch}: ${r.failed} of ${r.results.length} failed`);
+    res.status(r.failed ? 207 : 200).json({ ok: !r.failed, batch: r.batch, results: r.results, warnings: r.warnings });
+  } catch (err) {
+    console.error('[portal_admin] apply-all failed:', err.message);
+    res.status(500).json({ error: 'apply_all_failed' });
   }
 });
 
@@ -775,10 +812,9 @@ router.post('/community/:communityId/payment-fees/preview', async (req, res) => 
     const { requireOwner } = require('./_require_admin');
     const owner = await requireOwner(req, res);
     if (!owner) return;
-    const { validateFeeConfig } = require('../lib/payments/fee_quote');
-    const v = validateFeeConfig(feeBodyV2(req.body || {}));
-    if (!v.ok) return res.status(400).json({ error: v.error, detail: v.detail });
-    res.json({ ok: true, ...require('../lib/payments/stripe_costs').feePreview(v.config) });
+    const p = FA_.prepareFees(req.body || {});
+    if (!p.ok) return res.status(p.status).json({ error: p.error, detail: p.detail });
+    res.json({ ok: true, ...require('../lib/payments/stripe_costs').feePreview(p.config), card_enable_warning: FA_.CARD_ENABLE_WARNING });
   } catch (err) {
     console.error('[portal_admin] payment-fees preview failed:', err.message);
     res.status(500).json({ error: 'payment_fees_preview_failed' });

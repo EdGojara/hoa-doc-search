@@ -55,7 +55,13 @@ function fakeSupabase(tables) {
 
 const P1 = 'prop-1', C = 'comm-1', TEN = 'ten-1';
 const FEES = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
-function world({ balance = 25000, fees = FEES, sandbox = false } = {}) {
+// Cards ON (v2, Ed 2026-12-03): a v1 config keeps cards off, so the world uses
+// the v2 equivalent with every method accepted. ACH is a flat $2.95 here (v2
+// has no two-tier ACH); the v1 tier is covered by the pure legacy checks.
+const FEES_ON = { version: 2, ach: { enabled: true, percent_bps: 0, fixed_cents: 295, min_cents: null, max_cents: null },
+  credit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null },
+  debit_card: { enabled: true, percent_bps: 350, fixed_cents: 0, min_cents: null, max_cents: null } };
+function world({ balance = 25000, fees = FEES_ON, sandbox = false } = {}) {
   const cfg = { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-11-01', verified_by: 'owner', payments: true } };
   if (fees) cfg.payment_fees = fees;
   return fakeSupabase({
@@ -101,6 +107,7 @@ const base = { propertyId: P1, initiatedBy: 'homeowner_portal' };
 
 // ---------------------------------------------------------------- fee rules
 const cfg = (o = {}) => ({ ...FEES, ...o });
+const cardsAt = (bps) => ({ ...FEES_ON, credit_card: { ...FEES_ON.credit_card, percent_bps: bps }, debit_card: { ...FEES_ON.debit_card, percent_bps: bps } });
 t('card: processing fee = round(amount * card_fee_bps / 10000), same for credit, debit, prepaid, unknown', () => {
   for (const funding of ['credit', 'debit', 'prepaid', 'unknown']) {
     const f = FQ.computeFee({ assessmentCents: 25000, config: cfg(), methodKind: 'card', funding });
@@ -159,7 +166,8 @@ t('setup: publishable key must exist and match the secret key mode', async () =>
   const ok = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
   assert.ok(ok.ok, JSON.stringify(ok));
   assert.strictEqual(ok.elements.paymentMethodCreation, 'manual'); assert.strictEqual(ok.elements.onBehalfOf, 'acct_test_1');
-  assert.strictEqual(ok.assessment_cents, 25000); assert.strictEqual(ok.fee_schedule.credit_card, 'Credit card: 3.5%'); assert.strictEqual(ok.fee_schedule.debit_card, 'Debit or prepaid card: 3.5%'); assert.match(ok.fee_schedule.ach, /^Bank account: \$2\.95 .*\$5\.95 above/);
+  assert.strictEqual(ok.assessment_cents, 25000); assert.strictEqual(ok.fee_schedule.credit_card, 'Credit card: 3.5%'); assert.strictEqual(ok.fee_schedule.debit_card, 'Debit or prepaid card: 3.5%'); assert.strictEqual(ok.fee_schedule.ach, 'Bank account: $2.95');
+  assert.deepStrictEqual(ok.elements.paymentMethodTypes, ['card', 'us_bank_account']);
   assert.ok(!('payment_fees' in ok) && !JSON.stringify(ok).includes('card_fee_bps'), 'raw fee config never sent to the browser');
 });
 t('quote: per funding type, server-computed, signed', async () => {
@@ -217,7 +225,7 @@ t('confirm: writes assessment + fee rows, then a destination-charge PI for the s
   assert.match(pi.description, /Processing fee \(credit card\) \$8\.75/);
 });
 t('confirm: no fee row when the fee is zero', async () => {
-  const sb = world({ fees: cfg({ card_fee_bps: 0 }) }); const st = fakeStripe();
+  const sb = world({ fees: cardsAt(0) }); const st = fakeStripe();
   const q = await quoted(sb, st, 'pm_debit_visa');
   const r = await AI.confirmAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_debit_visa', quoteToken: q.quote_token });
   assert.ok(r.ok); assert.strictEqual(sb._db.payments.length, 1);
@@ -240,7 +248,7 @@ t('confirm recomputes server-side: tampered token, swapped card, changed balance
   assert.strictEqual(ch.quote.total_cents, 31050); assert.ok(ch.quote.quote_token);
   // Fee rule changed after review.
   sb._db.v_current_owner_balance[0].balance_cents = 25000;
-  sb._db.communities[0].portal_module_config.payment_fees = cfg({ card_fee_bps: 300 });
+  sb._db.communities[0].portal_module_config.payment_fees = cardsAt(300);
   assert.strictEqual((await AI.confirmAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_credit_visa', quoteToken: q.quote_token })).error, 'quote_changed');
   // Expired quote.
   const old = FQ.signQuote({ p: P1, pm: 'pm_credit_visa' }, { now: Date.now() - 3600 * 1000 });
@@ -430,6 +438,84 @@ t('legal hold: status lookup failure refuses payment (fail closed)', async () =>
     : realFrom(tbl));
   const r = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
   assert.strictEqual(r.error, 'legal_status_unavailable'); assert.strictEqual(r.status, 503);
+});
+
+// ---------------------------------------------------------------- method on/off (Ed 2026-12-03)
+// Ed's approved schedule: ACH 1% + $1.95 (min $2.99, max $11.95); cards 3.75%
+// saved but OFF until the Stripe fee arrangement is confirmed.
+const ED = { version: 2, ach: { enabled: true, percent_bps: 100, fixed_cents: 195, min_cents: 299, max_cents: 1195 },
+  credit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null },
+  debit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null } };
+const CARDS_OFF = 'Card payments are not available yet. Please pay by bank account.';
+t('cards off: setup offers only the bank account and discloses only its fee', async () => {
+  const sb = world({ fees: ED }); const st = fakeStripe();
+  const s = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
+  assert.ok(s.ok, JSON.stringify(s));
+  assert.deepStrictEqual(s.elements.paymentMethodTypes, ['us_bank_account']);
+  assert.deepStrictEqual(s.fee_schedule.list, ['Bank account: 1% + $1.95 (minimum $2.99, maximum $11.95)']);
+  assert.ok(!('credit_card' in s.fee_schedule) && !('debit_card' in s.fee_schedule));
+});
+t('cards off: quote refuses every card (credit, debit, prepaid, unknown) with the homeowner message; nothing written', async () => {
+  const sb = world({ fees: ED }); const st = fakeStripe();
+  for (const pm of ['pm_credit_visa', 'pm_debit_visa', 'pm_prepaid_mc', 'pm_unknown_card']) {
+    const q = await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: pm });
+    assert.strictEqual(q.ok, false, pm); assert.strictEqual(q.error, 'payment_method_not_enabled', pm); assert.strictEqual(q.hint, CARDS_OFF, pm);
+  }
+  assert.strictEqual(sb._db.payments.length + st.created.length, 0);
+});
+t('cards off: ACH quotes and charges Ed schedule amounts ($250 -> $4.45, $25 -> $2.99 min, $1,500 -> $11.95 max)', async () => {
+  for (const [bal, fee] of [[25000, 445], [2500, 299], [150000, 1195], [61500, 810]]) {
+    const sb = world({ fees: ED, balance: bal }); const st = fakeStripe();
+    const q = await quoted(sb, st, 'pm_bank_ach');
+    assert.strictEqual(q.fee_cents, fee, `ACH on ${bal}`);
+    const r = await AI.confirmAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_bank_ach', quoteToken: q.quote_token });
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.strictEqual(st.created[0].applicationFeeCents, fee); assert.strictEqual(st.created[0].amountCents, bal + fee);
+  }
+});
+t('confirm refuses a card quoted while cards were on, once the owner turns cards off', async () => {
+  const on = { ...ED, credit_card: { ...ED.credit_card, enabled: true } };
+  const sb = world({ fees: on }); const st = fakeStripe();
+  const q = await quoted(sb, st, 'pm_credit_visa');
+  assert.strictEqual(q.fee_cents, 938);   // 3.75% of $250.00 = 9.375 -> $9.38
+  sb._db.communities[0].portal_module_config.payment_fees = ED;
+  const r = await AI.confirmAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_credit_visa', quoteToken: q.quote_token });
+  assert.strictEqual(r.error, 'payment_method_not_enabled'); assert.strictEqual(r.hint, CARDS_OFF);
+  assert.strictEqual(sb._db.payments.length + st.created.length, 0);
+});
+t('credit on, debit off: debit and prepaid refused, credit and unknown funding accepted; Element still offers card', async () => {
+  const sb = world({ fees: { ...ED, credit_card: { ...ED.credit_card, enabled: true } } }); const st = fakeStripe();
+  const s = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
+  assert.deepStrictEqual(s.elements.paymentMethodTypes, ['card', 'us_bank_account']);
+  for (const pm of ['pm_debit_visa', 'pm_prepaid_mc']) {
+    const q = await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: pm });
+    assert.strictEqual(q.error, 'payment_method_not_enabled'); assert.match(q.hint, /^Debit and prepaid cards are not accepted\. Please pay with a credit card or a bank account\.$/);
+  }
+  assert.ok((await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_credit_visa' })).ok);
+  assert.ok((await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_unknown_card' })).ok);
+});
+t('legacy config (no enabled field: v1, and v2 saved before the switch): ACH works, cards refused', async () => {
+  const v2old = JSON.parse(JSON.stringify(FEES_ON)); for (const m of ['ach', 'credit_card', 'debit_card']) delete v2old[m].enabled;
+  for (const fees of [FEES, v2old]) {
+    const sb = world({ fees }); const st = fakeStripe();
+    assert.ok((await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_bank_ach' })).ok);
+    assert.strictEqual((await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_credit_visa' })).hint, CARDS_OFF);
+  }
+});
+t('every method off: setup refuses (nothing to offer)', async () => {
+  const sb = world({ fees: { ...ED, ach: { ...ED.ach, enabled: false } } }); const st = fakeStripe();
+  const s = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
+  assert.strictEqual(s.error, 'no_payment_methods_enabled'); assert.strictEqual(s.status, 409);
+});
+t('staff test Checkout: card refused while cards are off; ACH still allowed', async () => {
+  const core = require('../lib/payments/assessment_checkout');
+  const urls = { successUrl: 'https://x/s', cancelUrl: 'https://x/c' };
+  const sb = world({ fees: ED, sandbox: true }); const st = { ...fakeStripe(), sessions: [], async createCheckoutSession(o) { this.sessions.push(o); return { ok: true, session_id: 'cs_1', checkout_url: 'https://stripe/cs_1' }; } };
+  const TESTKEY = { ...deps(sb, st), key: 'sk_test_x' };
+  const c = await core.createAssessmentCheckout(TESTKEY, { propertyId: P1, paymentMethod: 'card', initiatedBy: 'staff_test', testAmountCents: 10000, ...urls });
+  assert.strictEqual(c.error, 'payment_method_not_enabled'); assert.strictEqual(c.hint, CARDS_OFF); assert.strictEqual(st.sessions.length, 0);
+  const a = await core.createAssessmentCheckout(TESTKEY, { propertyId: P1, paymentMethod: 'ach', initiatedBy: 'staff_test', testAmountCents: 10000, ...urls });
+  assert.ok(a.ok, JSON.stringify(a)); assert.strictEqual(a.fee_cents, 299); assert.deepStrictEqual(st.sessions[0].paymentMethodTypes, ['us_bank_account']);
 });
 
 Promise.all(results).then(() => {
