@@ -4630,6 +4630,8 @@ async function authorizeIntentPayment(req, res) {
   return { user: resolved.user, propertyId: auth.propertyId };
 }
 const intentDeps = () => ({ supabase, stripeLib: require('../lib/payments/stripe') });
+// Partial payment (Ed 2026-12-03): amount_cents in the body, absent/null = full balance.
+const requestedCentsOf = (b) => (b && b.amount_cents != null && b.amount_cents !== '' ? b.amount_cents : null);
 const sendIntentResult = (res, r) => (r.ok ? res.json(r) : res.status(r.status || 500).json({ error: r.error, hint: r.hint, quote: r.quote, legal_hold: r.legal_hold, terms: r.terms }));
 
 // GET /payment-terms: the published Payment Terms, readable by anyone at any
@@ -4669,7 +4671,7 @@ router.post('/pay/quote', express.json({ limit: '4kb' }), async (req, res) => {
     if (!a) return;
     const { quoteAssessmentPayment } = require('../lib/payments/assessment_intent');
     const r = await quoteAssessmentPayment(intentDeps(), { propertyId: a.propertyId, initiatedBy: 'homeowner_portal',
-      paymentMethodId: String((req.body && req.body.payment_method_id) || '') });
+      paymentMethodId: String((req.body && req.body.payment_method_id) || ''), requestedCents: requestedCentsOf(req.body) });
     sendIntentResult(res, r);
   } catch (err) {
     console.error('[portal] pay quote failed:', err.message);
@@ -4688,6 +4690,7 @@ router.post('/pay/confirm', express.json({ limit: '8kb' }), async (req, res) => 
       propertyId: a.propertyId, initiatedBy: 'homeowner_portal',
       paymentMethodId: String(b.payment_method_id || ''), quoteToken: String(b.quote_token || ''),
       acceptedTermsVersionId: String(b.accepted_terms_version_id || ''),
+      requestedCents: requestedCentsOf(b),
       payer: { email: a.user.email, name: a.user.full_name }, portalUserId: a.user.id,
       returnUrl: `${origin}/portal/pay?returned=1`,
       mandate: { ip: String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(), userAgent: String(req.headers['user-agent'] || '').slice(0, 500) },

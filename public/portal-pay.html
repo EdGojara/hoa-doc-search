@@ -60,6 +60,13 @@
   <div id="stepMethod" class="card hidden">
     <div class="muted">Amount due to <span id="assocName"></span></div>
     <div class="amount" id="dueAmt"></div>
+    <div id="amtBox" class="hidden">
+      <p class="muted">How much would you like to pay?</p>
+      <label class="choice on" id="chFull"><input type="radio" name="amt" value="full" checked><b>The full balance</b></label>
+      <label class="choice" id="chOther"><input type="radio" name="amt" value="other"><b>A different amount</b>
+        <div class="sub" id="amtOtherWrap" style="display:none;">$ <input id="amtOther" type="text" inputmode="decimal" autocomplete="off" style="width:120px; padding:6px 8px; font-size:15px;">
+          <div id="amtOtherHelp"></div></div></label>
+    </div>
     <p class="muted">How would you like to pay?</p>
     <label class="choice" id="chBank"><input type="radio" name="kind" value="us_bank_account"><b>Bank account (ACH)</b>
       <div class="sub" id="feeAch"></div></label>
@@ -132,6 +139,20 @@
   const fail = (msg) => { $('errText').textContent = msg || 'Something went wrong. Please try again or contact management.'; show('stepError'); };
 
   let setup = null, stripe = null, elements = null, kind = null, paymentMethodId = null, quote = null, terms = null;
+
+  // Partial payment (homeowner only): null = the full balance.
+  function chosenAmount() {
+    const other = document.querySelector('input[name="amt"][value="other"]');
+    if (!setup || !setup.partial || !setup.partial.allowed || !other || !other.checked) return { ok: true, cents: null };
+    const raw = String($('amtOther').value || '').replace(/[$,\s]/g, '');
+    if (!/^\d+(\.\d{1,2})?$/.test(raw)) return { ok: false, error: 'Enter the amount to pay, for example 250.00.' };
+    const cents = Math.round(parseFloat(raw) * 100);
+    if (cents > setup.partial.max_cents) return { ok: false, error: 'You can pay up to your balance of ' + usd(setup.partial.max_cents) + '.' };
+    if (cents < setup.partial.min_cents) return { ok: false, error: 'The smallest online payment is ' + usd(setup.partial.min_cents) + '.' };
+    return { ok: true, cents: cents === setup.partial.max_cents ? null : cents };
+  }
+  const amountBody = (a) => (a && a.cents != null ? { amount_cents: a.cents } : {});
+  let amountForQuote = { ok: true, cents: null };
 
   // Payment Terms (homeowner payments only; the server sends none for the
   // owner's live verification or staff tests). The box starts unchecked and Pay
@@ -256,7 +277,9 @@
       const pm = await stripe.createPaymentMethod({ elements });
       if (pm.error) throw new Error(pm.error.message);
       paymentMethodId = pm.paymentMethod.id;
-      const r = await api('quote', { payment_method_id: paymentMethodId });
+      amountForQuote = chosenAmount();
+      if (!amountForQuote.ok) throw new Error(amountForQuote.error);
+      const r = await api('quote', Object.assign({ payment_method_id: paymentMethodId }, amountBody(amountForQuote)));
       if (!r.ok) throw new Error(r.j.hint || r.j.error || 'Could not price this payment.');
       renderReview(r.j);
     } catch (e) {
@@ -272,7 +295,7 @@
     try {
       if (!termsOk()) throw new Error('Please read and accept the Payment Terms to continue.');
       const r = await api('confirm', Object.assign({ payment_method_id: paymentMethodId, quote_token: quote.quote_token },
-        terms ? { accepted_terms_version_id: terms.version_id } : {}));
+        terms ? { accepted_terms_version_id: terms.version_id } : {}, amountBody(amountForQuote)));
       if (r.status === 409 && r.j.error === 'payment_terms_changed' && r.j.terms) {
         renderTerms(r.j.terms);
         btn.disabled = true; btn.textContent = 'Pay ' + usd(quote.total_cents);
@@ -324,6 +347,16 @@
     $('assocName').textContent = setup.association_name || 'your association';
     if (liveVerify) $('assocName').parentElement.textContent = 'Owner live verification for ' + (setup.association_name || 'this association') + ' (refunded automatically)';
     $('dueAmt').textContent = usd(setup.assessment_cents);
+    if (setup.partial && setup.partial.allowed) {
+      $('amtBox').classList.remove('hidden');
+      $('amtOtherHelp').textContent = 'From ' + usd(setup.partial.min_cents) + ' up to ' + usd(setup.partial.max_cents) + '. Any unpaid balance remains due.';
+      document.querySelectorAll('input[name="amt"]').forEach((i) => i.addEventListener('change', () => {
+        const other = i.value === 'other' && i.checked;
+        $('chFull').classList.toggle('on', !other); $('chOther').classList.toggle('on', other);
+        $('amtOtherWrap').style.display = other ? '' : 'none';
+        if (other) $('amtOther').focus();
+      }));
+    }
     // Only the methods this association accepts are offered (the server sends
     // just those in elements.paymentMethodTypes and fee_schedule).
     const types = (setup.elements && setup.elements.paymentMethodTypes) || [];
