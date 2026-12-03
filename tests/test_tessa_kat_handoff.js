@@ -123,8 +123,8 @@ t('blocked interest runs: kept on Kat\'s objective (accountable Amanda, due date
 });
 
 t('authority preserved: interest and restricted classes still escalate to Ed; routine charges are Kat\'s', () => {
-  assert.strictEqual(SR.decide({ authority: { action_class: 'interest' }, classes: ['interest'] }).decision, 'escalate');
-  assert.ok(SR.decide({ authority: { action_class: 'interest' }, classes: ['interest'] }).reasons.some((x) => x.code === 'interest_posting_paused'));
+  // Interest is automated under Kat's standing authority since 12/2 (Ed): with authority it executes; it never emails Ed.
+  assert.strictEqual(SR.decide({ authority: null, classes: ['interest'] }).decision, 'escalate', 'no authority, no posting');
   const restricted = [...SR.RESTRICTED][0];
   if (restricted) assert.strictEqual(SR.decide({ authority: { action_class: restricted }, classes: [restricted] }).decision, 'escalate');
   assert.strictEqual(SR.decide({ authority: { action_class: 'assessment_charge' }, classes: ['assessment_charge'], amount_cents: 2500 }).decision, 'execute');
@@ -187,15 +187,19 @@ t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, o
     { id: 'r-interest', process: 'interest', status: 'prepared', community_id: 'c-1', created_at: '5' },
     { id: 'r-pending', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '6' },
     { id: 'r-inreview', process: 'bank_reconciliation', status: 'prepared', community_id: 'c-1', created_at: '7' },
+    { id: 'r-evidence', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '8' },
+    { id: 'r-writeoff', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '9', preview: { items: [{ id: 'X-1310-PPA', label: 'remove unsupported receivable', entries: [{ lines: [{ account_number: '3050', debit_cents: 162970 }, { account_number: '1310', credit_cents: 162970 }] }] }] } },
   ];
   const JE = '33333333-3333-4333-8333-333333333333';
   const db = fakeDb({ accounting_runs: runs, owner_authorizations: [{ id: 'oa-1', status: 'requested', scope: 'accounting_runs', items: [{ run_id: 'r-pending' }] }],
     objectives: [{ id: 'rv', status: 'open', subject_key: 'standing_review:kat:x', subject_refs: { standing_review: { items: [{ run_id: 'r-inreview' }] } } }], journal_entries: [{ id: JE, reference: 'JE-2026-09999', status: 'posted' }] });
   const asked = []; const requests = [];
-  const standing = { REVIEW_PREFIX: 'standing_review:', authorize: async ({ items, persona }) => {
-    const id = items[0].run_id; asked.push([id, persona]);
+  const acted = [];
+  const standing = { REVIEW_PREFIX: 'standing_review:', authorize: async ({ items, persona, dryRun }) => {
+    const id = items[0].run_id; asked.push([id, persona]); if (!dryRun) acted.push(id);
+    if (id === 'r-evidence') return { decision: 'review', results: [{ reasons: [{ code: 'unsupported', text: 'no supporting source or document' }] }] };
     if (id === 'r-post') { const r = runs.find((x) => x.id === id); r.status = 'posted'; r.result = { posted: [{ journal_entry_id: JE }] }; return { decision: 'execute', results: [{ decision: 'execute' }] }; }
-    if (id === 'r-review') return { decision: 'review', results: [{ reasons: [{ code: 'unsupported', text: 'no source' }] }], review: { objective_id: 'rev-1' } };
+    if (id === 'r-review') return { decision: 'review', results: [{ reasons: [{ code: 'backdated', text: 'more than 45 days' }] }], review: { objective_id: 'rev-1' } };
     return { decision: 'escalate', results: [{ reasons: [{ code: 'restricted_class', text: 'homeowner_credit is reserved for the owner' }] }], escalation: { reasons: [{ code: 'restricted_class', text: 'homeowner_credit' }], targets: [id], prepared: [{ target_id: id }] } };
   } };
   const out = await KQ.workQueue(db, { deps: { standing, requestEscalation: async (esc) => { requests.push(esc); return { id: 'oa-new', subject: 'Owner authorization ABCDEF12: 2 accounting runs' }; } } });
@@ -203,7 +207,11 @@ t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, o
   assert.ok(!asked.some(([id]) => ['r-interest', 'r-pending', 'r-inreview'].includes(id)), 'interest, pending owner requests and open reviews are never re-decided');
   assert.deepStrictEqual(out.posted, [{ run_id: 'r-post', references: ['JE-2026-09999'], entries: 1 }], 'posted and read back with the JE reference');
   assert.strictEqual(out.review[0].run_id, 'r-review');
-  assert.strictEqual(requests.length, 1, 'ONE owner request'); assert.deepStrictEqual(requests[0].targets, ['r-credit1', 'r-credit2']);
+  assert.strictEqual(requests.length, 1, 'ONE owner request'); assert.deepStrictEqual(requests[0].targets, ['r-credit1', 'r-credit2', 'r-writeoff']);
+  assert.ok(!asked.some(([id]) => id === 'r-writeoff'), 'a write-off in substance is never decided as routine Kat work or an Amanda review');
+  assert.deepStrictEqual(out.waiting_evidence.map((x) => x.run_id), ['r-evidence'], 'missing evidence waits; no review that could only refuse it');
+  assert.ok(!acted.includes('r-evidence') && !acted.includes('r-credit1') && acted.includes('r-post') && acted.includes('r-review'), 'only execute and review act');
+  assert.deepStrictEqual(KQ.writeOffItems({ process: 'journal_entry', preview: { items: [{ id: 'a', entries: [{ lines: [{ account_number: '1305', debit_cents: 5 }, { account_number: '1300', credit_cents: 5 }] }] }, { id: 'b', homeowner: { property_id: 'p' }, entries: [{ lines: [{ account_number: '3050', debit_cents: 5 }, { account_number: '1300', credit_cents: 5 }] }] }, { id: 'c', entries: [{ lines: [{ account_number: '1300', debit_cents: 5 }, { account_number: '4010', credit_cents: 5 }] }] }] } }).map((x) => x.id), ['a'], 'allowance write-off caught; an owner item or a charge is not');
   assert.strictEqual(out.owner_request.id, 'oa-new');
   assert.strictEqual(KQ.skipReason(runs.find((r) => r.id === 'r-interest')).startsWith('interest is the owner'), true);
   const dry = await KQ.workQueue(fakeDb({ accounting_runs: [{ id: 'r9', process: 'journal_entry', status: 'prepared', community_id: 'c-1' }], owner_authorizations: [], objectives: [] }), { dryRun: true, deps: { standing: { authorize: async () => ({ decision: 'escalate', results: [{ reasons: [] }], escalation: { reasons: [], targets: ['r9'] } }) }, requestEscalation: async () => { throw new Error('a dry run asks nobody'); } } });
@@ -213,7 +221,7 @@ t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, o
 });
 
 (async () => {
-  for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 4).join('\n    ')}`); } }
+  for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 16).join('\n    ')}`); } }
   console.log(`\n${pass} passed, ${fail} failed`);
   if (fail) process.exit(1);
 })();
