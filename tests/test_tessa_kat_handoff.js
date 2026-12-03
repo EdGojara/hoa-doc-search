@@ -220,6 +220,48 @@ t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, o
   assert.ok(/kat_queue'\)\)\.workQueue\(supabase, \{ limit: 40 \}\)/.test(ov), 'inside Amanda\'s existing sweep, bounded');
 });
 
+t('routing: an open assignment, or a reply on its thread, always reaches the owner\'s working engine as work', async () => {
+  const WR = require('../lib/team/work_requests');
+  const req = (state, conv) => ({ request: { state, owner: 'kat', thread: { mailbox: gs.KAT_MAILBOX, conversation_id: conv, internet_message_id: '<m1@x>' } } });
+  const db = fakeDb({ objectives: [{ id: 'o-1', owner_persona: 'kat', subject_key: 'request:kat:<m1@x>', subject_refs: req('received', 'conv-1') }, { id: 'o-2', owner_persona: 'kat', subject_key: 'request:kat:<m9@x>', subject_refs: req('confirmed', 'conv-9') }] });
+  const orig = await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m1@x>', conversation_id: 'conv-1', mailbox: gs.KAT_MAILBOX, subject: 'For Kat: reconcile the 2420 receipts' }, 'kat');
+  assert.strictEqual(orig.objective.id, 'o-1'); assert.strictEqual(orig.original, true);
+  const reply = await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m2@x>', conversation_id: 'conv-1', mailbox: gs.KAT_MAILBOX, subject: 'RE: For Kat' }, 'kat');
+  assert.strictEqual(reply.objective.id, 'o-1'); assert.strictEqual(reply.original, false);
+  assert.strictEqual(await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m3@x>', conversation_id: 'conv-9', mailbox: gs.KAT_MAILBOX, subject: 'RE: done' }, 'kat'), null, 'a confirmed request is closed');
+  assert.strictEqual(await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m1@x>', conversation_id: 'conv-1', mailbox: gs.KAT_MAILBOX }, 'amanda'), null, 'only the owner');
+  const gi = fs.readFileSync(path.join(__dirname, '../lib/email/graph_ingest.js'), 'utf8');
+  assert.ok(/\(_work && _work\.owner_persona === _qPersona\) \|\| \(!recStatus/.test(gi), 'the open assignment bypasses the books-status and engine-mail gates');
+  assert.ok((gi.match(/!_work && email\.direction === 'inbound'/g) || []).length + (gi.match(/!light && !_work && email/g) || []).length >= 2, 'document-review flows do not take an open assignment');
+  assert.ok(/draft\.generic_drafter && !_ownAutomated[\s\S]{0,300}recordHeld/.test(gi), 'a generic draft in a teammate mailbox becomes a held item');
+  const kr = fs.readFileSync(path.join(__dirname, '../lib/accounting/kat_reply.js'), 'utf8');
+  const ACCT = new RegExp(kr.match(/const ACCT_INTENT = \/(.+)\/i;/)[1], 'i');
+  assert.ok(ACCT.test('please reconcile the account') && ACCT.test('the reconciliations for November'), '"reconcile" and "reconciliations" are accounting intent');
+  const ia = fs.readFileSync(path.join(__dirname, '../lib/team/inbox_answer.js'), 'utf8');
+  assert.ok(/\} else if \(matched\) \{/.test(ia), 'the result attaches to the matched request whatever the label');
+});
+
+t('Amanda manages: one re-run per state through the owner\'s engine and send gate; unchanged work is skipped', async () => {
+  const AM = require('../lib/team/amanda_manage');
+  const old = '2026-11-30T00:00:00Z';
+  const o = { id: 'o-1', owner_persona: 'kat', created_at: old, updated_at: old, last_activity_at: old, subject_refs: { request: { state: 'received', owner: 'kat', summary: 'clear the 2420 receipts', thread: { inbound_id: 'e1' }, records: {}, history: [{}] } } };
+  const db = fakeDb({ objectives: [o], objective_events: [], email_messages: [{ id: 'e1', direction: 'inbound', mailbox: gs.KAT_MAILBOX, sender_email: gs.TESSA_MAILBOX }] });
+  let engine = 0, gate = 0;
+  const deps = { inboxAnswer: { draftFields: () => ({}), answerInbound: async (a) => { engine++; assert.strictEqual(a.persona, 'kat'); assert.ok(/AMANDA/.test(a.text)); return { draftable: true, body: 'Tessa, applied JE-2026-01200; read back.', answer_engine: { request: { state: 'confirmed' } } }; } },
+    handleInternal: async (a) => { gate++; assert.strictEqual(a.draft.persona, 'kat'); return { action: 'sent' }; } };
+  const r1 = await AM.intervene(db, { rows: [o], oneBusinessDayAgo: '2026-12-02T00:00:00Z', deps });
+  assert.strictEqual(r1.rerun, 1); assert.strictEqual(r1.results[0].action, 'sent'); assert.strictEqual(engine, 1); assert.strictEqual(gate, 1);
+  const again = db.tables.objectives[0];
+  const r2 = await AM.intervene(db, { rows: [again], oneBusinessDayAgo: '2026-12-02T00:00:00Z', deps });
+  assert.strictEqual(r2.rerun, 0); assert.strictEqual(r2.skipped_unchanged, 1, 'no retry on an unchanged state'); assert.strictEqual(engine, 1);
+  assert.strictEqual(AM.candidateOf({ ...o, owner_persona: 'tessa' }, { oneBusinessDayAgo: '2026-12-02' }), null, 'Tessa keeps her own rules');
+  assert.strictEqual(AM.candidateOf({ ...o, last_activity_at: '2026-12-02T12:00:00Z' }, { oneBusinessDayAgo: '2026-12-02T00:00:00Z' }), null, 'recent work is not stalled');
+  const failed = await AM.intervene(fakeDb({ objectives: [], email_messages: [] }), { rows: [{ ...o, id: 'o-9', subject_refs: { request: { ...o.subject_refs.request } } }], oneBusinessDayAgo: '2026-12-02T00:00:00Z', deps });
+  assert.strictEqual(failed.results[0].action, 'escalate', 'no original message: escalated, not retried');
+  const ov = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');
+  assert.ok(/amanda_manage'\)\)\.intervene\(supabase, \{ rows, oneBusinessDayAgo: back\.toISOString\(\), limit: 8 \}\)/.test(ov) && /oversight:rerun_failed:/.test(ov));
+});
+
 (async () => {
   for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 16).join('\n    ')}`); } }
   console.log(`\n${pass} passed, ${fail} failed`);
