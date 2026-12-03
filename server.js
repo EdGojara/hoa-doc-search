@@ -2049,6 +2049,8 @@ PROHIBITED LANGUAGE IN ALL COMMUNICATIONS:
 - Never use "effective immediately" in enforcement or violation notices
 - Never use "the Board has determined" when a direct warm answer works
 - Never use cold corporate language with homeowners — warm and professional always
+
+${require('./lib/ai/customer_writing_standard').EXTERNAL_DISCLOSURE_STANDARD}
 `;
 
 // Reindex helpers live in lib/library_reindex.js so both server.js and the

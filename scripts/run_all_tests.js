@@ -403,6 +403,7 @@ const CHECKS = [
   'tests/test_legal_reversals.js',
   'tests/test_amanda_internal_replies.js',
   'tests/test_routine_correspondence.js',
+  'tests/test_disclosure_discipline.js',
   'tests/test_report_delivery.js',
   'tests/test_completion_claims.js',
   'tests/test_closing_statement.js',
