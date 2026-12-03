@@ -17,6 +17,7 @@ const upload = multer({
   limits: { fileSize: 20 * 1024 * 1024, files: 10 },
 });
 const pdfParse = require('pdf-parse');
+require('./lib/pdf/quiet').quietPdfWarnings();
 
 // Anthropic enforces a 5MB cap on each base64 image. Modern phone photos
 // routinely exceed this. Shrink anything oversized down to a safe size before
