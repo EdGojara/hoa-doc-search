@@ -100,7 +100,7 @@ const codes = (t) => W.scanExternalDisclosure(t).map((x) => x.code);
   await check('every external drafter includes the one standard (a drafter that drops it fails here)', () => {
     const root = path.join(__dirname, '..');
     for (const f of ['server.js', 'lib/email/draft_reply.js', 'lib/email/persona_reply.js', 'lib/email/emma_reply.js', 'lib/email/compose_draft.js',
-      'lib/community/amanda_reply.js', 'lib/team/persona_configs.js', 'lib/team/external_reply.js', 'lib/enforcement/drv_reply.js', 'lib/amanda/email_console.js']) {
+      'lib/community/amanda_reply.js', 'lib/team/persona_configs.js', 'lib/team/external_reply.js', 'lib/enforcement/drv_reply.js', 'lib/amanda/email_console.js', 'lib/team/initiate_external.js']) {
       assert.ok(/EXTERNAL_DISCLOSURE_STANDARD/.test(fs.readFileSync(path.join(root, f), 'utf8')), `${f} does not include EXTERNAL_DISCLOSURE_STANDARD`);
     }
     for (const f of ['lib/voice/reason.js', 'api/board_portal.js', 'api/partner_portal.js']) {

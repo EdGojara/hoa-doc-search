@@ -108,6 +108,7 @@ const CHECKS = [
   'tests/test_policy_fee_corrections.js',
   'tests/test_owner_instruction_recorder.js',
   'tests/test_team_run_now.js',
+  'tests/test_initiate_external.js',
   'tests/test_kat_authority_expansion.js',
   'tests/test_tessa_kat_handoff.js',
   'tests/test_error_correction_not_waiver.js',
