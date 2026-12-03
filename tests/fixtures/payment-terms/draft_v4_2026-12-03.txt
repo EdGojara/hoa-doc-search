@@ -115,11 +115,10 @@ For errors involving a debit or charge to your bank account or payment card, you
 
 Do not send full payment card numbers, bank account credentials or passwords by email.
 
-6.3. Investigation. Bedrock will investigate reported payment issues within its control and coordinate with your Association, payment processor and financial institution as appropriate.
-Where applicable, statutory investigation deadlines, provisional credit requirements and notification requirements will be observed by the responsible party.
+6.3. Review. Bedrock will review payment issues reported under Section 6.1 that relate to matters within its control and may coordinate with your Association, payment processor and financial institutions as Bedrock considers appropriate. Some issues, including those involving your financial institution or card issuer, can be resolved only by that institution. Nothing in this section changes any investigation, provisional credit or notice obligation that applicable law places on your financial institution or another party.
 
-6.4. Resolution. Bedrock will communicate the results of its investigation and correct verified errors within its responsibility.
-Nothing in this section limits your right to seek resolution directly through your financial institution or exercise any statutory consumer protection rights.
+6.4. Resolution. Bedrock will respond to reported issues as appropriate. If Bedrock determines that a payment was incorrectly processed or credited because of an error by Bedrock, Bedrock will correct the error by adjusting your Association account, refunding the affected amount or another reasonable method, as Bedrock determines, subject to applicable law. Errors caused by your financial institution, card issuer, payment processor, Association or inaccurate information you provided are not Bedrock's responsibility, although Bedrock will reasonably cooperate in resolving them.
+Nothing in this section limits your right to seek resolution directly through your financial institution or to exercise any rights under applicable consumer protection law.
 
 7. Contact Information
 
@@ -183,8 +182,15 @@ You are responsible for maintaining accurate contact information and may request
 
 12. Limitation of Liability
 
-To the maximum extent permitted by applicable law, Bedrock shall not be liable for indirect, incidental, special, consequential or punitive damages arising from use of the Payment Portal.
-Nothing in these Terms excludes or limits liability that cannot lawfully be excluded or limited, including applicable rights and remedies under the Electronic Fund Transfer Act, Regulation E or other consumer protection laws.
+12.1. Excluded Damages. To the maximum extent permitted by applicable law, Bedrock shall not be liable for any indirect, incidental, special, consequential, exemplary or punitive damages, or for lost profits, late charges or interest imposed by third parties, arising from or related to the Payment Portal or these Terms, even if advised of their possibility.
+
+12.2. Liability Limit. To the maximum extent permitted by applicable law, Bedrock's total liability arising from or related to the Payment Portal or these Terms shall not exceed the payment service fees you paid to Bedrock during the twelve (12) months before the event giving rise to the claim.
+
+12.3. Third Parties and Events Outside Bedrock's Control. Bedrock is not responsible for the acts or omissions of your financial institution, card issuer, payment processor, Association or other third parties, or for delays or failures caused by events beyond Bedrock's reasonable control, including system or network outages, financial institution or payment network delays, security incidents not caused by Bedrock's failure to use reasonable safeguards, and governmental action.
+
+12.4. No Other Warranties. Except as expressly stated in these Terms, the Payment Portal is provided on an "as available" basis, and Bedrock makes no other representations or warranties regarding it, to the extent permitted by applicable law.
+
+12.5. Exceptions. Section 12.2 does not limit Bedrock's obligation to credit to your Association account, or refund, funds Bedrock actually received for your payment as provided in these Terms. Nothing in these Terms excludes or limits liability that cannot lawfully be excluded or limited, including liability for gross negligence or willful misconduct where applicable law does not permit limitation, and rights and remedies under the Electronic Fund Transfer Act, Regulation E, the Texas Deceptive Trade Practices Act or other consumer protection laws.
 
 13. Governing Law and Severability
 
