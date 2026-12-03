@@ -660,11 +660,49 @@ function renderDocs(d) {
         + (x.status === 'refunded' ? '<span class="muted">' + esc(x.confirmation_number || '') + '</span>'
           : '<a href="/api/portal/account/receipt/' + encodeURIComponent(x.id) + '?property_id=' + pid + '" target="_blank" rel="noopener">' + (x.status === 'processing' ? 'Confirmation' : 'Receipt') + (x.confirmation_number ? ' ' + esc(x.confirmation_number) : '') + '</a>')
         + '</li>').join('') + '</ul>';
+    // Report a payment problem (Ed's payment terms 6.1-6.4). Offered only where online payments are on.
+    if (d.payments && d.payments.online) {
+      html += '<p style="margin-top:12px;"><button type="button" class="link-btn" id="reportProblemBtn">Report a problem with a payment</button></p>'
+        + '<form id="reportProblemForm" hidden style="margin-top:10px;">'
+        + '<label style="display:block; margin:8px 0 4px;" for="rpPayment">Which payment</label>'
+        + '<select id="rpPayment" style="width:100%; padding:8px;"><option value="">Not sure / not listed</option>'
+        + rc.map((x) => '<option value="' + esc(x.id) + '">' + esc(day(x.date)) + ' &middot; ' + money(x.amount_cents) + (x.confirmation_number ? ' &middot; ' + esc(x.confirmation_number) : '') + '</option>').join('') + '</select>'
+        + '<label style="display:block; margin:12px 0 4px;" for="rpType">What went wrong</label>'
+        + '<select id="rpType" required style="width:100%; padding:8px;"><option value="">Choose one</option>'
+        + '<option value="incorrect_amount">The amount was wrong</option><option value="duplicate">I was charged more than once</option>'
+        + '<option value="unauthorized">I did not authorize this payment</option><option value="misapplied">The payment was not applied correctly to my account</option>'
+        + '<option value="other">Something else</option></select>'
+        + '<label style="display:block; margin:12px 0 4px;" for="rpDesc">Tell us what happened</label>'
+        + '<textarea id="rpDesc" rows="4" maxlength="2000" required style="width:100%; padding:8px;" placeholder="Describe the suspected error. If the payment is not listed above, include its date and amount."></textarea>'
+        + '<label style="display:block; margin:12px 0 4px;" for="rpPhone">Phone number (optional)</label>'
+        + '<input id="rpPhone" type="tel" maxlength="30" style="width:100%; padding:8px;">'
+        + '<p class="muted" style="margin-top:10px;">Do not enter full card numbers, bank account credentials or passwords.</p>'
+        + '<button type="submit" class="link-btn" id="rpSubmit">Send report</button> <span id="rpStatus" class="muted" role="status"></span>'
+        + '</form>';
+    }
   } else if (Array.isArray(rc)) {
     html += '<p class="muted" style="margin-top:14px;">Receipts for payments you make online appear here. Payments by check are listed in your account history.</p>';
   }
   html += '</div>';
   $('docsSlot').innerHTML = html;
+  const btn = $('reportProblemBtn'), form = $('reportProblemForm');
+  if (btn && form) {
+    btn.addEventListener('click', () => { form.hidden = !form.hidden; });
+    form.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const status = $('rpStatus'), submit = $('rpSubmit');
+      const body = { payment_id: $('rpPayment').value || null, problem_type: $('rpType').value, description: $('rpDesc').value, contact_phone: $('rpPhone').value };
+      if (!body.problem_type) { status.textContent = 'Choose what went wrong.'; return; }
+      if (String(body.description || '').trim().length < 10) { status.textContent = 'Tell us what happened in a sentence or two.'; return; }
+      submit.disabled = true; status.textContent = 'Sending...';
+      try {
+        const r = await fetch('/api/portal/account/payment-problem?property_id=' + pid, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok) { status.textContent = j.detail || 'We could not send your report. Please email info@bedrocktx.com.'; submit.disabled = false; return; }
+        form.innerHTML = '<p><strong>Thank you. We received your report.</strong> ' + (j.already_reported ? 'You already reported this today, so there is nothing more to send.' : 'We will look into it and let you know what we find.' + (j.acknowledgment === 'emailed' ? ' We sent a confirmation to your email.' : '')) + '</p>';
+      } catch (_) { status.textContent = 'We could not send your report. Please email info@bedrocktx.com.'; submit.disabled = false; }
+    });
+  }
 }
 
 function renderContact(d) {
