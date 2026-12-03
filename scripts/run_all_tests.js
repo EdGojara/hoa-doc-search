@@ -505,6 +505,7 @@ const CHECKS = [
   'tests/sql/548_user_profiles_lockdown_e2e.mjs',
   'tests/sql/549_mailing_address_e2e.mjs',
   'tests/sql/643_teammate_contact_details_e2e.mjs',
+  'tests/sql/644_retire_withdrawn_owner_of_record_requests_e2e.mjs',
   'tests/sql/550_vault_documents_e2e.mjs',
   'tests/sql/553_ownership_start_dates_e2e.mjs',
   'tests/test_vault_documents.js',

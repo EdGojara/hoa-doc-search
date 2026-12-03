@@ -1,5 +1,5 @@
-// tests/test_ap_autodraft_standing.js — Emma's standing authority for cleared automatic drafts (Ed 2026-11-28):
-// a bill awaiting approval or on hold whose draft already cleared is approved, accrued and recorded in one
+// tests/test_ap_autodraft_standing.js - Emma's standing authority for cleared automatic drafts (Ed 2026-11-28, narrowed 2026-12-02):
+// a bill awaiting approval (never one on hold) whose draft already cleared is approved, accrued and recorded in one
 // standing execution, only when every condition holds; anything else goes to Amanda's review. Offline.
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost'; process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'x';
 const AD = require('../lib/authorization/ap_autodrafts');
@@ -14,7 +14,8 @@ const facts = (o = {}) => ({ bill: bill(), line: line(), priorDraftBills: 0, dup
 let d = AD.draftChecks(facts());
 check('a bill awaiting approval whose draft cleared: approve, accrue and record; no problems', d.mode === 'approve_accrue_record' && d.problems.length === 0, JSON.stringify(d));
 d = AD.draftChecks(facts({ bill: bill({ status: 'on_hold' }) }));
-check('a bill on hold is handled the same way', d.mode === 'approve_accrue_record' && !d.problems.length);
+// Ed 2026-12-02: "invoices on hold must remain on hold. Preparing a payment must never authorize its release or bypass an existing restriction."
+check('a bill on hold is REFUSED: never approved, accrued or recorded (on hold stays on hold)', d.mode === 'record' && d.refusals.length === 1 && d.problems[0] === AD.ON_HOLD_REFUSAL, JSON.stringify(d));
 check('a disputed bill goes to Amanda', AD.draftChecks(facts({ bill: bill({ status: 'disputed' }) })).problems.some((p) => /disputed/.test(p)));
 check('the bank line must equal the open amount', AD.draftChecks(facts({ line: line({ amount_cents: -9800 }) })).problems.some((p) => /open amount/.test(p)));
 check('outside the date window goes to Amanda', AD.draftChecks(facts({ line: line({ posting_date: '2026-12-20' }) })).problems.some((p) => /date window/.test(p)));
@@ -49,6 +50,24 @@ check('approval and accrual go through the existing ap_engine path', /AE\.accrue
 
 // report: bills marked paid without a payment behind them (stubbed reads)
 (async () => {
+  // ---- on hold stays on hold at execution, whatever the path (standing, Amanda-cleared, owner-authorized)
+  const calls = { approve: 0, accrue: 0, record: 0, updates: 0 };
+  const sbHold = (status) => ({ rpc: async () => ({ data: 'fp1', error: null }),
+    from: (t) => { const b = { select() { return b; }, eq() { return b; }, neq() { return b; }, or() { return b; }, ilike() { return b; }, limit() { return b; }, in() { return b; },
+      update() { calls.updates++; return b; }, insert() { calls.updates++; return b; },
+      single() { return Promise.resolve({ data: t === 'ap_invoices' ? { ...bill({ status }), posting_journal_entry_id: null } : null, error: null }); }, maybeSingle() { return b.single(); },
+      then(res) { return Promise.resolve({ data: [], error: null }).then(res); } }; return b; } });
+  const ctxHold = (status) => ({ supabase: sbHold(status), apEngine: { approveInvoice: async () => { calls.approve++; }, accrueInvoice: async () => { calls.accrue++; return {}; } }, recordPayment: async () => { calls.record++; return {}; } });
+  const item = { invoice_id: 'b1', bank_transaction_id: 'l1', amount_cents: 9817, posting_date: '2026-10-21', fingerprint: 'fp1', mode: 'approve_accrue_record' };
+  const st = await AD.executeStanding(ctxHold('on_hold'), { items: [item], actor: 'Emma (AI accounts payable) under standing authority 00000000-0000-4000-8000-000000000001' });
+  check('execution: a bill on hold is refused before anything happens (no approval, accrual, payment or status write), even with an item prepared to approve', !st.ok && st.results[0].code === 'bill_on_hold'
+    && calls.approve === 0 && calls.accrue === 0 && calls.record === 0 && calls.updates === 0, JSON.stringify({ st, calls }));
+  const own = await AD.executeAuthorized(ctxHold('on_hold'), { id: 'a1', status: 'authorized', scope: AD.SCOPE, authorized_by_email: 'owner@example.test', items: [item] });
+  check('execution: the owner-authorized path refuses a bill on hold too (the hold is released in Payables first)', !own.ok && own.results[0].code === 'bill_on_hold' && calls.approve === 0 && calls.record === 0);
+  const moved = await AD.executeStanding(ctxHold('approved'), { items: [item], actor: 'Emma (AI accounts payable) under standing authority 00000000-0000-4000-8000-000000000001' });
+  check('execution: an item prepared to approve a bill that is no longer awaiting approval is refused (never re-approves)', !moved.ok && moved.results[0].code === 'bill_status_changed' && calls.approve === 0);
+  const stSrc = fs.readFileSync(require.resolve('../lib/authorization/standing'), 'utf8');
+  check('standing: an on-hold bill is a refusal (problems), never a review Amanda could clear or a request to the owner', /problems: refused/.test(stSrc) && /t !== AD\.ON_HOLD_REFUSAL/.test(stSrc));
   const rows = { ap_invoices: [{ id: 'p1', community_id: 'c', vendor_invoice_number: 'A', total_cents: 100, amount_paid_cents: 100, status: 'paid' }, { id: 'p2', community_id: 'c', vendor_invoice_number: 'B', total_cents: 200, amount_paid_cents: 200, status: 'paid' }],
     ap_payment_applications: [{ id: 'a2', invoice_id: 'p2', applied_cents: 200, ap_payments: { id: 'y', status: 'completed', posting_journal_entry_id: 'j', payment_method: 'check', notes: '' } }] };
   const q = (t) => { const b = { _t: t, select() { return b; }, in() { return b; }, eq() { return b; }, order() { return b; }, range(a) { return Promise.resolve({ data: a === 0 ? rows[t] : [], error: null }); } }; return b; };

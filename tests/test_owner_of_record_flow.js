@@ -122,13 +122,31 @@ t('the action registry: scope owner_of_record_corrections, executed by Reese, ti
   assert.strictEqual(a.targetOf({ set_id: S1 }), S1);
 });
 
+t('listPending: a request whose correction was withdrawn (the duplicate) is not shown, so the owner never approves the same correction twice', async () => {
+  const C2 = '66666666-6666-4666-8666-666666666666', A2 = '77777777-7777-4777-8777-777777777777';
+  const req = (id, cid, code) => ({ id, scope: 'owner_of_record_corrections', subject: `Owner authorization ${code}: owner-of-record correction`, summary: 's', status: 'requested',
+    requested_at: '2026-12-01T00:00:00Z', expires_at: '2099-01-01T00:00:00Z', requested_by: 'ai-team:reese', items: [{ correction_id: cid, fingerprint: FP, address: '1 Test Lane' }] });
+  const corr = (id, status) => ({ id, status, operation: 'reassign_tenure_owner', reason: 'r', evidence: {}, provenance: null, planned: { before: { ownerships: [] }, after: { ownerships: [] }, writes: [] } });
+  const tables = { owner_authorizations: [req(A1, C1, 'AAAA1111'), req(A2, C2, 'BBBB2222')], owner_of_record_corrections: [corr(C1, 'proposed'), corr(C2, 'withdrawn')] };
+  const sb = { rpc: async () => ({ data: null, error: null }), from: (tb) => { const q = { select: () => q, eq: () => q, in: () => q, order: () => q, limit: () => q,
+    then: (res, rej) => Promise.resolve({ data: tables[tb] || [], error: null }).then(res, rej) }; return q; } };
+  const out = await OOR.listPending(sb);
+  assert.deepStrictEqual(out.map((r) => r.code), ['AAAA1111']);
+  // Sets: the set itself and every member must still be proposed.
+  const tSet = { kind: 'set', id: 'S' };
+  assert.strictEqual(OOR.isLive(tSet, [corr(C1, 'proposed'), corr(C2, 'proposed')], [C1, C2], { id: 'S', status: 'proposed' }), true);
+  assert.strictEqual(OOR.isLive(tSet, [corr(C1, 'proposed'), corr(C2, 'proposed')], [C1, C2], { id: 'S', status: 'withdrawn' }), false);
+  assert.strictEqual(OOR.isLive(tSet, [corr(C1, 'proposed'), corr(C2, 'applied')], [C1, C2], { id: 'S', status: 'proposed' }), false);
+  assert.strictEqual(OOR.isLive({ kind: 'correction', id: C1 }, [], [C1]), false, 'a correction that cannot be read is not shown');
+});
+
 t('listPending: an open request is listed with who is named now and after (a new contact by its planned name), and whether it is current', async () => {
   // Scar 2026-12-02: the request query left out `scope`, so every request was skipped and Ownership Review showed none.
   const K = '44444444-4444-4444-8444-444444444444', N = '55555555-5555-4555-8555-555555555555';
   const tables = {
     owner_authorizations: [{ id: A1, scope: 'owner_of_record_corrections', subject: 'Owner authorization ABCD1234: owner-of-record correction', summary: 's', status: 'requested',
       requested_at: '2026-12-01T00:00:00Z', expires_at: '2099-01-01T00:00:00Z', requested_by: 'ai-team:reese', items: [{ correction_id: C1, fingerprint: FP, address: '1 Test Lane' }] }],
-    owner_of_record_corrections: [{ id: C1, operation: 'reassign_tenure_owner', reason: 'r', evidence: { deed_instrument: 'X' }, provenance: null, planned: {
+    owner_of_record_corrections: [{ id: C1, status: 'proposed', operation: 'reassign_tenure_owner', reason: 'r', evidence: { deed_instrument: 'X' }, provenance: null, planned: {
       before: { ownerships: [{ contact_id: K, tenure_id: 't' }], balances: { t: 100 }, ledger: [{ id: 'h1' }] }, after: { ownerships: [{ contact_id: K, tenure_id: 'p', end_date: '2022-03-28' }, { contact_id: N, tenure_id: 't', start_date: '2022-03-29' }], balances: { t: 100 }, ledger: [{ id: 'h1', resolved_owner: 't' }] },
       writes: [{ table: 'contacts', op: 'insert', id: N, full_name: 'Buyer Person' }, { table: 'homeowner_transactions', op: 'restamp' }] } }],
     contacts: [{ id: K, full_name: 'Seller Person' }],
