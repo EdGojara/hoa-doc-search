@@ -455,6 +455,7 @@ const _STAFF_GATE_PUBLIC = [
   // Static infrastructure
   /^\/robots\.txt$/,
   /^\/version$/,                            // running-commit probe — SHA + boot time only, no data
+  /^\/api\/team\/run-now\/[a-z_]+$/,         // server-to-server: runs an existing teammate runner now; HMAC-signed with the server secret (api/team_run_now.js)
   /^\/favicon\.ico$/,
   /^\/logos\//,
   /^\/assets\//,
@@ -1446,6 +1447,7 @@ app.use('/api/agent-browser', require('./api/agent_browser'));  // owner-only: g
 app.use('/api/amanda/voice', require('./api/amanda_voice'));  // Talk to Amanda (owner only; Ed 2026-11-26)
 app.use('/api/phone', require('./api/phone'));               // Claire + Amanda on the telephone (ElevenLabs phone agents; Ed 2026-11-27)
 app.use('/api/amanda', require('./api/amanda'));
+app.use('/api/team/run-now', require('./api/team_run_now'));   // existing teammate runners on demand, signed (Ed 2026-12-03)
 app.use('/api/team/backlog', require('./api/team_backlog'));   // Reese's historical mail, on demand (Ed 2026-12-02)
 // Staff Time & Attendance (Ed 2026-10-26, migration 547): employee routes act as the
 // signed-in employee (their own token, row-level security); /admin routes are owner-only.
