@@ -21,7 +21,7 @@ const t = (name, fn) => queue.push([name, fn]);
 // ---------------------------------------------------------------- fakes
 function fakeSupabase(tables) {
   const db = JSON.parse(JSON.stringify(tables));
-  for (const k of ['payments', 'assessment_autopay', 'assessment_autopay_runs']) db[k] = db[k] || [];
+  for (const k of ['payments', 'assessment_autopay', 'assessment_autopay_runs', 'assessment_autopay_notices']) db[k] = db[k] || [];
   let seq = 0;
   function builder(table) {
     const filters = []; let op = 'select'; let payload = null; let limitN = null; let single = null;
@@ -30,6 +30,11 @@ function fakeSupabase(tables) {
       const match = rows.filter((r) => filters.every((f) => f(r)));
       let out;
       if (op === 'insert') {
+        // UNIQUE (autopay_id, dedupe_key) on the notices table, as in migration 648.
+        if (table === 'assessment_autopay_notices') {
+          const dup = (Array.isArray(payload) ? payload : [payload]).some((n) => rows.some((r) => r.autopay_id === n.autopay_id && r.dedupe_key === n.dedupe_key));
+          if (dup) return { data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint' } };
+        }
         const list = (Array.isArray(payload) ? payload : [payload]).map((r) => ({ id: `row${++seq}`, created_at: new Date().toISOString(), ...r }));
         db[table] = rows.concat(list); out = list;
       } else if (op === 'update') { match.forEach((r) => Object.assign(r, payload)); out = match; }
@@ -41,6 +46,10 @@ function fakeSupabase(tables) {
       select() { return b; }, order() { return b; }, not() { return b; },
       eq(c, v) { filters.push((r) => String(r[c]) === String(v)); return b; },
       lte(c, v) { filters.push((r) => r[c] != null && String(r[c]) <= String(v)); return b; },
+      gte(c, v) { filters.push((r) => r[c] != null && String(r[c]) >= String(v)); return b; },
+      lt(c, v) { filters.push((r) => r[c] != null && String(r[c]) < String(v)); return b; },
+      gt(c, v) { filters.push((r) => r[c] != null && String(r[c]) > String(v)); return b; },
+      neq(c, v) { filters.push((r) => String(r[c]) !== String(v)); return b; },
       is(c, v) { filters.push((r) => (r[c] == null) === (v == null)); return b; },
       in(c, vs) { filters.push((r) => vs.map(String).includes(String(r[c]))); return b; },
       limit(n) { limitN = n; return b; },
@@ -70,7 +79,7 @@ function world({ balance = 71900, fees = FEES_ON, payments = true, autopay = nul
   if (fees) cfg.payment_fees = fees;
   return fakeSupabase({
     properties: [{ id: P1, community_id: C, street_address: '1 Test Ct', trusted_account_number: 'T-TEST-1', payment_sandbox: false }],
-    communities: [{ id: C, name: 'Test Association', slug: 'test', hoa_legal_name: 'Test Association, Inc.',
+    communities: [{ id: C, name: 'Test Association', slug: 'test', hoa_legal_name: 'Test Association, Inc.', profile: { assessment_frequency: 'monthly' },
       stripe_connected_account_id: ACCT, gl_cutover_date: '2026-08-01', is_demo: false, stripe_onboarding_status: 'enabled', portal_module_config: cfg }],
     ownership_tenures: [{ id: TEN, community_id: C, property_id: P1, kind: 'owner', end_date: null, start_date: '2026-01-01' }],
     property_ownerships: [{ tenure_id: TEN, contact_id: 'contact-1', is_primary: true, start_date: '2026-01-01' }],
@@ -119,7 +128,10 @@ function fakeStripe({ outcome = 'succeeded', intents = {}, setup = null } = {}) 
 const LIVE = 'sk_live_x';
 const ON = { AUTOPAY_CHARGES_ENABLED: 'true' };
 const OFF = {};
-const deps = (sb, st) => ({ supabase: sb, stripeLib: st, key: LIVE, excludeDemo: async (q) => q });
+// Emails: a Bedrock sender and a captured outbox; nothing leaves the test.
+const outbox = [];
+const deps = (sb, st) => ({ supabase: sb, stripeLib: st, key: LIVE, excludeDemo: async (q) => q, log: quiet,
+  fromAddress: 'Bedrock <billing@bedrocktx.com>', sendEmail: async (o) => { outbox.push(o); return { ok: true, vendor_message_id: `msg_${outbox.length}` }; } });
 const quiet = { warn() {}, error() {}, log() {} };
 const runs = (sb) => sb._db.assessment_autopay_runs.map((r) => r.outcome);
 
@@ -145,12 +157,16 @@ t('switch OFF (default): no enrollment, no notice, nothing charged', async () =>
 t('enrollment: platform customer, setup session on_behalf_of the association, disclosure accepted first', async () => {
   const sb = world({ balance: 0 }); const st = fakeStripe();
   const terms = (await AI.autopayEnrollmentTerms(deps(sb, st), { propertyId: P1 })).terms;
-  assert.ok(terms.disclosure.some((l) => /calculated on that payment's actual amount at the time of the charge/.test(l)));
-  assert.ok(terms.disclosure.some((l) => /Today's schedule: Bank account: \$2\.95; Credit card: 3\.5%; Debit or prepaid card: 3\.5%\./.test(l)));
-  assert.ok(terms.disclosure.some((l) => /info@bedrocktx\.com, at least 3 business days before the scheduled payment date/.test(l)));
-  assert.ok(terms.disclosure.some((l) => /10 days before each payment/.test(l) && /total that will be debited/.test(l)));
+  assert.ok(terms.disclosure.some((l) => /based on that payment's amount and your payment method/.test(l)));
+  assert.ok(terms.disclosure.some((l) => /Current fee schedule: Bank account: \$2\.95; Credit card: 3\.5%; Debit or prepaid card: 3\.5%\./.test(l)));
+  assert.ok(terms.disclosure.some((l) => /info@bedrocktx\.com or call \(832\) 588-2485 at least 3 business days before the next payment date/.test(l)));
+  assert.ok(terms.disclosure.some((l) => /10 days before each payment/.test(l) && /the amount, the fee, the total and the date/.test(l)));
+  assert.strictEqual(terms.recurring_authorization, AI.RECURRING_AUTHORIZATION_TEXT);
   assert.ok(!terms.disclosure.join(' ').includes('—'), 'no em dashes in homeowner text');
-  const opts = { propertyId: P1, payer: { name: 'Owner', email: 'owner@example.com' }, successUrl: 'https://x/portal?autopay=1&session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://x/portal/autopay', env: ON };
+  const opts = { propertyId: P1, payer: { name: 'Owner', email: 'owner@example.com' }, successUrl: 'https://x/portal?autopay=1&session_id={CHECKOUT_SESSION_ID}', cancelUrl: 'https://x/portal/autopay', env: ON,
+    frequency: 'monthly', chargeDay: '5', recurringAuthorized: true };
+  const noRecurring = await AP.beginEnrollment({ ...opts, recurringAuthorized: false, acceptedTermsVersion: terms.version }, deps(sb, st));
+  assert.strictEqual(noRecurring.ok, false, 'the separate recurring authorization is required'); assert.strictEqual(st.customers.length, 0);
   const stale = await AP.beginEnrollment({ ...opts, acceptedTermsVersion: 'not-what-they-saw' }, deps(sb, st));
   assert.strictEqual(stale.status, 409); assert.strictEqual(stale.error, 'terms_changed'); assert.strictEqual(st.customers.length, 0);
   const r = await AP.beginEnrollment({ ...opts, acceptedTermsVersion: terms.version, maxAmountCents: 100000 }, deps(sb, st));
@@ -162,14 +178,17 @@ t('enrollment: platform customer, setup session on_behalf_of the association, di
   const row = sb._db.assessment_autopay[0];
   assert.strictEqual(row.status, 'pending_setup'); assert.strictEqual(row.stripe_customer_id, 'cus_platform_1');
   assert.strictEqual(row.connected_account_id, ACCT); assert.strictEqual(row.setup_session_id, 'cs_setup_1');
-  assert.strictEqual(row.authorized_terms_version, terms.version); assert.ok(/at the time of the charge/.test(row.authorized_terms));
+  assert.strictEqual(row.authorized_terms_version, terms.version); assert.ok(/based on that payment's amount/.test(row.authorized_terms));
   assert.strictEqual(row.tenure_id, TEN); assert.strictEqual(row.max_amount_cents, 100000);
+  assert.strictEqual(row.frequency, 'monthly'); assert.strictEqual(row.day_of_month, 5); assert.strictEqual(row.charge_day_mode, 'day_of_month');
+  assert.strictEqual(row.recurring_authorization_text, AI.RECURRING_AUTHORIZATION_TEXT);
+  assert.strictEqual(row.authorized_fee_schedule_hash, terms.fee_schedule_hash);
 });
 t('enrollment with cards off (v1 / pre-switch schedule): setup session offers only the bank account; terms list only it', async () => {
   const sb = world({ balance: 0, fees: FEES }); const st = fakeStripe();
   const terms = (await AI.autopayEnrollmentTerms(deps(sb, st), { propertyId: P1 })).terms;
   assert.deepStrictEqual(terms.fee_schedule.list, ['Bank account: $2.95 up to and including $350.00; $5.95 above $350.00']);
-  const r = await AP.beginEnrollment({ propertyId: P1, payer: { name: 'O', email: 'o@example.com' }, successUrl: 'a', cancelUrl: 'b', env: ON, acceptedTermsVersion: terms.version }, deps(sb, st));
+  const r = await AP.beginEnrollment({ propertyId: P1, payer: { name: 'O', email: 'o@example.com' }, successUrl: 'a', cancelUrl: 'b', env: ON, acceptedTermsVersion: terms.version, frequency: 'monthly', chargeDay: '5', recurringAuthorized: true }, deps(sb, st));
   assert.ok(r.ok, JSON.stringify(r));
   assert.deepStrictEqual(st.sessions[0].paymentMethodTypes, ['us_bank_account']);
 });
@@ -305,15 +324,21 @@ t('notice names the assessment, the fee for the saved method and the total; reco
   assert.match(sent[0].subject, /\$355\.96/);
   const ap = sb._db.assessment_autopay[0];
   assert.strictEqual(ap.noticed_amount_cents, 35001); assert.strictEqual(ap.noticed_fee_cents, 595); assert.strictEqual(ap.noticed_total_cents, 35596);
-  // The email body itself.
-  const emailPath = require.resolve('../lib/notifications/email');
-  let mail = null;
-  require.cache[emailPath] = { id: emailPath, filename: emailPath, loaded: true, exports: { sendEmail: async (o) => { mail = o; return { ok: true }; } } };
+  // The email body itself (through the notices table, with a Bedrock sender).
   const { sendNotice } = require('../lib/payments/autopay_jobs');
-  await sendNotice({ to: 'owner@example.com', subject: 's', autopay: { ...ap, method_label: 'TEST BANK', method_last4: '6789' }, amountCents: 35001, feeCents: 595, totalCents: 35596, feeLabel: 'Processing fee (bank account)', associationName: 'Test Association, Inc.' });
-  assert.match(mail.text, /Assessment:\s+\$350\.01/); assert.match(mail.text, /Processing fee:\s+\$5\.95/); assert.match(mail.text, /Total debited:\s+\$355\.96/);
-  assert.match(mail.text, /Date:\s+Tuesday, December 15, 2026/); assert.match(mail.text, /info@bedrocktx\.com/);
-  await assert.rejects(sendNotice({ to: 'x@example.com', subject: 's', autopay: ap, amountCents: 100, feeCents: 5, totalCents: 104, associationName: 'A' }), /total does not equal/);
+  const before = outbox.length;
+  const nd = deps(sb, fakeStripe());
+  const sentR = await sendNotice({ autopay: { ...ap, method_label: 'TEST BANK', method_last4: '6789' }, amountCents: 35001, feeCents: 595, totalCents: 35596, feeLabel: 'Payment service fee (bank account)' }, nd);
+  assert.strictEqual(sentR.action, 'sent');
+  const mail = outbox[before];
+  assert.match(mail.text, /Amount applied to your account: \$350\.01/); assert.match(mail.text, /Payment service fee \(not applied to your account\): \$5\.95/);
+  assert.match(mail.text, /Total to be debited: \$355\.96/);
+  assert.match(mail.text, /Date: Tuesday, December 15, 2026/); assert.match(mail.text, /info@bedrocktx\.com/);
+  assert.ok(mail.html && !/[–—]/.test(mail.text + mail.html), 'html present, no dashes');
+  // Re-run: the notices table refuses a second send for the same date and total.
+  const again = await sendNotice({ autopay: ap, amountCents: 35001, feeCents: 595, totalCents: 35596 }, nd);
+  assert.strictEqual(again.action, 'already_sent'); assert.strictEqual(outbox.length, before + 1);
+  await assert.rejects(sendNotice({ autopay: ap, amountCents: 100, feeCents: 5, totalCents: 104 }, nd), /total does not equal/);
 });
 t('fee rules changed since the notice: re-noticed, not charged', async () => {
   const sb = world({ fees: { ...FEES_ON, credit_card: { ...FEES_ON.credit_card, percent_bps: 300 } }, autopay: enrollment() }); const st = fakeStripe();

@@ -1662,10 +1662,10 @@ function renderPortal(ctx) {
       if (a.status === 'active') {
         body = '<b style="color:#166534;">● Automatic payments are on</b>'
           + '<div style="margin-top:3px;">Next: <b>'
-          + (a.noticed_total_cents ? money(a.noticed_total_cents) : 'your balance plus the processing fee')
+          + (a.noticed_total_cents ? money(a.noticed_total_cents) : 'your balance plus the payment service fee')
           + '</b> on <b>' + day(a.next_charge_at) + '</b>, from ' + escapeHtml(method) + '.</div>'
-          + (a.noticed_total_cents && a.noticed_fee_cents ? '<div style="color:#64748b;">' + money(a.noticed_amount_cents) + ' assessment + ' + money(a.noticed_fee_cents) + ' processing fee.</div>' : '')
-          + (a.max_amount_cents ? '<div style="color:#64748b;">We never take more than ' + money(a.max_amount_cents) + '.</div>' : '');
+          + (a.noticed_total_cents && a.noticed_fee_cents ? '<div style="color:#64748b;">' + money(a.noticed_amount_cents) + ' assessment + ' + money(a.noticed_fee_cents) + ' payment service fee.</div>' : '')
+          + (a.max_amount_cents ? '<div style="color:#64748b;">Maximum per payment: ' + money(a.max_amount_cents) + '.</div>' : '');
       } else if (a.status === 'paused') {
         // A pause is always something the homeowner needs to act on, so it says
         // why in their words rather than showing a status word.
@@ -1673,22 +1673,36 @@ function renderPortal(ctx) {
           + '<div style="margin-top:3px;">' + escapeHtml(a.status_reason || 'We stopped and need you to take a look.') + '</div>';
       } else if (a.status === 'failed') {
         body = '<b style="color:#b91c1c;">● Automatic payments stopped</b>'
-          + '<div style="margin-top:3px;">' + escapeHtml(a.status_reason || 'The last few payments did not go through.') + '</div>';
+          + '<div style="margin-top:3px;">' + escapeHtml(a.status_reason || 'The last few payments did not go through.') + '</div>'
+          + (canEnroll ? '<div><a href="/portal/autopay" style="color:#2A4870;">Set up automatic payments again</a></div>' : '');
       } else if (a.status === 'pending_setup') {
         body = '<b style="color:#64748b;">Automatic payments: not finished</b>'
           + '<div style="margin-top:3px;">You started setting this up but did not finish authorising it.'
           + (canEnroll ? ' <a href="/portal/autopay" style="color:#2A4870;">Finish setting up</a>' : '') + '</div>';
       }
       if (!body) return;
+      // Coordinator 2026-12-03: name the property, and cancel only this
+      // property's enrollment (the server refuses a property mismatch).
+      const apProp = (j.property && j.property.street_address) || '';
+      const apPid = (j.property && j.property.id) || _pid || '';
+      const apQs = apPid ? '?property_id=' + encodeURIComponent(apPid) : '';
+      const live = a.status === 'active' || a.status === 'paused';
       wrap.innerHTML = body
-        + '<div style="margin-top:6px;"><a href="#" id="autopayOff" style="color:#475569; font-size:12px;">Turn off automatic payments</a></div>';
+        + (apProp ? '<div style="color:#64748b;">Property: ' + escapeHtml(apProp) + '</div>' : '')
+        + (live ? '<div style="margin-top:6px;"><a href="/portal/autopay' + apQs + '" style="color:#2A4870; font-size:12px; font-weight:600;">Manage AutoPay</a>'
+          + ' &nbsp;·&nbsp; <a href="#" id="autopayOff" style="color:#475569; font-size:12px;">Turn off automatic payments' + (apProp ? ' for ' + escapeHtml(apProp) : '') + '</a></div>' : '')
+        + '<div id="autopayOffErr" style="color:#b91c1c; font-size:12px;"></div>';
       wrap.style.display = 'block';
       const off = document.getElementById('autopayOff');
       if (off) off.onclick = async (e) => {
         e.preventDefault();
-        if (!confirm('Turn off automatic payments? You will need to pay each balance yourself.')) return;
-        await fetch('/api/portal/autopay/cancel', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-        location.reload();
+        if (!confirm('Turn off automatic payments' + (apProp ? ' for ' + apProp : '') + '? You will need to pay each balance yourself.')) return;
+        try {
+          const r = await fetch('/api/portal/autopay/cancel' + apQs, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ property_id: apPid || null }) });
+          const k = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(k.hint || k.error || 'Could not turn off automatic payments. Please contact us.');
+          location.reload();
+        } catch (er) { document.getElementById('autopayOffErr').textContent = er.message; }
       };
     } catch (_) { /* the balance card must render regardless */ }
   })();

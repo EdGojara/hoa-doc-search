@@ -24,6 +24,7 @@
   li { margin: 4px 0; }
   .disclosure { background: var(--cream, #FAFAF6); border-left: 3px solid var(--gold, #D4AF37); padding: 10px 12px 10px 4px; margin: 12px 0; }
   label.field { display: block; font-size: 13.5px; margin: 14px 0 4px; font-weight: 600; }
+  select.sel { width: 100%; padding: 10px 12px; border: 1px solid var(--rule, #E5E3DA); border-radius: 8px; font-size: 15px; background: #fff; }
   input[type="text"] { width: 100%; padding: 10px 12px; border: 1px solid var(--rule, #E5E3DA); border-radius: 8px; font-size: 15px; }
   label.agree { display: flex; gap: 10px; align-items: flex-start; font-size: 13.5px; margin: 14px 0; cursor: pointer; }
   label.agree input { margin-top: 3px; }
@@ -48,24 +49,46 @@
     <p><a href="/portal">Back to the portal</a></p>
   </div>
 
+  <!-- Enrolled: status, the copy of the authorization, change / accept updated terms, cancel. -->
+  <div id="stepManage" class="card hidden">
+    <h2>AutoPay</h2>
+    <p class="muted">Property: <b id="mProp"></b></p>
+    <div id="mStatus"></div>
+    <div id="mReauth" class="note hidden"></div>
+    <h3>Your authorization</h3>
+    <div id="mRecord" class="disclosure"></div>
+    <button class="primary" id="btnChange" style="margin-top:8px;">Change schedule or maximum</button>
+    <p style="margin-top:14px;"><a href="#" id="btnCancel" style="color:#b91c1c; font-weight:600;">Cancel AutoPay for this property</a></p>
+    <div class="muted">Cancel at least 3 business days before a scheduled payment. A payment already submitted for processing may still complete.</div>
+    <div class="err" id="errManage"></div>
+  </div>
+
   <div id="stepTerms" class="card hidden">
     <div id="cancelledNote" class="note hidden">You left the authorization page, so nothing was set up and no money has moved.</div>
-    <h2>Pay your balance automatically</h2>
-    <p class="muted">Automatic payments to <b id="assocName"></b> from a card or bank account you choose on the next screen.</p>
+    <h2 id="termsTitle">Pay your balance automatically</h2>
+    <p class="muted">Automatic payments to <b id="assocName"></b> for <b id="propName"></b>, from a card or bank account<span id="methodNext"> you choose on the next screen</span>.</p>
 
-    <h3>Processing fees</h3>
+    <h3>Payment service fees</h3>
     <ul id="feeList"></ul>
 
     <h3>How automatic payments work</h3>
     <div class="disclosure"><ul id="discList"></ul></div>
 
+    <h3>Your schedule</h3>
+    <label class="field" for="freq">How often</label>
+    <select id="freq" class="sel"></select>
+    <label class="field" for="day">Payment date</label>
+    <select id="day" class="sel"></select>
+    <div class="muted">Each payment is your full account balance on that date, plus the payment service fee. Your first payment is at least 12 days away so we can send the 10-day notice.</div>
+
     <label class="field" for="cap">Maximum per payment (optional)</label>
     <input type="text" id="cap" inputmode="decimal" placeholder="No maximum" autocomplete="off">
     <div class="muted">Applies to the total including the fee. Anything above it is not taken; we ask you first.</div>
 
-    <label class="agree"><input type="checkbox" id="agree"><span>I have read these terms, including the processing fee, and authorize automatic payments on these terms.</span></label>
+    <label class="agree"><input type="checkbox" id="agree"><span>I have read these terms, including the payment service fee schedule, and agree to them.</span></label>
+    <label class="agree"><input type="checkbox" id="agreeRecurring"><span id="recurringText"></span></label>
     <button class="primary" id="btnContinue" disabled>Continue to authorize</button>
-    <div class="muted" style="margin-top:8px;">Next you choose a card or bank account on Stripe's secure page. No money moves when you set this up.</div>
+    <div class="muted" style="margin-top:8px;" id="nextHint">Next you choose a card or bank account on Stripe's secure page. No money moves when you set this up.</div>
     <div class="err" id="errTerms"></div>
   </div>
 </main>
@@ -73,11 +96,12 @@
 (function () {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const steps = ['stepLoading', 'stepUnavailable', 'stepTerms'];
+  const steps = ['stepLoading', 'stepUnavailable', 'stepTerms', 'stepManage'];
   const show = (id) => steps.forEach((s) => $(s).classList.toggle('hidden', s !== id));
   const params = new URLSearchParams(location.search);
-  let terms = null;
-
+  let terms = null; let options = null; let mode = 'enroll'; let state = null;
+  const money = (c) => '$' + (Number(c || 0) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const day = (d) => (d ? new Date(String(d).slice(0, 10) + 'T12:00:00Z').toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) : '');
 
   // Account with legal counsel (Ed 2026-11-22): the server refuses payment and
   // sends the firm on file. Shown as text only; nothing is filled in if missing.
@@ -103,14 +127,40 @@
     el.textContent = '';
     (items || []).filter(Boolean).forEach((t) => { const li = document.createElement('li'); li.textContent = t; el.appendChild(li); });
   }
+  function opt(sel, value, label, selected) { const o = document.createElement('option'); o.value = value; o.textContent = label; if (selected) o.selected = true; sel.appendChild(o); }
 
-  function renderTerms(t, assocName) {
-    terms = t;
+  // Frequency limited to the association's schedule (server-decided); payment
+  // date 1-28, or the assessment due date where it is on record.
+  function renderSchedule(o, current) {
+    const f = $('freq'); const d = $('day');
+    f.textContent = ''; d.textContent = '';
+    (o.frequencies || []).forEach((x) => opt(f, x.value, x.label, current ? current.frequency === x.value : x.value === o.cadence));
+    if (o.due_date && o.due_date.available) opt(d, 'due_date', o.due_date.label, current ? current.charge_day_mode === 'due_date' : true);
+    for (let i = 1; i <= 28; i++) opt(d, String(i), 'Day ' + i + ' of the month', current ? current.charge_day_mode !== 'due_date' && Number(current.day_of_month) === i : false);
+    syncDue();
+  }
+  function syncDue() {
+    // Paying on the due date follows the association's own assessment frequency.
+    if ($('day').value === 'due_date' && options) { $('freq').value = options.cadence; $('freq').disabled = true; }
+    else $('freq').disabled = false;
+  }
+
+  function renderTerms(t, o, assocName, propName, current) {
+    terms = t; options = o;
     $('assocName').textContent = assocName || 'your association';
-    const fs = t.fee_schedule || {};
-    fillList($('feeList'), fs.list);
+    $('propName').textContent = propName || 'this property';
+    fillList($('feeList'), (t.fee_schedule || {}).list);
     fillList($('discList'), t.disclosure);
-    $('agree').checked = false;
+    $('recurringText').textContent = t.recurring_authorization || '';
+    renderSchedule(o, current);
+    if (current) {
+      $('termsTitle').textContent = 'Update your AutoPay';
+      $('methodNext').textContent = current.method_label ? ' (' + current.method_label + (current.method_last4 ? ' ending ' + current.method_last4 : '') + ')' : '';
+      $('btnContinue').textContent = 'Authorize these terms';
+      $('nextHint').textContent = 'Your saved payment method stays the same. We email you a copy of this authorization.';
+      $('cap').value = current.max_amount_cents ? (current.max_amount_cents / 100).toFixed(2) : '';
+    }
+    $('agree').checked = false; $('agreeRecurring').checked = false;
     $('btnContinue').disabled = true;
     show('stepTerms');
   }
@@ -123,41 +173,102 @@
     return Math.round(n * 100);
   }
 
-  // The lot being set up: the URL's property_id, else the portal's current lot.
-  // Without it an owner of two or more lots got the server's default lot
-  // (Ed 2026-11-22 sandbox test).
   function propQs() {
     let pid = params.get('property_id') || '';
     if (!pid) { try { pid = sessionStorage.getItem('bedrock_portal_property_id') || ''; } catch (_) {} }
     return pid ? '?property_id=' + encodeURIComponent(pid) : '';
   }
 
-  async function begin() {
+  async function submit() {
     const btn = $('btnContinue');
     $('errTerms').textContent = '';
     let cap;
     try { cap = capCents(); } catch (e) { $('errTerms').textContent = e.message; return; }
-    btn.disabled = true; btn.textContent = 'Opening…';
+    const label = btn.textContent;
+    btn.disabled = true; btn.textContent = mode === 'enroll' ? 'Opening…' : 'Saving…';
     try {
-      const r = await fetch('/api/portal/autopay/begin' + propQs(), {
-        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accepted_terms_version: terms.version, max_amount_cents: cap }),
+      const body = { accepted_terms_version: terms.version, recurring_authorized: $('agreeRecurring').checked === true,
+        frequency: $('freq').value, charge_day: $('day').value, max_amount_cents: cap };
+      const r = await fetch((mode === 'enroll' ? '/api/portal/autopay/begin' : '/api/portal/autopay/reauthorize') + propQs(), {
+        method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
       const j = await r.json().catch(() => ({}));
       if (r.status === 401) { location.href = '/portal-login.html'; return; }
       if (r.status === 409 && j.error === 'terms_changed' && j.terms) {
-        renderTerms(j.terms, $('assocName').textContent);
+        renderTerms(j.terms, options, $('assocName').textContent, $('propName').textContent, mode === 'enroll' ? null : state);
         $('errTerms').textContent = 'The terms changed since this page loaded. Please read them again.';
         return;
       }
-      if (!r.ok || !j.setup_url) throw new Error(j.hint || j.detail || j.error || 'Could not start automatic payments.');
-      location.href = j.setup_url;
+      if (!r.ok) throw new Error(j.hint || j.detail || j.error || 'Could not save automatic payments.');
+      if (mode === 'enroll') { if (!j.setup_url) throw new Error('Could not start automatic payments.'); location.href = j.setup_url; return; }
+      await start();
     } catch (e) {
       $('errTerms').textContent = e.message;
     } finally {
-      btn.textContent = 'Continue to authorize';
-      btn.disabled = !$('agree').checked;
+      btn.textContent = label;
+      btn.disabled = !($('agree').checked && $('agreeRecurring').checked);
     }
+  }
+
+  function renderRecord(rec) {
+    const el = $('mRecord'); el.textContent = '';
+    if (!rec) { el.textContent = 'Your authorization copy is not available here yet. Contact us and we will send it.'; return; }
+    const rows = [['Authorized by', rec.payer_name], ['Email', rec.payer_email], ['Association', rec.association], ['Property', rec.property_address],
+      ['Payment method', rec.payment_method], ['Frequency', rec.frequency], ['Payment date', rec.payment_date], ['Amount', rec.amount_method],
+      ['Maximum per payment', rec.maximum_cents ? money(rec.maximum_cents) + ' including the fee' : 'No maximum'],
+      ['Authorized', rec.authorized_at ? new Date(rec.authorized_at).toLocaleString('en-US', { timeZone: 'America/Chicago' }) + ' Central' : ''],
+      ['Terms version', rec.terms_version]];
+    const ul = document.createElement('ul');
+    rows.filter((r) => r[1]).forEach(([k, v]) => { const li = document.createElement('li'); li.textContent = k + ': ' + v; ul.appendChild(li); });
+    el.appendChild(ul);
+    const add = (title, items) => { const h = document.createElement('div'); h.style.cssText = 'font-weight:600;margin-top:8px;font-size:13.5px;'; h.textContent = title; el.appendChild(h); const u = document.createElement('ul'); fillList(u, items); el.appendChild(u); };
+    add('Fee schedule', rec.fee_schedule);
+    add('Your recurring authorization', [rec.recurring_authorization]);
+    add('Terms', rec.disclosure);
+    add('How to cancel', [rec.how_to_cancel]);
+  }
+
+  function renderManage(j) {
+    const a = j.autopay; state = a;
+    $('mProp').textContent = (j.property && j.property.street_address) || 'this property';
+    const st = $('mStatus'); st.textContent = '';
+    const p = document.createElement('p');
+    if (a.status === 'active') {
+      p.innerHTML = '<b style="color:#166534;">AutoPay is on.</b> ';
+      p.appendChild(document.createTextNode((a.schedule_text ? a.schedule_text.frequency + ', ' + a.schedule_text.date + '. ' : '')
+        + (a.next_charge_at ? 'Next payment ' + day(a.next_charge_at) + (a.noticed_total_cents ? ': ' + money(a.noticed_total_cents) + ' including the fee.' : '. We email the exact amount at least 10 days before.') : '')));
+    } else {
+      p.innerHTML = '<b style="color:#b45309;">AutoPay is paused.</b> ';
+      p.appendChild(document.createTextNode(a.status_reason || ''));
+    }
+    st.appendChild(p);
+    const rn = $('mReauth');
+    if (a.reauth_required_at || (j.manage && j.manage.terms_current === false)) {
+      rn.textContent = 'The AutoPay terms or fees changed. Payments continue on the terms you accepted until '
+        + (a.reauth_deadline ? day(a.reauth_deadline) : 'the change applies') + ', then pause until you accept the updated terms. Use the button below to review them.';
+      rn.classList.remove('hidden');
+      $('btnChange').textContent = 'Review and accept the updated terms';
+    } else rn.classList.add('hidden');
+    if (a.status === 'paused') $('btnChange').textContent = 'Review and resume AutoPay';
+    renderRecord(a.authorization_record);
+    $('btnChange').disabled = !j.manage;
+    $('btnChange').onclick = () => { if (!j.manage) return; mode = 'update'; renderTerms(j.manage.terms, j.manage.options, j.manage.association_name, $('mProp').textContent, a); };
+    $('btnCancel').onclick = async (e) => {
+      e.preventDefault();
+      const addr = $('mProp').textContent;
+      if (!confirm('Cancel AutoPay for ' + addr + '? You will need to pay each balance yourself.')) return;
+      $('errManage').textContent = '';
+      try {
+        const r = await fetch('/api/portal/autopay/cancel' + propQs(), { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ property_id: j.property && j.property.id }) });
+        const k = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(k.hint || k.error || 'Could not cancel. Please contact us.');
+        unavailable('AutoPay for ' + addr + ' is cancelled. We emailed you a confirmation.'
+          + (k.in_flight ? ' A payment submitted on ' + day(k.in_flight.date) + ' may still complete.' : '')
+          + ' If you do not receive the confirmation, contact us.');
+      } catch (er) { $('errManage').textContent = er.message; }
+    };
+    show('stepManage');
   }
 
   async function start() {
@@ -168,15 +279,21 @@
       if (r.status === 401) { location.href = '/portal-login.html'; return; }
       j = await r.json();
     } catch (_) { return unavailable('Could not load automatic payments. Please try again.'); }
-    const en = j && j.enrollment;
     if (j && j.legal_hold) { renderCounsel(j.legal_hold, $('counsel')); return unavailable(j.legal_hold.message); }
-    if (!en || !en.available || !en.terms) return unavailable(en && en.reason);
+    const a = j && j.autopay;
+    if (a && (a.status === 'active' || a.status === 'paused')) { mode = 'update'; return renderManage(j); }
+    const en = j && j.enrollment;
+    if (!en || !en.available || !en.terms || !en.options) return unavailable(en && en.reason);
+    mode = 'enroll';
     if (params.get('cancelled') === '1') $('cancelledNote').classList.remove('hidden');
-    renderTerms(en.terms, en.association_name);
+    renderTerms(en.terms, en.options, en.association_name, j.property && j.property.street_address, null);
   }
 
-  $('agree').addEventListener('change', () => { $('btnContinue').disabled = !$('agree').checked; });
-  $('btnContinue').addEventListener('click', begin);
+  const syncBtn = () => { $('btnContinue').disabled = !($('agree').checked && $('agreeRecurring').checked); };
+  $('agree').addEventListener('change', syncBtn);
+  $('agreeRecurring').addEventListener('change', syncBtn);
+  $('day').addEventListener('change', syncDue);
+  $('btnContinue').addEventListener('click', submit);
   start();
 })();
 </script>

@@ -593,7 +593,7 @@ const _STAFF_GATE_PUBLIC = [
   // autopay and the last four of their bank account, and would let anyone
   // cancel it and quietly stop their assessments being paid.
   /^\/api\/portal\/autopay$/,                  // GET this owner's standing authorisation
-  /^\/api\/portal\/autopay\/(begin|complete|cancel)$/, // enrol / finish / stop
+  /^\/api\/portal\/autopay\/(begin|complete|cancel|reauthorize)$/, // enrol / finish / stop / accept updated terms or change schedule
   /^\/api\/portal\/pay\/checkout$/,             // homeowner pays own balance (portal cookie; server derives lot/owner/amount)
   /^\/api\/portal\/pay\/(setup|quote|confirm)$/, // funding-aware pay flow (portal cookie; server derives lot/owner/amount/fee)
   // Board portal API — every handler enforces requireBoardViewer (staff JWT OR

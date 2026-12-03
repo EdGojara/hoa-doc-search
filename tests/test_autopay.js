@@ -84,7 +84,7 @@ check('and it pauses with a reason the homeowner can read', () => {
 
 console.log('\nFailures surface instead of retrying forever');
 check('three strikes and it stops for a person to look at', () => {
-  assert.ok(/fails >= 3/.test(autopaySrc),
+  assert.ok(/MAX_FAILURES = 3/.test(autopaySrc) && /fails >= MAX_FAILURES/.test(autopaySrc),
     'retrying against a closed account just accumulates return fees on the homeowner');
 });
 check('every attempt is logged, including the ones that did nothing', () => {
@@ -193,7 +193,7 @@ check('the allowlist is exact, not a prefix', () => {
   // A prefix would open every future /autopay/* route to the public internet.
   const s = src('server.js');
   assert.ok(s.includes(String.raw`/^\/api\/portal\/autopay$/`), 'status path, anchored');
-  assert.ok(s.includes(String.raw`/^\/api\/portal\/autopay\/(begin|complete|cancel)$/`),
+  assert.ok(s.includes(String.raw`/^\/api\/portal\/autopay\/(begin|complete|cancel|reauthorize)$/`),
     'named actions only');
 });
 

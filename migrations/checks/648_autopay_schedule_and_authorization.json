@@ -1,0 +1,111 @@
+{
+  "migration": "648_autopay_schedule_and_authorization.sql",
+  "summary": "AutoPay compliance with Ed's draft Payment Terms (Ed 2026-12-03): the homeowner's chosen frequency (monthly, quarterly, semi-annual, annual) and date (day 1-28 or the assessment due date); the separate recurring authorization text and the authorized fee schedule (hash + normalized config); the copy of the authorization (terms 5.2); renewed authorization after a terms or fee change with a 21-day notice window (11.1/11.2); the returned-ACH link and Nacha reinitiation counters (8.3); the cancellation record with received-at and channel (5.4, 9.1, 9.3); more run outcomes; and assessment_autopay_notices, one row per homeowner email per enrollment. AutoPay stays OFF. No existing row changes except ach_reinitiations defaulting to 0 on the one demo-sandbox enrollment.",
+  "requires": [
+    "383_assessment_autopay.sql",
+    "469_payments_safe_foundation.sql",
+    "573_autopay_on_payment_path.sql"
+  ],
+  "preflight": [
+    {
+      "name": "assessment_autopay exists with the 573 columns",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'assessment_autopay' AND column_name IN ('authorized_terms_version', 'noticed_fee_cents', 'tenure_id')",
+      "expect": 3
+    },
+    {
+      "name": "the 648 columns do not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'assessment_autopay' AND column_name IN ('authorization_record', 'ach_reinitiations', 'cancel_channel')",
+      "expect": 0
+    },
+    {
+      "name": "the notices table does not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'assessment_autopay_notices'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "assessment_autopay: frequency check also allows 'semi_annual'; 19 new columns (schedule, authorization copy, renewed authorization, Nacha retry, cancellation record) with CHECKs; partial index on last_charge_group_id.",
+    "assessment_autopay_runs: outcome check also allows skipped_reauthorization, returned, retry_scheduled, settled, refunded, charged_back, cancelled, authorized.",
+    "New table assessment_autopay_notices (service_role only, RLS on).",
+    "No existing row changes beyond the new column defaults."
+  ],
+  "objects": {
+    "added": [
+      "column:assessment_autopay.charge_day_mode",
+      "column:assessment_autopay.anchor_month",
+      "column:assessment_autopay.recurring_authorization_text",
+      "column:assessment_autopay.authorized_fee_schedule_hash",
+      "column:assessment_autopay.authorized_fee_config",
+      "column:assessment_autopay.authorization_record",
+      "column:assessment_autopay.reauth_required_at",
+      "column:assessment_autopay.reauth_deadline",
+      "column:assessment_autopay.reauth_reason",
+      "column:assessment_autopay.last_charge_group_id",
+      "column:assessment_autopay.ach_retry_of_date",
+      "column:assessment_autopay.ach_retry_amount_cents",
+      "column:assessment_autopay.ach_retry_fee_cents",
+      "column:assessment_autopay.ach_reinitiations",
+      "column:assessment_autopay.last_return_code",
+      "column:assessment_autopay.cancel_request_received_at",
+      "column:assessment_autopay.cancel_channel",
+      "column:assessment_autopay.cancel_recorded_by",
+      "column:assessment_autopay.cancellation_confirmed_at",
+      "constraint:assessment_autopay.assessment_autopay_charge_day_mode_check",
+      "constraint:assessment_autopay.assessment_autopay_anchor_month_check",
+      "constraint:assessment_autopay.assessment_autopay_ach_retry_amount_cents_check",
+      "constraint:assessment_autopay.assessment_autopay_ach_retry_fee_cents_check",
+      "constraint:assessment_autopay.assessment_autopay_ach_reinitiations_check",
+      "constraint:assessment_autopay.assessment_autopay_cancel_channel_check",
+      "index:assessment_autopay_last_group_idx",
+      "table:assessment_autopay_notices",
+      "column:assessment_autopay_notices.id",
+      "column:assessment_autopay_notices.autopay_id",
+      "column:assessment_autopay_notices.kind",
+      "column:assessment_autopay_notices.dedupe_key",
+      "column:assessment_autopay_notices.to_email",
+      "column:assessment_autopay_notices.subject",
+      "column:assessment_autopay_notices.status",
+      "column:assessment_autopay_notices.message_id",
+      "column:assessment_autopay_notices.error",
+      "column:assessment_autopay_notices.created_at",
+      "column:assessment_autopay_notices.sent_at",
+      "constraint:assessment_autopay_notices.assessment_autopay_notices_pkey",
+      "index:assessment_autopay_notices_pkey",
+      "constraint:assessment_autopay_notices.assessment_autopay_notices_autopay_id_fkey",
+      "constraint:assessment_autopay_notices.assessment_autopay_notices_kind_check",
+      "constraint:assessment_autopay_notices.assessment_autopay_notices_status_check",
+      "constraint:assessment_autopay_notices.assessment_autopay_notices_autopay_id_dedupe_key_key",
+      "index:assessment_autopay_notices_autopay_id_dedupe_key_key",
+      "index:assessment_autopay_notices_kind_idx"
+    ],
+    "changed": [
+      "constraint:assessment_autopay.assessment_autopay_frequency_check",
+      "constraint:assessment_autopay_runs.assessment_autopay_runs_outcome_check"
+    ],
+    "removed": []
+  },
+  "row_changes": { "assessment_autopay": 0, "assessment_autopay_runs": 0, "payments": 0 },
+  "protected": [
+    { "table": "payments", "order_by": "id" },
+    { "table": "assessment_autopay_runs", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "the 19 new enrollment columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'assessment_autopay' AND column_name IN ('charge_day_mode', 'anchor_month', 'recurring_authorization_text', 'authorized_fee_schedule_hash', 'authorized_fee_config', 'authorization_record', 'reauth_required_at', 'reauth_deadline', 'reauth_reason', 'last_charge_group_id', 'ach_retry_of_date', 'ach_retry_amount_cents', 'ach_retry_fee_cents', 'ach_reinitiations', 'last_return_code', 'cancel_request_received_at', 'cancel_channel', 'cancel_recorded_by', 'cancellation_confirmed_at')",
+      "expect": 19
+    },
+    {
+      "name": "frequency accepts semi_annual and runs accept the new outcomes",
+      "sql": "SELECT ((SELECT count(*) FROM pg_constraint WHERE conname = 'assessment_autopay_frequency_check' AND pg_get_constraintdef(oid) LIKE '%semi_annual%') + (SELECT count(*) FROM pg_constraint WHERE conname = 'assessment_autopay_runs_outcome_check' AND pg_get_constraintdef(oid) LIKE '%retry_scheduled%'))::int",
+      "expect": 2
+    },
+    {
+      "name": "only the server can read or write the notices",
+      "sql": "SELECT (has_table_privilege('service_role', 'public.assessment_autopay_notices', 'INSERT') AND NOT has_table_privilege('authenticated', 'public.assessment_autopay_notices', 'SELECT') AND NOT has_table_privilege('anon', 'public.assessment_autopay_notices', 'SELECT'))::int",
+      "expect": 1
+    }
+  ],
+  "api_checks": [],
+  "reload_schema": true
+}
