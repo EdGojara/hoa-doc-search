@@ -90,10 +90,11 @@ check('decide: unusual or unsupported goes to independent review; a review lifts
   assert.strictEqual(SR.decide({ authority: A, classes: ['journal_entry'], unsupported: ['no source'], reviewed: true }).decision, 'refuse');
   assert.strictEqual(SR.decide({ authority: A, classes: ['journal_entry'], flags: [{ code: 'write_off_account', route: 'escalate', text: 'w' }], reviewed: true }).decision, 'escalate');
 });
-check('classes: a homeowner credit is a restricted waiver; an interest correction is interest; a void / linked correction is a correction; a charge is an assessment charge', () => {
+check('classes: a homeowner credit is a restricted waiver; an interest correction CHARGE is interest (a credit is restricted); a void / linked correction is a correction; a charge is an assessment charge', () => {
   assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'credit' } }), 'homeowner_credit');
   assert.ok(SR.isRestricted('homeowner_credit'));
-  assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'credit', corrects_month: '2026-09' } }), 'interest');
+  assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'charge', corrects_month: '2026-09' } }), 'interest');
+  assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'credit', corrects_month: '2026-09' } }), 'homeowner_credit', 'an interest credit is a waiver-shaped credit: restricted (Ed 2026-12-02)');
   assert.strictEqual(SR.itemClass('journal_entry', { void_journal: {} }), 'correction');
   assert.strictEqual(SR.itemClass('journal_entry', { corrects: {} }), 'correction');
   assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'charge' } }), 'assessment_charge');

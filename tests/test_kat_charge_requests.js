@@ -69,8 +69,7 @@ t('standing: an attorney fee or interest charge on an owner is never a routine a
   assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'charge', charge_category: 'interest' } }), 'interest');
   const d = SR.decide({ authority: { id: 'a', per_transaction_cents: 500000 }, classes: ['assessment_charge', 'legal_billback'], covered: (c) => c === 'assessment_charge', amount_cents: 1000 });
   assert.strictEqual(d.decision, 'escalate');
-  assert.strictEqual(SR.decide({ authority: { id: 'a' }, classes: ['journal_entry', 'interest'], amount_cents: 1 }).decision, 'escalate', 'interest stays paused');
-  assert.ok(SR.PAUSED.has('interest'));
+  assert.strictEqual(SR.decide({ authority: { id: 'a' }, classes: ['journal_entry', 'interest'], covered: (c) => c === 'journal_entry', amount_cents: 1 }).decision, 'escalate', 'interest needs its own authority');
 });
 t('routing: back-dated beyond the window goes to review; a current-month charge is routine', () => {
   assert.strictEqual(OC.routeGroup('2026-09-29', '2026-12-02', { backdate_days: 45 }), 'review');
