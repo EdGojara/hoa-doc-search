@@ -308,7 +308,7 @@ const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
     const summary = { attachments: ['A.pdf', 'B.pdf'], statements: [st('Alpha', { duplicate: true, from_earlier_message: true }), st('Beta', { imported: 3, skipped: 0 })],
       exceptions: [{ code: 'statement_missing', owner: 'Kat', text: 'Alpha Savings ...2222: no statement on file for November 2026.' }, { code: 'statement_missing', owner: 'Kat', text: 'Beta Reserve ...3333: no statement on file for November 2026.' }], communities: {} };
     const { body, evidence } = SI.composeReply(summary, { firstName: 'Pat' });
-    assert.ok(/copies of statements you sent earlier for Alpha/.test(body) && !/Alpha Savings/.test(body) && /Beta Reserve/.test(body) && /^Beta$/m.test(body) && !/^Alpha$/m.test(body), body);
+    assert.ok(/Alpha\.pdf \(Alpha, already on file from your earlier email\)/.test(body) && !/Alpha Savings/.test(body) && /Beta Reserve/.test(body) && /^Beta$/m.test(body) && !/^Alpha$/m.test(body), body);
     assert.ok(/i-Alpha/.test(evidence) && /a copy of a statement an earlier email delivered/.test(evidence) && /i-Beta/.test(evidence), 'the evidence still covers every attachment');
   });
   await test('a balance confirmation in the statement thread: Kat notes it on that statement and answers from the record', async () => {
@@ -331,6 +331,39 @@ const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
     tables.email_messages.push({ id: 'm8', mailbox: KAT, direction: 'inbound', classification: 'internal', sender_email: 'staff@bedrocktx.com', subject: 'Re: Bank Statements', body_preview: 'is it 99.99?', has_attachments: false, conversation_id: 'conv-m1', received_at: '2026-12-03T17:05:00Z', extracted: {} });
     assert.strictEqual((await SI.confirmBalance(fakeClient(), 'm8', { deps })).status, 'no_match', 'no exact balance, no answer from this path');
     assert.strictEqual(tables.audit_events.length, 1);
+  });
+  await test('a statement reply keeps to the association the email is about; other attachments are one line; every finding has evidence', () => {
+    const CG = 'Canyon Gate at Cinco Ranch'; const LO = 'Lakes of Pine Forest'; const WV = 'Waterview Estates';
+    const st = (community, last4, file, extra) => ({ community, account: `${community.split(' ')[0]} Operating`, last4, file, period_start: '2026-10-31', period_end: '2026-11-30', ending_balance_cents: 100, beginning_balance_cents: 50, import_id: `i-${last4}`, library_document_id: `d-${last4}`, imported: 0, skipped: 0, ...extra });
+    const summary = { subject: 'Canyon Gate at Cinco Ranch Bank Statements', about: 'Canyon Gate at Cinco Ranch Bank Statements\nPlease see attached', attachments: ['many'],
+      statements: [st(CG, '5313', 'CG - 805313.pdf', { imported: 59 }), st(CG, '6377', 'CG - 806377.pdf', { imported: 13 }),
+        st(LO, '2449', 'LOPF - 792449.pdf', { duplicate: true, from_earlier_message: true, skipped: 34 }), st(WV, '5961', 'WV - 765961.pdf', { duplicate: true, from_earlier_message: true, skipped: 63 })],
+      exceptions: [
+        { code: 'unknown_account', owner: 'Ed (bank account setup)', file: '11_30_2026 - CANYON GATE AT CINCO RANCH - OWNERS ASSOCIATION INC - 805321.pdf', last4: '5321', community: null, lookup: 'bank accounts in trustEd ending 5321: none set up; no bank account ending 5321 is set up', text: '11_30_2026 - CANYON GATE AT CINCO RANCH - OWNERS ASSOCIATION INC - 805321.pdf: no bank account ending 5321 is set up. Kept with the email; nothing imported.' },
+        { code: 'unknown_account', owner: 'Ed (bank account setup)', file: 'Transactions-99766425-2026-12-03 (1).csv', last4: '6425', community: WV, lookup: 'bank accounts in trustEd ending 6425: Waterview Estates Waterview Savings; matches no account', text: 'Transactions-99766425-2026-12-03 (1).csv: matches no account. Kept with the email; nothing imported.' },
+        { code: 'export_incomplete', owner: 'Kat', file: 'Transactions-99765961-2026-12-03 (1).csv', community: WV, text: 'Waterview Estates Waterview ICS Operating ...5961: activity is missing from the export.' },
+        { code: 'statement_missing', owner: 'Kat (from the bank via Martha)', community: CG, lookup: 'completed statements on file for Canyon Gate at Cinco Ranch Canyon Gate Operating Checking (Columbia) ...3170 with a period ending in November 2026: none', text: 'Canyon Gate at Cinco Ranch Canyon Gate Operating Checking (Columbia) ...3170: no statement on file for November 2026.' },
+        { code: 'statement_missing', owner: 'Kat (from the bank via Martha)', community: WV, text: 'Waterview Estates Waterview ICS Adopt-A-School (sweep) ...6409: no statement on file for November 2026.' },
+        { code: 'reconciliation_unbalanced', owner: 'Kat', community: WV, text: 'Waterview Estates Waterview Operating Checking ...5961, November 30, 2026: out of balance by $715.00.' }],
+      communities: {} };
+    assert.deepStrictEqual([...SI.aboutCommunities(summary)], [CG]);
+    const { body, evidence } = SI.composeReply(summary, { firstName: 'Martha' });
+    assert.ok(/^Canyon Gate at Cinco Ranch$/m.test(body) && /account ending 5313/.test(body) && /account ending 5321/.test(body) && /\.\.\.3170/.test(body), body);
+    assert.ok(!/^Lakes of Pine Forest$/m.test(body) && !/^Waterview Estates$/m.test(body) && !/6409/.test(body) && !/\$715/.test(body) && !/activity is missing/.test(body), body);
+    const other = body.split('\n').filter((l) => /^Your email also had files for other associations/.test(l));
+    assert.strictEqual(other.length, 1, body);
+    assert.ok(/LOPF - 792449\.pdf \(Lakes of Pine Forest, already on file from your earlier email\)/.test(other[0]) && /Transactions-99766425-2026-12-03 \(1\)\.csv \(Waterview Estates, kept with your email and not imported\)/.test(other[0]) && /WV - 765961\.pdf/.test(other[0]) && !/805321/.test(other[0]), other[0]);
+    assert.ok(/checked \(unknown_account\): bank accounts in trustEd ending 5321: none set up/.test(evidence), evidence);
+    assert.ok(/checked \(statement_missing, Canyon Gate at Cinco Ranch\): completed statements on file for .*3170.*: none/.test(evidence), evidence);
+    assert.deepStrictEqual(SR.bodyIssues(body), [], body);
+    assert.deepStrictEqual([...SI.aboutCommunities({ ...summary, subject: 'LOPF Statements', about: 'LOPF Statements' })], [LO], 'initials name an association');
+  });
+  await test('a held reply is settled only by a person closing the message, never by a teammate marking it processed', async () => {
+    const HR = require('../lib/team/held_replies');
+    tables.email_messages.push({ id: 'h1', triage_status: 'handled', reviewed_by: 'kat (bank statement intake)' }, { id: 'h2', triage_status: 'handled', reviewed_by: 'Laurie Staff' }, { id: 'h3', triage_status: 'dismissed', reviewed_by: 'amanda (no reply needed)' });
+    assert.strictEqual(await HR.settledBy(fakeClient(), { email_id: 'h1' }), null, 'Kat\'s intake marking the email handled is not a decision about her held reply');
+    assert.strictEqual(await HR.settledBy(fakeClient(), { email_id: 'h3' }), null);
+    assert.ok(/closed by Laurie Staff/.test(await HR.settledBy(fakeClient(), { email_id: 'h2' })));
   });
   console.log(failures ? `\n${failures} FAILED` : '\nall passed');
   process.exit(failures ? 1 : 0);
