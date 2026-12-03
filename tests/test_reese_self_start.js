@@ -169,6 +169,7 @@ check('Amanda\'s pass releases staff replies Reese reviewed (current text); titl
   assert.deepStrictEqual(called.map((c) => c[0]), [uid(601), uid(603)], 'the draft without Reese\'s review is not touched');
   assert.ok(/amanda/.test(called[0][1]), 'released by Amanda, recorded');
   assert.deepStrictEqual([r.released, r.waiting_review, r.person], [1, 1, 1]);
+  assert.strictEqual(r.review_requested, 1, 'Amanda asks Reese once for the review that is missing');
   // Through the real path: without Reese's review the release refuses; a title-company draft stays held even verified.
   assert.strictEqual((await RB.verifyAndRelease(db, { draftId: uid(602) })).error, 'reese_review_required');
   t.outbound_email_drafts.find((d) => d.id === uid(601)).status = 'sent';
@@ -181,6 +182,25 @@ check('Amanda\'s pass releases staff replies Reese reviewed (current text); titl
   assert.ok(!called.some((c) => c[0] === `again:${uid(603)}`), 'a verified outside reply is left for a person, not retried'); assert.strictEqual(again.person, 1);
   const sched = fs.readFileSync(path.join(__dirname, '..', 'lib', 'scheduler.js'), 'utf8');
   assert.ok(/amandaReleasePass\(supabase\)/.test(sched) && /reeseMonitor\(supabase, \{ send \}\)/.test(sched), 'in Amanda\'s oversight sweep');
+});
+
+check('Amanda follows up ONCE on a held draft with no review of its text: Reese reviews it, then it is verified and released', async () => {
+  const body = 'Hi Sam, the resale certificate is on file now.';
+  const sha = RB.bodySha(body);
+  const t = { outbound_email_drafts: [{ id: uid(611), status: 'draft', persona: 'reese', body_text: body, to_email: 'staffer@bedrocktx.com', inbound_email_id: uid(711), created_at: '1', policy: { backlog: { held: true } } }],
+    audit_events: [], email_messages: [{ id: uid(711), mailbox: 'reese@bedrocktx.com', direction: 'inbound' }] };
+  const db = fakeDb(t);
+  let reviews = 0; const released = [];
+  const deps = { selfReview: async (_s, { email, draftId }) => { reviews++; assert.strictEqual(email.id, uid(711)); t.audit_events.push({ id: 'rv-n', entity_type: 'outbound_email_drafts', entity_id: draftId, action: 'backlog_reply.reviewed', actor_persona: 'reese', new_value: { body_sha256: sha }, created_at: '5' }); return { ok: true, reviewed: true }; },
+    verifyAndRelease: async (_s, { draftId }) => { released.push(draftId); return { ok: true, sent: true }; } };
+  const r = await RB.amandaReleasePass(db, { deps });
+  assert.deepStrictEqual([reviews, released, r.released, r.review_requested], [1, [uid(611)], 1, 1]);
+  // A review that is not recorded is asked for once per text, never in a loop.
+  const t2 = { outbound_email_drafts: [{ id: uid(612), status: 'draft', persona: 'reese', body_text: body, to_email: 'staffer@bedrocktx.com', inbound_email_id: uid(712), created_at: '1', policy: { backlog: { held: true } } }], audit_events: [], email_messages: [{ id: uid(712), mailbox: 'reese@bedrocktx.com', direction: 'inbound' }] };
+  const db2 = fakeDb(t2); let asked = 0;
+  const deps2 = { selfReview: async () => { asked++; return { ok: true, reviewed: false, answer: 'not appropriate yet' }; }, verifyAndRelease: async () => { throw new Error('never'); } };
+  await RB.amandaReleasePass(db2, { deps: deps2 }); const again = await RB.amandaReleasePass(db2, { deps: deps2 });
+  assert.deepStrictEqual([asked, again.waiting_review], [1, 1]);
 });
 
 check('Amanda monitors outcomes per item (not job runs) and raises each condition to Ed once', async () => {
