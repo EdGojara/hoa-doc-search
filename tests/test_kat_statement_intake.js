@@ -292,6 +292,46 @@ const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
     assert.strictEqual(calls.reply.filter((c) => c.inbound.id === 'm1').length, n, 'refreshing a sent reply sends nothing');
     assert.ok(tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake.refreshed_at);
   });
+  await test('one request per message: a second request opened for the same email is closed as its duplicate, with a note', async () => {
+    const orig = tables.objectives.find((o) => o.subject_refs && o.subject_refs.bank_statements && o.subject_refs.bank_statements.email_id === 'm1');
+    tables.objectives.push({ id: 'dup-1', status: 'resolved', created_at: '2099-01-01T00:00:00Z', owner_persona: 'kat', subject_refs: { bank_statements: { email_id: 'm1' }, request: { state: 'confirmed' } } });
+    tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake.request_id = 'dup-1';   // the stamp points at the duplicate
+    const r = await SI.processEmail(fakeClient(), 'm1', { force: true, deps });
+    assert.strictEqual(r.request_id, orig.id, 'the original request carries the record');
+    const dup = tables.objectives.find((o) => o.id === 'dup-1');
+    assert.ok(dup.subject_refs.duplicate_of === orig.id && dup.status === 'resolved' && /Duplicate of request/.test(dup.closed_reason), JSON.stringify(dup));
+    assert.ok(tables.objective_events.some((e) => e.objective_id === 'dup-1' && e.kind === 'closed'));
+    assert.strictEqual(tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake.request_id, orig.id);
+  });
+  await test('copies of statements an earlier email delivered are one line in the reply; their open items stay on that email', () => {
+    const st = (community, extra) => ({ community, account: 'Operating', last4: '1111', period_start: '2026-10-31', period_end: '2026-11-30', ending_balance_cents: 100, import_id: `i-${community}`, imported: 0, skipped: 3, library_document_id: `d-${community}`, file: `${community}.pdf`, ...extra });
+    const summary = { attachments: ['A.pdf', 'B.pdf'], statements: [st('Alpha', { duplicate: true, from_earlier_message: true }), st('Beta', { imported: 3, skipped: 0 })],
+      exceptions: [{ code: 'statement_missing', owner: 'Kat', text: 'Alpha Savings ...2222: no statement on file for November 2026.' }, { code: 'statement_missing', owner: 'Kat', text: 'Beta Reserve ...3333: no statement on file for November 2026.' }], communities: {} };
+    const { body, evidence } = SI.composeReply(summary, { firstName: 'Pat' });
+    assert.ok(/copies of statements you sent earlier for Alpha/.test(body) && !/Alpha Savings/.test(body) && /Beta Reserve/.test(body) && /^Beta$/m.test(body) && !/^Alpha$/m.test(body), body);
+    assert.ok(/i-Alpha/.test(evidence) && /a copy of a statement an earlier email delivered/.test(evidence) && /i-Beta/.test(evidence), 'the evidence still covers every attachment');
+  });
+  await test('a balance confirmation in the statement thread: Kat notes it on that statement and answers from the record', async () => {
+    const chkImport = tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake.statements.find((s) => s.last4 === '0111' && s.import_id).import_id;
+    const bal = tables.bank_statement_imports.find((i) => i.id === chkImport).ending_balance_cents;
+    const amt = (bal / 100).toFixed(2);
+    tables.email_messages.push({ id: 'm7', mailbox: KAT, direction: 'inbound', classification: 'internal', sender_email: 'staff@bedrocktx.com', sender_name: 'Pat Staff', subject: 'Re: Bank Statements', body_preview: `${amt}`, has_attachments: false,
+      internet_message_id: '<m7@test>', conversation_id: 'conv-m1', received_at: '2026-12-03T17:00:00Z', extracted: {} });
+    tables.audit_events = [];
+    const n = calls.reply.length;
+    const r = await SI.confirmBalance(fakeClient(), 'm7', { deps });
+    assert.deepStrictEqual([r.status, r.import_id], ['done', chkImport], JSON.stringify(r));
+    const ev = tables.audit_events[0];
+    assert.ok(ev && ev.actor_persona === 'kat' && !ev.actor_user_id && ev.entity_id === chkImport && ev.action === 'ending_balance_confirmed' && ev.new_value.amount_cents === bal, JSON.stringify(ev));
+    const rep = calls.reply[n];
+    assert.ok(rep && rep.claimSuffix === 'bank_statement_confirmation' && rep.draft.persona === 'kat' && /account ending 0111/.test(rep.draft.body) && rep.draft.body.includes(`$${amt}`), rep && rep.draft.body);
+    assert.deepStrictEqual(CC.unverifiedClaims(rep.draft.body, rep.draft.evidence), []);
+    assert.deepStrictEqual(SR.bodyIssues(rep.draft.body), [], rep.draft.body);
+    assert.strictEqual((await SI.confirmBalance(fakeClient(), 'm7', { deps })).status, 'skipped', 'once per message');
+    tables.email_messages.push({ id: 'm8', mailbox: KAT, direction: 'inbound', classification: 'internal', sender_email: 'staff@bedrocktx.com', subject: 'Re: Bank Statements', body_preview: 'is it 99.99?', has_attachments: false, conversation_id: 'conv-m1', received_at: '2026-12-03T17:05:00Z', extracted: {} });
+    assert.strictEqual((await SI.confirmBalance(fakeClient(), 'm8', { deps })).status, 'no_match', 'no exact balance, no answer from this path');
+    assert.strictEqual(tables.audit_events.length, 1);
+  });
   console.log(failures ? `\n${failures} FAILED` : '\nall passed');
   process.exit(failures ? 1 : 0);
 })();
