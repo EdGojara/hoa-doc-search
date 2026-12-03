@@ -228,6 +228,24 @@ t('a stall on a code error is re-run once after a new deploy; a need or the same
   assert.ok(!OI.codeRetryDue({ state: 'stalled', result: { error: 'x' } }, null), 'no deploy id, no re-run');
 });
 
+t('a run left running by a stopped server is taken up again after the lease expires, as one more bounded attempt', async () => {
+  const sb = db();
+  const params = { community_id: '00000000-0000-4000-8000-000000000001', policy_section: '1-E', policy_quote: 'q', charges: [{ original_transaction_id: 'aaaaaaaa-0000-4000-8000-000000000001' }] };
+  const r = await OI.record(sb, { persona: 'kat', action: 'policy_fee_correction', target_id: 'fees3', request: 'correct the fees', evidence: await evidence(), params });
+  const o = sb.tables.objectives.find((x) => x.id === r.id);
+  const t0 = Date.parse('2026-12-03T23:25:00Z');
+  o.subject_refs = { ...o.subject_refs, state: 'running', started_at: new Date(t0).toISOString(), attempts: 1 };
+  let calls = 0; let posted = new Map();
+  const pfc = { postedFor: async () => posted, prepareCorrections: async () => { calls++; posted = new Map([['aaaaaaaa-0000-4000-8000-000000000001', { id: 'L', reference: 'JE-2', correction_cents: 1000 }]]); return { corrections: [], run: { run_id: 'R' } }; } };
+  const standing = { covers: async () => true };
+  await OI.runPending(sb, { deps: deps({ pfc, standing, commit: null, now: t0 + 5 * 60000 }) });
+  assert.strictEqual(calls, 0, 'still within the lease: someone may be working it');
+  await OI.runPending(sb, { deps: deps({ pfc, standing, commit: null, now: t0 + 31 * 60000 }) });
+  const after = sb.tables.objectives.find((x) => x.id === r.id);
+  assert.strictEqual(calls, 1); assert.strictEqual(after.subject_refs.state, 'done'); assert.strictEqual(after.subject_refs.attempts, 3);
+  assert.ok(!OI.staleRunning({ state: 'pending', started_at: '2026-01-01T00:00:00Z' }, t0));
+});
+
 (async () => {
   console.log('owner instruction recorder');
   for (const [name, fn] of tests) { try { await fn(); console.log(`  ok  ${name}`); } catch (e) { failed++; console.error(`  FAIL ${name}: ${e.stack || e.message}`); } }
