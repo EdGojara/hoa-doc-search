@@ -304,6 +304,7 @@ t('portal report route: payments-on lot only, own payment only, one objective, a
     assert.deepStrictEqual([o.owner_persona, o.subject_refs.payment_id, o.subject_refs.channel], ['kat', 'pay-own', 'portal']);
     assert.ok(!o.next_action.includes('4242424242424242'));
     assert.ok(!/—/.test(sent[0].text) && sent[0].to === 'owner@example.com' && /do not send full card numbers, bank account credentials or passwords/.test(sent[0].text));
+    assert.ok(/We will follow up as appropriate./.test(sent[0].text) && /notify your bank or card issuer/.test(sent[0].text) && !/let you know what we find|what we found/i.test(sent[0].text), 'terms 6.4: no promise to communicate results');
     assert.strictEqual(db.interactions.length, 1);
     mimic = { staff_email: 'staff@example.com' };
     assert.strictEqual((await post({ ...good, problem_type: 'other' })).status, 403, 'staff viewing as the homeowner cannot file');

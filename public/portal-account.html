@@ -699,7 +699,7 @@ function renderDocs(d) {
         const r = await fetch('/api/portal/account/payment-problem?property_id=' + pid, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
         const j = await r.json().catch(() => ({}));
         if (!r.ok) { status.textContent = j.detail || 'We could not send your report. Please email info@bedrocktx.com.'; submit.disabled = false; return; }
-        form.innerHTML = '<p><strong>Thank you. We received your report.</strong> ' + (j.already_reported ? 'You already reported this today, so there is nothing more to send.' : 'We will look into it and let you know what we find.' + (j.acknowledgment === 'emailed' ? ' We sent a confirmation to your email.' : '')) + '</p>';
+        form.innerHTML = '<p><strong>Thank you. We received your report.</strong> ' + (j.already_reported ? 'You already reported this today, so there is nothing more to send.' : 'We will follow up as appropriate.' + (j.acknowledgment === 'emailed' ? ' We sent a confirmation to your email.' : '')) + '</p>';
       } catch (_) { status.textContent = 'We could not send your report. Please email info@bedrocktx.com.'; submit.disabled = false; }
     });
   }
