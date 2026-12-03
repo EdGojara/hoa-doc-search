@@ -1225,6 +1225,12 @@ router.get('/by-session/:session_id', async (req, res) => {
 // ============================================================================
 router.post('/:id/refund', express.json({ limit: '32kb' }), async (req, res) => {
   try {
+    // OWNER ONLY (Ed 2026-12-03): a refund moves money out, so executing one is the
+    // owner's decision (same check as the fee schedule save). Staff and AI teammates
+    // prepare and recommend a refund through their objective; they never execute it.
+    // The live $1 verification refunds itself from the webhook (payment_store), not here.
+    const actor = await require('./_require_admin').requireOwner(req, res);
+    if (!actor) return;
     const { amount_cents, reason, reverse_transfer } = req.body || {};
 
     const { data: payment, error } = await supabase
@@ -1238,7 +1244,6 @@ router.post('/:id/refund', express.json({ limit: '32kb' }), async (req, res) => 
     // One refund path (lib/payments/refund_payment.js), shared with the live
     // $1 verification so the two can never behave differently.
     const { refundPaymentRow } = require('../lib/payments/refund_payment');
-    const actor = await require('./_require_admin').getAuthedUser(req).catch(() => null);
     const category = String(req.body.refund_reason || '').trim() || null;
     const note = String(req.body.note || reason || '').trim().slice(0, 400);
     const refund = await refundPaymentRow({ supabase, stripeLib }, payment, {

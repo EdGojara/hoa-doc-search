@@ -66,7 +66,7 @@ const at = '2026-11-22T00:00:00Z';
 assert.strictEqual(fa.paymentsSwitchConfig({}, { on: true, by: 'o', at }).error, 'balances_not_verified');
 const verifiedCfg = fa.balancesOnConfig({}, { verifiedBy: 'o', note: null, at });
 assert.strictEqual(fa.paymentsSwitchConfig(verifiedCfg, { on: true, by: 'o', at }).error, 'payment_fees_not_set');
-const onCfg = fa.paymentsSwitchConfig({ ...verifiedCfg, payment_fees: { card_fee_bps: 350 } }, { on: true, by: 'o', at }).cfg;
+const onCfg = fa.paymentsSwitchConfig({ ...verifiedCfg, payment_fees: { card_fee_bps: 350, ach_fee_cents: 295 } }, { on: true, by: 'o', at }).cfg;
 assert.strictEqual(fa.decideFinancialAccess({ portal_module_config: onCfg }).reason, 'stripe_not_ready', 'Stripe readiness still required');
 assert.strictEqual(fa.decideFinancialAccess({ portal_module_config: onCfg, stripe_connected_account_id: 'acct_1', stripe_onboarding_status: 'enabled' }).payments, true);
 const offCfg = fa.paymentsSwitchConfig(onCfg, { on: false, by: 'o', at }).cfg;

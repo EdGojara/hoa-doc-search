@@ -1744,7 +1744,7 @@ function renderPaymentsSwitch() {
 
 async function savePayments(on) {
   if (!_currentCommunityId) return;
-  const q = on ? 'Turn ON online payments? Homeowners will see Pay now and can be charged the processing fees you saved.'
+  const q = on ? 'Turn ON online payments? Homeowners will see Pay now and can be charged the payment service fees you saved.'
     : 'Turn OFF online payments? Homeowners stop being able to pay online immediately. Payments already in progress still settle.';
   if (!confirm(q)) { renderPaymentsSwitch(); return; }
   try {

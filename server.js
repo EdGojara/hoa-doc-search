@@ -563,7 +563,7 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/portal\/documents$/,                // GET homeowner-visible governing docs (cookie-gated)
   /^\/api\/portal\/property$/,                 // GET property details + owners + activity (cookie-gated)
   /^\/api\/portal\/balance$/,                  // GET balance + aging buckets + history (cookie-gated)
-  /^\/api\/portal\/account(\/statement|\/receipt\/[^/]+)?$/, // My Account & Payments: data, statement PDF, own receipt (owner-like + scoped lot, api/portal_account.js)
+  /^\/api\/portal\/account(\/statement|\/receipt\/[^/]+|\/payment-problem)?$/, // My Account & Payments: data, statement PDF, own receipt, payment-problem report (owner-like + scoped lot, api/portal_account.js)
   /^\/api\/portal\/meetings$/,                 // GET upcoming meetings + past minutes (cookie-gated)
   // Ed 2026-11-27 portal launch review: these homeowner routes were missing, so
   // a homeowner holding only the portal cookie got 401 here while staff (who

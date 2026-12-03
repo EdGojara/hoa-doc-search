@@ -47,11 +47,11 @@ t('debit and prepaid use debit_card; credit and unknown funding use credit_card'
 t('result shape: kind, label, disclosure; zero fee is "none"', () => {
   const c = FQ.validateFeeConfig(V2()).config;
   const a = FQ.computeFee({ assessmentCents: 61500, config: c, methodKind: 'us_bank_account' });
-  assert.strictEqual(a.fee_kind, 'ach_fee'); assert.strictEqual(a.fee_label, 'Processing fee (bank account)');
-  assert.strictEqual(a.disclosure, 'A $6.15 processing fee is added to this bank account payment.');
+  assert.strictEqual(a.fee_kind, 'ach_fee'); assert.strictEqual(a.fee_label, 'Payment service fee (bank account)');
+  assert.strictEqual(a.disclosure, 'A $6.15 payment service fee is added to this bank account payment.');
   const d = FQ.computeFee({ assessmentCents: 61500, config: c, methodKind: 'card', funding: 'debit' });
   assert.strictEqual(d.fee_cents, 0); assert.strictEqual(d.fee_kind, 'none'); assert.strictEqual(d.fee_label, null);
-  assert.strictEqual(d.disclosure, 'No processing fee for this debit or prepaid card payment.');
+  assert.strictEqual(d.disclosure, 'No payment service fee for this debit or prepaid card payment.');
   assert.throws(() => FQ.computeFee({ assessmentCents: 100, config: c, methodKind: 'paypal' }));
 });
 

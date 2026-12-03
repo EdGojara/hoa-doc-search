@@ -56,7 +56,7 @@
   fetch('/api/portal/payment-terms', { credentials: 'same-origin' })
     .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
     .then(({ ok, j }) => {
-      if (!ok) { $('meta').textContent = 'The Payment Terms are not available yet. For payment questions, contact Bedrock at info@bedrocktx.com or (832) 588-2485.'; return; }
+      if (!ok) { $('meta').textContent = 'The Payment Terms are not available right now. For payment questions, contact Bedrock at info@bedrocktx.com or (832) 588-2485.'; return; }
       $('meta').textContent = 'Version ' + j.version_label + (j.effective_date ? ' · Effective ' + j.effective_date : '');
       render(j.body);
       if (j.esign_consent_text) { $('esign').textContent = j.esign_consent_text; $('esignWrap').style.display = ''; }

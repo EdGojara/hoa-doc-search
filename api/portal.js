@@ -4553,7 +4553,7 @@ router.get('/autopay', async (req, res) => {
     }
     // What the enrollment screen shows BEFORE the homeowner authorises: the fee
     // schedule and the recurring-payment disclosure, decided by the server.
-    let enrollment = { available: false, reason: 'Automatic payments are not available yet. Please use Pay now.' };
+    let enrollment = { available: false, reason: 'Automatic payments are not available for this account. Please use Pay now.' };
     let manage = null;
     const property = { id: scoped.property.id, street_address: scoped.property.street_address || null };
     // Enrollment is offered when there is none, an unfinished one, or one that
@@ -4596,7 +4596,7 @@ router.get('/autopay', async (req, res) => {
 // homeowner sees the assessment, the fee and the total before authorizing.
 // Nothing here reads the session, the body or the database, so no charge can start.
 router.post('/pay/checkout', (req, res) => {
-  res.status(410).json({ error: 'endpoint_retired', detail: 'Pay from /portal/pay, where the amount, processing fee and total are shown before you authorize payment.', pay_url: '/portal/pay' });
+  res.status(410).json({ error: 'endpoint_retired', detail: 'Pay from /portal/pay, where the amount, payment service fee and total are shown before you authorize payment.', pay_url: '/portal/pay' });
 });
 
 // ============================================================================

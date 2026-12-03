@@ -577,11 +577,11 @@ function renderPay(d) {
   if (p.online) {
     html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2>'
       + (p.pay_url
-        ? '<p>Pay securely online. You see the amount, any processing fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>'
+        ? '<p>Pay securely online. You see the amount, any payment service fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>'
         : '<p>There is nothing due right now.</p>')
       + '</div>' + instructionsCard(p.instructions, 'Or pay by mail');
   } else {
-    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2><p id="noOnlinePay">Online payment is not available for this association yet. You can pay by check as shown below.</p></div>'
+    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2><p id="noOnlinePay">Online payment is not available for this association. You can pay by check as shown below.</p></div>'
       + instructionsCard(p.instructions, 'Pay by mail');
   }
   $('paySlot').innerHTML = html;
@@ -603,23 +603,24 @@ async function renderAutopay(d) {
   const slot = $('autopaySlot');
   const pid = d.property.id;
   const shell = (body) => '<div class="card" id="autopayCard"><h3>AutoPay</h3>' + body + '</div>';
-  if (!(d.payments && d.payments.online)) { slot.innerHTML = shell('<p>AutoPay is coming soon.</p>'); return; }
+  // The AutoPay card shows only when the server offers enrollment or the homeowner
+  // already has one; otherwise nothing is shown (no placeholder card, Ed 2026-12-03).
+  slot.innerHTML = '';
+  const online = !!(d.payments && d.payments.online);
   try {
     const r = await fetch('/api/portal/autopay?property_id=' + encodeURIComponent(pid), { credentials: 'same-origin' });
     const j = r.ok ? await r.json() : null;
-    if (!j || j.legal_hold) { slot.innerHTML = shell('<p>AutoPay is not available for this account.</p>'); return; }
+    if (!j || j.legal_hold) return;
     const a = j.autopay; const en = j.enrollment || {};
     const link = '/portal/autopay?property_id=' + encodeURIComponent(pid);
     if (a && a.status === 'active') {
       slot.innerHTML = shell('<p><strong style="color:var(--green);">Automatic payments are on.</strong>' + (a.next_charge_at ? ' Next payment on ' + esc(longDay(a.next_charge_at)) + '.' : '') + '</p><a class="link-btn" href="' + link + '">Manage AutoPay</a>');
     } else if (a && (a.status === 'paused' || a.status === 'failed')) {
       slot.innerHTML = shell('<p>' + esc(a.status_reason || 'Automatic payments are paused.') + '</p><a class="link-btn" href="' + link + '">Review AutoPay</a>');
-    } else if (en.available) {
+    } else if (online && en.available) {
       slot.innerHTML = shell('<p>Pay each assessment automatically. You see the fees and terms before you authorize anything.</p><a class="link-btn" href="' + link + '">Set up AutoPay</a>');
-    } else {
-      slot.innerHTML = shell('<p>AutoPay is coming soon.</p>');
     }
-  } catch (_) { slot.innerHTML = shell('<p>AutoPay is coming soon.</p>'); }
+  } catch (_) { slot.innerHTML = ''; }
 }
 
 let showAll = false;
