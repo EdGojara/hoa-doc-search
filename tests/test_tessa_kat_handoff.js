@@ -85,9 +85,12 @@ t('guard: Tessa\'s "for review" interest email to Ed is held; a real owner autho
   assert.strictEqual(fyi.allow, false, 'FYI about entries: held');
   const katToEd = await G.check({ from: gs.KAT_MAILBOX, to: gs.ED_MAILBOX, subject: 'Interest runs', text: 'interest runs ready soon' }, none);
   assert.strictEqual(katToEd.allow, false, 'Kat is held the same way');
-  const real = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Owner authorization 1A2B3C4D: 2 accounting runs (Example Estates)', text: 'Homeowner interest' }, { graphSend: gs, authorizationExists: async (c) => c === '1A2B3C4D' });
-  assert.strictEqual(real.allow, true, 'interest approval request still goes to Ed');
-  const done = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Done: Owner authorization 1A2B3C4D: 2 accounting runs', text: 'posted (2 entries)' }, { graphSend: gs, authorizationExists: async () => true });
+  const real = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Owner authorization 1A2B3C4D: 2 accounting runs (Example Estates)', text: 'Homeowner credits: apply unidentified receipts' }, { graphSend: gs, authorizationExists: async (c) => c === '1A2B3C4D' });
+  assert.strictEqual(real.allow, true, 'a restricted approval (homeowner credit) still goes to Ed');
+  const interestAsk = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Owner authorization 1A2B3C4D: 2 accounting runs (Example Estates)', text: '   - Interest charged to 12 owner accounts: $40.00 total. Homeowner interest' }, { graphSend: gs, authorizationExists: async () => true });
+  assert.strictEqual(interestAsk.allow, false, 'Ed 12/2: no interest email of any kind, approval requests included');
+  assert.strictEqual((await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Done: Owner authorization 1A2B3C4D: interest runs', text: 'Kat posted the interest runs' }, { graphSend: gs, authorizationExists: async () => true })).allow, false);
+  const done = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Done: Owner authorization 1A2B3C4D: 2 accounting runs', text: 'posted (2 journal entries)' }, { graphSend: gs, authorizationExists: async () => true });
   assert.strictEqual(done.allow, true, 'the result of his own decision');
   const fake = await G.check({ from: gs.TESSA_MAILBOX, to: gs.ED_MAILBOX, subject: 'Owner authorization FFFFFFFF: interest runs', text: 'interest runs' }, none);
   assert.strictEqual(fake.allow, false, 'a code with no request behind it');
@@ -169,6 +172,7 @@ t('oversight: only a decision that is Ed\'s, one at a time, never a digest', () 
   assert.strictEqual(OV.ownerEscalation(fresh.filter((x) => x.o.id === 'a' || x.o.id === 'e')), null, 'a stall is Amanda\'s to move, not Ed\'s');
   const src = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');
   assert.ok(!/need attention`/.test(src) && !/by\[c\.o\.owner_persona\]/.test(src), 'no digest to Ed');
+  assert.ok(/!require\('\.\/owner_email_guard'\)\.isInterest\(\{ subject: a\.subject \}\)/.test(src), 'never an interest item to Ed');
   assert.ok(/kat_interest_review:/.test(src) && /interest_review'\)\.runIfDue/.test(src) && /owner_instructions'\)\.runPending/.test(src), 'Kat\'s accounting conditions and the sweep\'s other work are kept');
   void now;
 });
