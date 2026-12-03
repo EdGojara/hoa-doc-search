@@ -344,6 +344,17 @@ t('Pay page: unchecked acceptance box, link to the terms, fee lines beside it, a
   assert.ok(/footerTermsLink/.test(src('public/portal.html')));
 });
 
+t('default E-SIGN text is the wording Ed approved 12/3 (with the 7001(c)(1) hardware and software sentence); ONE checkbox covers terms and consent', () => {
+  const approved = fs.readFileSync(path.join(__dirname, 'fixtures', 'payment-terms', 'esign_default_2026-12-03.txt'), 'utf8').trim();
+  assert.strictEqual(T.DEFAULT_ESIGN_TEXT, approved);
+  assert.ok(/internet-connected device with a current web browser, a valid email address, and the ability to save or print/.test(T.DEFAULT_ESIGN_TEXT), 'hardware and software requirements stated');
+  assert.ok(/paper copy/.test(T.DEFAULT_ESIGN_TEXT) && /withdraw this consent/.test(T.DEFAULT_ESIGN_TEXT) && /at no charge/.test(T.DEFAULT_ESIGN_TEXT));
+  assert.ok(T.prepareDraft({ version_label: 'x', body: FX.TERMS_TEXT, esign_consent_text: T.DEFAULT_ESIGN_TEXT }).ok);
+  const html = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-pay.html'), 'utf8');
+  assert.strictEqual((html.match(/type="checkbox"/g) || []).length, 1, 'exactly one checkbox on the pay page');
+  assert.ok(/id="tmAccept"[^]*Payment Terms[^]*electronic delivery/.test(html), 'the one box covers the terms and the electronic delivery consent');
+});
+
 Promise.all(results).then(() => {
   if (failed) { console.log(`\n${failed} payment terms check(s) failed`); process.exit(1); }
   console.log('\nall payment terms checks passed');
