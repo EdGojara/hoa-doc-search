@@ -802,6 +802,102 @@ router.post('/payment-fees/apply-all', async (req, res) => {
   }
 });
 
+// ============================================================================
+// Payment Terms versions   (OWNER ONLY, Ed 2026-12-03)
+//   GET  /api/portal-admin/payment-terms/versions        -> history + acceptance counts
+//   GET  /api/portal-admin/payment-terms/versions/:id    -> one version (preview)
+//   POST /api/portal-admin/payment-terms/check           -> validate a draft, nothing saved
+//   POST /api/portal-admin/payment-terms/versions        -> save a new draft
+//   PUT  /api/portal-admin/payment-terms/versions/:id    -> edit a draft
+//   POST /api/portal-admin/payment-terms/versions/:id/publish
+//        { effective_date, content_sha256 (of the previewed text) }
+// Only the owner publishes; publishing retires the current version in the same
+// transaction (payment_terms_publish, migration 647). Every save and publish is
+// audit-logged. Nothing is ever deleted.
+// ============================================================================
+const TERMS_ = require('../lib/payments/terms');
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function termsOwner(req, res) {
+  const { requireOwner } = require('./_require_admin');
+  return requireOwner(req, res);
+}
+const termsAudit = (req, owner, action, id, notes) => logAudit(action, { resource_type: 'payment_terms_version', resource_id: id,
+  performed_by: owner.email || owner.id, ip_address: req.ip || null, user_agent: String(req.headers['user-agent'] || '').slice(0, 500), notes });
+
+router.get('/payment-terms/versions', async (req, res) => {
+  try {
+    const owner = await termsOwner(req, res);
+    if (!owner) return;
+    const r = await TERMS_.listVersions(supabase);
+    res.json({ ...r, default_esign_text: TERMS_.DEFAULT_ESIGN_TEXT });
+  } catch (err) {
+    console.error('[portal_admin] payment terms list failed:', err.message);
+    res.status(500).json({ error: 'payment_terms_list_failed' });
+  }
+});
+
+router.get('/payment-terms/versions/:id', async (req, res) => {
+  try {
+    const owner = await termsOwner(req, res);
+    if (!owner) return;
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'bad_id' });
+    const v = await TERMS_.getVersion(supabase, req.params.id);
+    if (!v) return res.status(404).json({ error: 'version_not_found' });
+    res.json({ ok: true, version: v });
+  } catch (err) {
+    console.error('[portal_admin] payment terms get failed:', err.message);
+    res.status(500).json({ error: 'payment_terms_get_failed' });
+  }
+});
+
+router.post('/payment-terms/check', async (req, res) => {
+  try {
+    const owner = await termsOwner(req, res);
+    if (!owner) return;
+    const p = TERMS_.prepareDraft(req.body || {});
+    if (!p.ok) return res.status(p.status || 400).json({ error: p.error, hint: p.hint });
+    res.json({ ok: true, draft: p.draft });
+  } catch (err) {
+    console.error('[portal_admin] payment terms check failed:', err.message);
+    res.status(500).json({ error: 'payment_terms_check_failed' });
+  }
+});
+
+async function saveTermsDraft(req, res, id) {
+  try {
+    const owner = await termsOwner(req, res);
+    if (!owner) return;
+    if (id && !UUID_RE.test(id)) return res.status(400).json({ error: 'bad_id' });
+    const r = await TERMS_.saveDraft(supabase, req.body || {}, { by: owner.email || owner.id, id });
+    if (!r.ok) return res.status(r.status || 400).json({ error: r.error, hint: r.hint });
+    await termsAudit(req, owner, 'payment_terms_draft_saved', r.id, `label=${String((req.body || {}).version_label || '').slice(0, 60)} sha256=${r.content_sha256}`);
+    res.json(r);
+  } catch (err) {
+    console.error('[portal_admin] payment terms save failed:', err.message);
+    res.status(500).json({ error: 'payment_terms_save_failed' });
+  }
+}
+router.post('/payment-terms/versions', (req, res) => saveTermsDraft(req, res, null));
+router.put('/payment-terms/versions/:id', (req, res) => saveTermsDraft(req, res, req.params.id));
+
+router.post('/payment-terms/versions/:id/publish', async (req, res) => {
+  try {
+    const owner = await termsOwner(req, res);
+    if (!owner) return;
+    if (!UUID_RE.test(req.params.id)) return res.status(400).json({ error: 'bad_id' });
+    const b = req.body || {};
+    const r = await TERMS_.publishVersion(supabase, { id: req.params.id, by: owner.email || owner.id,
+      effectiveDate: String(b.effective_date || ''), expectedSha256: String(b.content_sha256 || '') });
+    if (!r.ok) return res.status(r.status || 400).json({ error: r.error, hint: r.hint });
+    await termsAudit(req, owner, 'payment_terms_published', r.published,
+      `label=${r.version_label} effective=${b.effective_date} sha256=${b.content_sha256}${r.retired ? ` retired=${r.retired}` : ''}`);
+    res.json(r);
+  } catch (err) {
+    console.error('[portal_admin] payment terms publish failed:', err.message);
+    res.status(500).json({ error: 'payment_terms_publish_failed' });
+  }
+});
+
 // POST /api/portal-admin/community/:communityId/payment-fees/preview   (OWNER ONLY)
 //   same body as payment-fees. Writes nothing. Returns the disclosure lines,
 //   the sample-payment table (homeowner fee and total from fee_quote.js, Stripe

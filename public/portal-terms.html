@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Payment Terms · Bedrock Homeowner Portal</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/brand.css">
+<style>:root { --ink: #1a1a1a; --ink-soft: #4a4a4a; --ink-faint: #7a7a7a; }</style>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--cream, #FAFAF6); color: var(--ink, #1a1a1a);
+    font-family: var(--font-sans, 'Inter', -apple-system, sans-serif); font-size: 15px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  header { background: var(--navy, #0B1D34); color: #fff; padding: 14px 16px; display: flex; align-items: center; gap: 12px; }
+  header a { color: var(--gold, #D4AF37); text-decoration: none; font-weight: 600; font-size: 14px; }
+  header .t { font-family: var(--font-serif, Georgia, serif); font-size: 20px; font-weight: 600; }
+  main { max-width: 760px; margin: 0 auto; padding: 20px 16px 48px; }
+  .card { background: #fff; border: 1px solid var(--rule, #E5E3DA); border-radius: 12px; padding: 22px; }
+  .meta { color: var(--ink-soft, #4a4a4a); font-size: 13.5px; margin-bottom: 14px; }
+  #body p { margin: 0 0 10px; }
+  #body h3 { font-family: var(--font-serif, Georgia, serif); color: var(--navy, #0B1D34); font-size: 19px; margin: 20px 0 8px; }
+  #body ul { margin: 0 0 10px; padding-left: 20px; }
+  .esign { border-left: 3px solid var(--gold, #D4AF37); background: var(--cream, #FAFAF6); padding: 10px 12px; margin-top: 18px; font-size: 14px; }
+  @media print { header { display: none; } .card { border: none; } }
+</style>
+</head>
+<body>
+<header><a href="/portal">&larr; Portal</a><span class="t">Payment Terms</span></header>
+<main>
+  <div class="card">
+    <div class="meta" id="meta">Loading…</div>
+    <div id="body"></div>
+    <div class="esign hidden" id="esignWrap" style="display:none;"><strong>Consent to electronic delivery</strong><p id="esign" style="margin:6px 0 0;"></p></div>
+  </div>
+</main>
+<script>
+(function () {
+  'use strict';
+  const $ = (id) => document.getElementById(id);
+  // Plain text in, DOM nodes out (never innerHTML): numbered headings, "* " bullets, paragraphs.
+  function render(text) {
+    const root = $('body'); root.textContent = '';
+    let ul = null;
+    String(text || '').split(/\n/).forEach((raw) => {
+      const line = raw.trim();
+      if (!line) { ul = null; return; }
+      if (/^\*\s+/.test(line)) {
+        if (!ul) { ul = document.createElement('ul'); root.appendChild(ul); }
+        const li = document.createElement('li'); li.textContent = line.replace(/^\*\s+/, ''); ul.appendChild(li); return;
+      }
+      ul = null;
+      const heading = /^\d{1,2}\.\s+[A-Z][^.]{2,80}$/.test(line) || /^payment consent$/i.test(line);
+      const n = document.createElement(heading ? 'h3' : 'p'); n.textContent = line; root.appendChild(n);
+    });
+  }
+  fetch('/api/portal/payment-terms', { credentials: 'same-origin' })
+    .then((r) => r.json().then((j) => ({ ok: r.ok, j })))
+    .then(({ ok, j }) => {
+      if (!ok) { $('meta').textContent = 'The Payment Terms are not available yet. For payment questions, contact Bedrock at info@bedrocktx.com or (832) 588-2485.'; return; }
+      $('meta').textContent = 'Version ' + j.version_label + (j.effective_date ? ' · Effective ' + j.effective_date : '');
+      render(j.body);
+      if (j.esign_consent_text) { $('esign').textContent = j.esign_consent_text; $('esignWrap').style.display = ''; }
+    })
+    .catch(() => { $('meta').textContent = 'The Payment Terms could not be loaded. Please try again.'; });
+})();
+</script>
+</body>
+</html>

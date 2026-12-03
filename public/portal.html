@@ -710,7 +710,8 @@
   <div style="margin-top:6px;">
     <a href="mailto:info@bedrocktx.com">info@bedrocktx.com</a> ·
     <a href="tel:8325882485">(832) 588-2485</a> ·
-    <a href="https://bedrocktx.com" target="_blank" rel="noopener">bedrocktx.com</a>
+    <a href="https://bedrocktx.com" target="_blank" rel="noopener">bedrocktx.com</a><span id="footerTermsLink" style="display:none;"> ·
+    <a href="/portal/payment-terms">Payment Terms</a></span>
   </div>
 </footer>
 
@@ -1748,6 +1749,8 @@ function renderPortal(ctx) {
 
   // Footer
   $('footerHoa').textContent = `${ctx.community.hoa_legal_name || ctx.community.name} · administered by Bedrock Association Management`;
+  // Payment Terms link: shown only once a version is published (404 before).
+  fetch('/api/portal/payment-terms', { credentials: 'same-origin' }).then((r) => { if (r.ok && $('footerTermsLink')) $('footerTermsLink').style.display = ''; }).catch(() => {});
 
   // Auto-show first-login tutorial overlay if the user hasn't dismissed it.
   // tutorial_dismissed = true means "user has seen + dismissed the tutorial

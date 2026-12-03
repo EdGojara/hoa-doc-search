@@ -11,6 +11,7 @@
 //     refund path once Stripe confirms it.
 // Pure: fakes for Supabase, Stripe and the store. Run: node tests/test_stripe_live_activation.js
 'use strict';
+const TERMS_FX = require('./helpers/payment_terms_fixture');  // a published Payment Terms row (fixture)
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -87,6 +88,7 @@ function world({ acct, balance = 71900, paymentsOn = true, demo = false, sandbox
   if (!paymentsOn) delete cfg.homeowner_financials;
   if (fees) cfg.payment_fees = fees;
   return fakeSupabase({
+    payment_terms_versions: [TERMS_FX.PUBLISHED_TERMS], payment_terms_acceptances: [],
     properties: [{ id: P1, community_id: C, street_address: '1 Test Ct', trusted_account_number: 'T-TEST-1', payment_sandbox: sandbox }],
     communities: [{ id: C, name: 'Test Association', slug: 'test', hoa_legal_name: 'Test Association, Inc.',
       stripe_connected_account_id: acct, gl_cutover_date: '2026-08-01', is_demo: demo, stripe_onboarding_status: 'enabled', portal_module_config: cfg }],
@@ -119,7 +121,7 @@ function fakeStripe({ account = 'enabled' } = {}) {
 }
 const LIVE = 'sk_live_x', TEST = 'sk_test_x';
 const deps = (sb, st, key = LIVE) => ({ supabase: sb, stripeLib: st, key });
-const homeowner = { propertyId: P1, initiatedBy: 'homeowner_portal' };
+const homeowner = { propertyId: P1, initiatedBy: 'homeowner_portal', acceptedTermsVersionId: TERMS_FX.TERMS_ID };
 const verification = { propertyId: P1, initiatedBy: 'live_verification' };
 
 // ---------------------------------------------------------------- E1: the account check

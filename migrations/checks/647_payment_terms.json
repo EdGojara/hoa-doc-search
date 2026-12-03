@@ -1,0 +1,152 @@
+{
+  "migration": "647_payment_terms.sql",
+  "summary": "Ed Gojara 2026-12-03. Versioned Payment Terms and homeowner acceptance. (1) payment_terms_versions: every version kept forever (no deletes), text frozen once out of draft, status draft|published|retired, exactly one published at a time, published only through payment_terms_publish() called by the owner-only route. (2) payment_terms_acceptances: append-only (UPDATE, DELETE, TRUNCATE rejected) acceptance per one-time payment group or AutoPay enrollment, with the consent and E-SIGN wording shown, the version hash, and a fee schedule and quote snapshot; only the published version can be accepted. Nothing is seeded or published: homeowner online payment stays refused until the owner publishes a version. No existing row changes.",
+  "requires": [
+    "469_payments_safe_foundation.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the terms tables do not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('payment_terms_versions','payment_terms_acceptances')",
+      "expect": 0
+    },
+    {
+      "name": "the referenced tables exist",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('communities','properties','ownership_tenures','assessment_autopay')",
+      "expect": 4
+    }
+  ],
+  "expected_changes": [
+    "payment_terms_versions created (empty): RLS on, service_role SELECT, INSERT, UPDATE; no deletes; frozen text after draft; one published at a time.",
+    "payment_terms_publish(uuid, text, date) created (SECURITY DEFINER, service_role only).",
+    "payment_terms_acceptances created (empty): append-only, RLS on, service_role SELECT and INSERT only."
+  ],
+  "objects": {
+    "added": [
+      "column:payment_terms_acceptances.accepted_at",
+      "column:payment_terms_acceptances.autopay_id",
+      "column:payment_terms_acceptances.community_id",
+      "column:payment_terms_acceptances.consent_text",
+      "column:payment_terms_acceptances.contact_id",
+      "column:payment_terms_acceptances.content_sha256",
+      "column:payment_terms_acceptances.esign_consent_text",
+      "column:payment_terms_acceptances.fee_snapshot",
+      "column:payment_terms_acceptances.id",
+      "column:payment_terms_acceptances.ip_address",
+      "column:payment_terms_acceptances.kind",
+      "column:payment_terms_acceptances.payment_group_id",
+      "column:payment_terms_acceptances.portal_user_id",
+      "column:payment_terms_acceptances.property_id",
+      "column:payment_terms_acceptances.recorded_by",
+      "column:payment_terms_acceptances.tenure_id",
+      "column:payment_terms_acceptances.terms_version_id",
+      "column:payment_terms_acceptances.user_agent",
+      "column:payment_terms_acceptances.version_label",
+      "column:payment_terms_versions.autopay_consent_text",
+      "column:payment_terms_versions.body",
+      "column:payment_terms_versions.content_sha256",
+      "column:payment_terms_versions.created_at",
+      "column:payment_terms_versions.created_by",
+      "column:payment_terms_versions.effective_date",
+      "column:payment_terms_versions.esign_consent_text",
+      "column:payment_terms_versions.id",
+      "column:payment_terms_versions.one_time_consent_text",
+      "column:payment_terms_versions.published_at",
+      "column:payment_terms_versions.published_by",
+      "column:payment_terms_versions.retired_at",
+      "column:payment_terms_versions.retired_by",
+      "column:payment_terms_versions.status",
+      "column:payment_terms_versions.version_label",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_autopay_id_fkey",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_community_id_fkey",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_fee_check",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_kind_check",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_link_check",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_pkey",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_property_id_fkey",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_recorded_by_check",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_sha_check",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_tenure_id_fkey",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_terms_version_id_fkey",
+      "constraint:payment_terms_acceptances.payment_terms_acceptances_text_check",
+      "constraint:payment_terms_versions.payment_terms_versions_body_check",
+      "constraint:payment_terms_versions.payment_terms_versions_consent_check",
+      "constraint:payment_terms_versions.payment_terms_versions_label_check",
+      "constraint:payment_terms_versions.payment_terms_versions_pkey",
+      "constraint:payment_terms_versions.payment_terms_versions_published_shape",
+      "constraint:payment_terms_versions.payment_terms_versions_sha_check",
+      "constraint:payment_terms_versions.payment_terms_versions_status_check",
+      "function:payment_terms_acceptances_check",
+      "function:payment_terms_publish",
+      "function:payment_terms_versions_guard",
+      "index:idx_payment_terms_acceptances_autopay",
+      "index:idx_payment_terms_acceptances_community",
+      "index:idx_payment_terms_acceptances_property",
+      "index:idx_payment_terms_acceptances_version",
+      "index:payment_terms_acceptances_pkey",
+      "index:payment_terms_versions_pkey",
+      "index:uq_payment_terms_acceptances_group",
+      "index:uq_payment_terms_versions_label",
+      "index:uq_payment_terms_versions_one_published",
+      "table:payment_terms_acceptances",
+      "table:payment_terms_versions",
+      "trigger:payment_terms_acceptances.trg_payment_terms_acceptances_check",
+      "trigger:payment_terms_acceptances.trg_payment_terms_acceptances_no_truncate",
+      "trigger:payment_terms_versions.trg_payment_terms_versions_guard",
+      "trigger:payment_terms_versions.trg_payment_terms_versions_no_truncate"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "payment_terms_versions": 0,
+    "payment_terms_acceptances": 0
+  },
+  "protected": [
+    {
+      "table": "payments",
+      "order_by": "id"
+    },
+    {
+      "table": "assessment_autopay",
+      "order_by": "id"
+    },
+    {
+      "table": "communities",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "no terms version exists (nothing seeded or published)",
+      "sql": "SELECT count(*)::int FROM payment_terms_versions",
+      "expect": 0
+    },
+    {
+      "name": "no acceptance exists",
+      "sql": "SELECT count(*)::int FROM payment_terms_acceptances",
+      "expect": 0
+    },
+    {
+      "name": "acceptances are append-only and server-only",
+      "sql": "SELECT ((SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_payment_terms_acceptances_check','trg_payment_terms_acceptances_no_truncate') AND tgenabled = 'O') = 2 AND has_table_privilege('service_role', 'payment_terms_acceptances', 'INSERT') AND NOT has_table_privilege('service_role', 'payment_terms_acceptances', 'UPDATE') AND NOT has_table_privilege('service_role', 'payment_terms_acceptances', 'DELETE') AND NOT has_table_privilege('authenticated', 'payment_terms_acceptances', 'SELECT') AND NOT has_table_privilege('anon', 'payment_terms_versions', 'SELECT'))::int",
+      "expect": 1
+    },
+    {
+      "name": "versions cannot be deleted by the server role and publish is server-only",
+      "sql": "SELECT (NOT has_table_privilege('service_role', 'payment_terms_versions', 'DELETE') AND has_function_privilege('service_role', 'payment_terms_publish(uuid, text, date)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'payment_terms_publish(uuid, text, date)', 'EXECUTE'))::int",
+      "expect": 1
+    }
+  ],
+  "api_checks": [
+    {
+      "table": "payment_terms_versions",
+      "expect_count": 0
+    },
+    {
+      "table": "payment_terms_acceptances",
+      "expect_count": 0
+    }
+  ],
+  "reload_schema": true
+}

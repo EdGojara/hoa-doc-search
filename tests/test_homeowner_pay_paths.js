@@ -16,6 +16,7 @@
 // Pure: fakes for Supabase and Stripe; nothing leaves the process.
 // Run: node tests/test_homeowner_pay_paths.js
 'use strict';
+const TERMS_FX = require('./helpers/payment_terms_fixture');  // a published Payment Terms row (fixture)
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -93,6 +94,7 @@ function world({ balance = 25000, fees = ED_PROPOSED, sandbox = false, community
   const cfg = { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-11-01', verified_by: 'owner', payments: true } };
   if (fees !== undefined) cfg.payment_fees = fees;
   return fakeSupabase({
+    payment_terms_versions: [TERMS_FX.PUBLISHED_TERMS], payment_terms_acceptances: [],
     properties: [{ id: P1, community_id: communityId, street_address: '1 Test Ct', trusted_account_number: 'T-TEST-1', payment_sandbox: sandbox }],
     communities: [{ id: communityId, name: sandbox ? 'Drama Creek Estates' : 'Test Association', slug: 'test', hoa_legal_name: 'Test Association, Inc.',
       stripe_connected_account_id: 'acct_test_1', gl_cutover_date: '2026-08-01', is_demo: sandbox, stripe_onboarding_status: 'enabled', portal_module_config: cfg }],
@@ -126,7 +128,7 @@ function fakeStripe() {
 }
 const LIVE = 'sk_live_x', TEST = 'sk_test_x';
 const deps = (sb, st, key = LIVE) => ({ supabase: sb, stripeLib: st, key });
-const base = { propertyId: P1, initiatedBy: 'homeowner_portal' };
+const base = { propertyId: P1, initiatedBy: 'homeowner_portal', acceptedTermsVersionId: TERMS_FX.TERMS_ID };
 const urls = { successUrl: 'https://app/ok', cancelUrl: 'https://app/no' };
 
 async function quoteAndConfirm(sb, st, pm) {

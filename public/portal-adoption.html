@@ -690,6 +690,32 @@
       </div>
     </div>
   </div>
+
+  <!-- PAYMENT TERMS (Ed 2026-12-03). Owner only; one version for every
+       association. Homeowners must accept the published version before paying
+       online or enrolling in AutoPay; none published = online payment refused.
+       Publishing retires the current version. Nothing is ever deleted. -->
+  <div class="section-card" id="termsCard" style="display:none; margin-top:22px;">
+    <h2>Payment <em>terms</em></h2>
+    <p class="section-sub" id="termsSub">Owner only. Homeowners accept the published version before every online payment and AutoPay enrollment. Until a version is published, homeowner online payment is refused.</p>
+    <table id="termsTable" style="width:100%; font-size:13px; border-collapse:collapse; margin-bottom:12px;">
+      <thead><tr><th style="text-align:left;">Version</th><th style="text-align:left;">Status</th><th style="text-align:left;">Effective</th><th style="text-align:left;">Published</th><th>One-time acceptances</th><th>AutoPay acceptances</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div style="display:grid; gap:8px;">
+      <label style="font-size:13px;">Version label <input id="termsLabel" type="text" maxlength="60" placeholder="2026-12 v1" style="width:220px;"></label>
+      <label style="font-size:13px;">Terms text (paste the full text, including the Payment Consent section; no fee amounts)
+        <textarea id="termsBody" rows="12" style="width:100%; font-family:inherit;"></textarea></label>
+      <label style="font-size:13px;">Consent to electronic delivery (shown next to the checkbox)
+        <textarea id="termsEsign" rows="4" style="width:100%; font-family:inherit;"></textarea></label>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" id="termsCheck">Check and preview</button>
+        <button type="button" id="termsSave" class="primary">Save draft</button>
+        <button type="button" id="termsNew">New draft</button>
+      </div>
+      <div id="termsPreview" style="font-size:13px;"></div>
+    </div>
+  </div>
 </main>
 
 <div class="toast-container" id="toastContainer"></div>
@@ -1593,6 +1619,109 @@ async function applyPayFeesToAll() {
   }
 }
 
+// =============================================================================
+// Payment Terms (owner only)
+// =============================================================================
+let _termsEditId = null, _termsDefaultEsign = '';
+async function termsApi(path, opts) {
+  const r = await af('/api/portal-admin/payment-terms' + path, Object.assign({ credentials: 'same-origin' }, opts || {},
+    opts && opts.body ? { headers: { 'Content-Type': 'application/json' } } : {}));
+  const j = await r.json().catch(() => ({}));
+  return { ok: r.ok && !j.error, status: r.status, j };
+}
+function termsForm() {
+  return { version_label: $('termsLabel').value, body: $('termsBody').value, esign_consent_text: $('termsEsign').value };
+}
+function termsPreviewNode(v) {
+  const wrap = document.createElement('div');
+  const add = (tag, text, style) => { const n = document.createElement(tag); n.textContent = text; if (style) n.style.cssText = style; wrap.appendChild(n); return n; };
+  add('div', 'Checkbox text, one-time payment:', 'font-weight:600; margin-top:8px;');
+  add('div', v.one_time_consent_text, 'border-left:3px solid var(--gold); padding:4px 8px;');
+  add('div', 'Checkbox text, AutoPay enrollment:', 'font-weight:600; margin-top:8px;');
+  add('div', v.autopay_consent_text, 'border-left:3px solid var(--gold); padding:4px 8px;');
+  add('div', 'Electronic delivery consent:', 'font-weight:600; margin-top:8px;');
+  add('div', v.esign_consent_text, 'border-left:3px solid var(--gold); padding:4px 8px;');
+  add('div', 'Full text as homeowners will read it:', 'font-weight:600; margin-top:8px;');
+  add('pre', v.body, 'white-space:pre-wrap; font-family:inherit; max-height:360px; overflow:auto; border:1px solid var(--rule, #ddd); padding:8px;');
+  add('div', 'Text fingerprint (SHA-256): ' + v.content_sha256, 'color:var(--ink-faint); margin-top:4px; font-size:11px;');
+  return wrap;
+}
+async function loadTerms() {
+  try {
+    const r = await termsApi('/versions');
+    if (r.status === 401 || r.status === 403) return;   // not the owner: the section stays hidden
+    $('termsCard').style.display = '';
+    if (!r.ok) { $('termsSub').textContent = 'Could not load payment terms: ' + (r.j.error || r.status); return; }
+    _termsDefaultEsign = r.j.default_esign_text || '';
+    if (!$('termsEsign').value) $('termsEsign').value = _termsDefaultEsign;
+    if (r.j.available === false) { $('termsSub').textContent = 'Payment terms storage is not installed yet (migration 647). Homeowner online payment is refused until it is applied and a version is published.'; }
+    const tb = $('termsTable').querySelector('tbody'); tb.textContent = '';
+    const vs = r.j.versions || [];
+    if (!vs.length) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7; td.textContent = 'No versions yet. Nothing is published, so homeowner online payment is refused.'; tr.appendChild(td); tb.appendChild(tr); }
+    vs.forEach((v) => {
+      const tr = document.createElement('tr');
+      const cell = (t, center) => { const td = document.createElement('td'); td.textContent = t; if (center) td.style.textAlign = 'center'; tr.appendChild(td); return td; };
+      cell(v.version_label);
+      cell(v.status === 'published' ? 'Published (current)' : v.status === 'retired' ? 'Retired' : 'Draft');
+      cell(v.effective_date || '—');
+      cell(v.published_at ? `${fmtDate(v.published_at)} by ${v.published_by}` : '—');
+      cell(String((v.acceptances || {}).one_time || 0), true);
+      cell(String((v.acceptances || {}).autopay || 0), true);
+      const act = cell('');
+      const view = document.createElement('button'); view.type = 'button'; view.textContent = v.status === 'draft' ? 'Open' : 'View';
+      view.addEventListener('click', () => openTermsVersion(v.id));
+      act.appendChild(view);
+      tb.appendChild(tr);
+    });
+  } catch (err) { console.warn('payment terms load failed', err); }
+}
+async function openTermsVersion(id) {
+  const r = await termsApi('/versions/' + encodeURIComponent(id));
+  if (!r.ok) { toast('Could not open: ' + (r.j.error || r.status), 'error'); return; }
+  const v = r.j.version;
+  const box = $('termsPreview'); box.textContent = '';
+  box.appendChild(termsPreviewNode(v));
+  if (v.status === 'draft') {
+    _termsEditId = v.id;
+    $('termsLabel').value = v.version_label; $('termsBody').value = v.body; $('termsEsign').value = v.esign_consent_text;
+    const row = document.createElement('div'); row.style.cssText = 'margin-top:10px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;';
+    const lab = document.createElement('label'); lab.textContent = 'Effective date ';
+    const d = document.createElement('input'); d.type = 'date'; d.value = new Date().toISOString().slice(0, 10); lab.appendChild(d);
+    const pub = document.createElement('button'); pub.type = 'button'; pub.className = 'primary'; pub.textContent = 'Publish this version';
+    pub.addEventListener('click', () => publishTerms(v, d.value));
+    row.appendChild(lab); row.appendChild(pub); box.appendChild(row);
+  } else {
+    _termsEditId = null;
+  }
+}
+async function checkTerms() {
+  const r = await termsApi('/check', { method: 'POST', body: JSON.stringify(termsForm()) });
+  const box = $('termsPreview'); box.textContent = '';
+  if (!r.ok) { toast(r.j.hint || r.j.error || 'Check failed', 'error'); return; }
+  box.appendChild(termsPreviewNode(r.j.draft));
+}
+async function saveTerms() {
+  const r = await termsApi(_termsEditId ? '/versions/' + encodeURIComponent(_termsEditId) : '/versions',
+    { method: _termsEditId ? 'PUT' : 'POST', body: JSON.stringify(termsForm()) });
+  if (!r.ok) { toast(r.j.hint || r.j.error || 'Save failed', 'error'); return; }
+  toast('Draft saved. It is not published.', 'success');
+  await loadTerms();
+  await openTermsVersion(r.j.id);
+}
+async function publishTerms(v, effective) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(effective || '')) { toast('Choose the effective date.', 'error'); return; }
+  const msg = `Publish Payment Terms "${v.version_label}", effective ${effective}?\n\n`
+    + 'From now on every homeowner must accept this version before paying online or enrolling in AutoPay. '
+    + 'The current published version, if any, is retired. The text can no longer be changed after publishing.';
+  if (!confirm(msg)) return;
+  const r = await termsApi('/versions/' + encodeURIComponent(v.id) + '/publish',
+    { method: 'POST', body: JSON.stringify({ effective_date: effective, content_sha256: v.content_sha256 }) });
+  if (!r.ok) { toast(r.j.hint || r.j.error || 'Publish failed', 'error'); return; }
+  toast(`Published "${v.version_label}".`, 'success');
+  _termsEditId = null; $('termsPreview').textContent = '';
+  await loadTerms();
+}
+
 function renderBalancesSwitch() {
   const hf = (_moduleConfig && _moduleConfig.homeowner_financials) || {};
   const on = !!(_moduleConfig && _moduleConfig.balance && _moduleConfig.balance.status === 'live' && hf.verified_at && hf.verified_by);
@@ -1745,6 +1874,10 @@ async function savePortalActive(newActive) {
   $('payFeeTable').addEventListener('input', previewPayFees);
   $('payFeeTable').addEventListener('change', () => { payFeeOffNotes(); previewPayFees(); });
   $('payFeesApplyAll').addEventListener('click', applyPayFeesToAll);
+  $('termsCheck').addEventListener('click', checkTerms);
+  $('termsSave').addEventListener('click', saveTerms);
+  $('termsNew').addEventListener('click', () => { _termsEditId = null; $('termsLabel').value = ''; $('termsBody').value = ''; $('termsEsign').value = _termsDefaultEsign; $('termsPreview').textContent = ''; });
+  loadTerms();
   $('portalActiveToggle').addEventListener('change', (e) => {
     savePortalActive(e.target.checked);
   });

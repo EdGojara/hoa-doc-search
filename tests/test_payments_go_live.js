@@ -13,6 +13,7 @@ function t(name, fn) {
 }
 
 const FEES = { card_fee_bps: 350, debit_card_fee_bps: null, ach_fee_cents: 295, ach_tier_threshold_cents: 35000, ach_fee_above_cents: 595 };
+const TERMS = { version_id: 't1', version_label: '2026-12 v1', effective_date: '2026-12-07' };
 const ROLES = ['stripe_clearing', 'homeowner_ar'];
 function community(over = {}) {
   return { id: 'c1', name: 'Synthetic HOA', gl_cutover_date: '2026-08-01', stripe_connected_account_id: 'acct_live_x',
@@ -67,7 +68,7 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
 
   await t('every gate before verification done: payable, not launched; verification is next', () => {
     const cfg = { ...FULL_CFG }; delete cfg.invitation_release;
-    const g = GL.goLiveChecklist({ community: community({ portal_module_config: cfg }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES });
+    const g = GL.goLiveChecklist({ community: community({ portal_module_config: cfg }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES, terms: TERMS });
     assert.strictEqual(g.payable, true);
     assert.strictEqual(g.launched, false);
     assert.strictEqual(g.next_gate, 'verification');
@@ -75,7 +76,7 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
 
   await t('verified live but the Vantaca cutover plan is not ready: not launched, cutover is next', () => {
     const g = GL.goLiveChecklist({ community: community({ portal_module_config: FULL_CFG }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES,
-      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' }, cutoverPlan: { resolved: false } });
+      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' }, cutoverPlan: { resolved: false }, terms: TERMS });
     assert.strictEqual(g.launched, false);
     assert.strictEqual(g.next_gate, 'vantaca_cutover');
     assert.ok(g.order.indexOf('verification') < g.order.indexOf('vantaca_cutover'), 'live verification must come before the Vantaca cutover');
@@ -83,9 +84,19 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
 
   await t('all gates, live verification posted, cutover plan ready: launched', () => {
     const g = GL.goLiveChecklist({ community: community({ portal_module_config: FULL_CFG }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES,
-      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' }, cutoverPlan: { resolved: true, at: '2026-12-05' } });
+      verification: { at: '2026-12-04T15:00:00Z', payment_id: 'p1' }, cutoverPlan: { resolved: true, at: '2026-12-05' }, terms: TERMS });
     assert.strictEqual(g.launched, true);
     assert.strictEqual(g.next_gate, null);
+  });
+
+  await t('Payment Terms not published: not payable, payment_terms is the next gate (after the fee schedule)', () => {
+    const cfg = { ...FULL_CFG }; delete cfg.invitation_release;
+    const g = GL.goLiveChecklist({ community: community({ portal_module_config: cfg }), mode: 'live', accountCheck: LIVE_OK, roles: ROLES });
+    assert.strictEqual(g.gates.payment_terms.done, false);
+    assert.strictEqual(g.labels.payment_terms, 'Payment terms published');
+    assert.strictEqual(g.payable, false);
+    assert.strictEqual(g.next_gate, 'payment_terms');
+    assert.strictEqual(g.order.indexOf('payment_terms'), g.order.indexOf('fee_schedule') + 1);
   });
 
   await t('verification never counts in test mode', () => {
@@ -135,6 +146,7 @@ const FULL_CFG = { balance: { status: 'live' }, payment_fees: FEES,
         { id: 'o2', subject_key: 'vantaca_cutover:b', status: 'open', closed_at: null, updated_at: '2026-12-03' }],
     });
     const out = await GL.loadGoLiveInputs(db, ['a', 'b']);
+    assert.strictEqual(out.a.terms, null, 'no published terms: gate not done (fail-closed)');
     assert.deepStrictEqual(out.a.roles.sort(), ['homeowner_ar', 'stripe_clearing']);
     assert.deepStrictEqual(out.b.roles, []);  // inactive account; another community's account
     assert.strictEqual(out.a.verification.payment_id, 'v1');

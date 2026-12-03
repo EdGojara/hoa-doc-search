@@ -1,0 +1,200 @@
+trustEd Pay
+Payment Terms and Conditions
+Provided by Bedrock Association Management, LLC
+
+1. Acceptance of Terms
+
+1.1. Payment Services. These Payment Terms and Conditions ("Terms") govern your use of the trustEd electronic payment portal and related payment services (collectively, the "Payment Portal"), operated by Bedrock Association Management, LLC ("Bedrock," "we," "us," or "our").
+The Payment Portal allows you to make payments for assessments, dues, fees, charges, fines and other amounts payable to your homeowners association, condominium association, community association or other participating entity ("Association").
+
+1.2. Voluntary Participation. Use of the Payment Portal is voluntary. You may pay your Association through other available payment methods without incurring a trustEd payment service fee.
+
+1.3. Acceptance. Before authorizing an electronic payment or enrolling in automatic payments, you must affirmatively acknowledge and accept these Terms. Your electronic acceptance constitutes your agreement to these Terms and the applicable payment authorization.
+
+1.4. Availability. Bedrock may modify, expand, restrict, suspend or discontinue payment services, subject to applicable law and existing payment authorizations.
+
+2. Payment Authorization
+
+2.1. One-Time Payments. By submitting a one-time payment, you authorize Bedrock, acting on behalf of your Association and through its designated payment processor, to initiate an electronic debit or payment card charge for the total amount displayed, including any applicable payment service fee.
+You may pay your full balance or a partial amount, unless a partial payment is restricted under applicable law or your Association's collection policies. Any unpaid balance remains due.
+
+2.2. Recurring Payments (AutoPay). By enrolling in AutoPay, you authorize recurring electronic payments from your designated payment method according to the payment amount, calculation method, frequency and schedule selected during enrollment, including applicable payment service fees.
+Your authorization remains effective until canceled or otherwise terminated in accordance with these Terms.
+
+2.3. ACH Authorization. When selecting payment by bank account, you authorize your Association, through Bedrock and its designated payment processor, to initiate Automated Clearing House ("ACH") debits from the bank account you identify for the authorized payment amount and applicable payment service fees.
+For recurring ACH payments, this authorization extends to subsequent payments made in accordance with your AutoPay enrollment until your authorization is revoked.
+
+2.4. Account Authorization. You represent that:
+
+* You own the designated bank account or payment card or are legally authorized to use it.
+* The payment information you provide is accurate and complete.
+* You have the legal capacity to authorize the transaction.
+* You will maintain sufficient available funds or credit to complete authorized payments.
+
+Making a payment does not waive your right to dispute an Association charge or an unauthorized or erroneous transaction.
+
+3. Available Payment Methods
+
+3.1. Electronic Payments. Depending on the services available to your Association, the Payment Portal may support:
+
+* One-time ACH payments from a checking or savings account.
+* One-time credit or debit card payments.
+* Scheduled recurring ACH payments.
+* Scheduled recurring credit or debit card payments.
+* Automatic payments based on your outstanding Association balance.
+
+Not all payment methods or scheduling options may be available to every Association.
+
+3.2. Transaction Restrictions. Bedrock and its payment processor may establish transaction limits, require additional verification, or decline transactions for security, fraud prevention, regulatory compliance or other legitimate operational reasons.
+
+3.3. Alternative Payment Methods. You may make payments by paper check or through other payment methods made available by your Association. Bedrock does not impose a trustEd payment service fee on payments made by paper check or through your financial institution's bill payment service outside the Payment Portal. Your financial institution may impose its own charges.
+
+4. Payment Service Fees and Costs
+
+4.1. Payment Service Fees. Bedrock may charge a payment service fee for the use of the Payment Portal and related electronic payment services.
+Payment service fees may include amounts intended to cover payment processing, banking, transaction administration, technology, security, payment support and other costs associated with providing electronic payment services. These fees may also include compensation to Bedrock for providing such services.
+Payment service fees are subject to applicable law, payment processor requirements and payment network rules.
+
+4.2. Fee Calculation. Payment service fees may vary based on the payment method selected, the payment amount and the applicable fee schedule.
+Fees may consist of a fixed amount, a percentage of the payment amount, or a combination of both, and may be subject to minimum or maximum transaction fees.
+
+4.3. Fee Disclosure. Before authorizing a one-time payment, you will be shown:
+
+* The amount being paid to your Association.
+* The applicable payment service fee.
+* The total amount to be charged to your payment method.
+
+You may review or cancel the transaction before submitting your payment authorization.
+
+4.4. Separate Payment Service Fee. The payment service fee is separate from the assessments and other amounts owed to your Association. It is not applied as a credit toward your Association balance.
+The amount designated for payment to your Association will be credited to your Association account upon successful processing, subject to any subsequent return, reversal or chargeback.
+Once a payment clears, it is credited to your Association account as of the date you submitted it. A payment that fails, is returned or is reversed is not credited.
+
+4.5. Recurring Payment Fees. When enrolling in AutoPay, you will be provided with the applicable payment service fee schedule or calculation method.
+For recurring payments that vary in amount, the payment service fee may also vary. The total payment amount, including the applicable fee, will be communicated in advance when required by law.
+
+4.6. Changes to Fees. Bedrock may revise its payment service fees from time to time. Changes will be disclosed before new payment authorizations and communicated to existing AutoPay participants as required by applicable law and their payment authorizations.
+
+4.7. Refundability. Payment service fees are generally nonrefundable after successful processing, except where a refund is required by law, payment network rules, payment processor requirements or an error attributable to Bedrock or its payment services.
+If a payment resulted from an error by Bedrock or a duplicate transaction, the related payment service fee will be refunded.
+
+5. Electronic Fund Transfer Rights
+
+5.1. Consumer Protections. Electronic payments involving consumer accounts may be subject to the Electronic Fund Transfer Act ("EFTA"), Regulation E (12 C.F.R. Part 1005), and other applicable consumer protection laws.
+Nothing in these Terms waives or restricts rights that cannot lawfully be waived.
+
+5.2. Payment Documentation. Following payment submission, you will receive a transaction confirmation or receipt identifying the payment amount, applicable service fee, total authorized amount and transaction reference.
+Payment confirmations and available transaction history may also be accessed through the Payment Portal.
+Upon enrollment in AutoPay, you will be provided with a copy of your recurring payment authorization for your records.
+
+5.3. Variable Recurring Payments. Where required by Regulation E, you will receive notice of the amount and scheduled date of a variable recurring electronic fund transfer at least ten (10) days before the scheduled transfer, unless an alternative notice arrangement permitted by law has been expressly agreed upon.
+
+5.4. Stop Payment Rights. You may instruct your financial institution to stop a preauthorized electronic fund transfer by providing notice at least three (3) business days before the scheduled transfer, subject to applicable law.
+You may also contact Bedrock or use the Payment Portal to cancel eligible scheduled payments before processing begins.
+
+5.5. Unauthorized Transfers. If you believe your Payment Portal credentials have been compromised or an unauthorized payment has occurred, notify Bedrock and your financial institution immediately.
+Your liability for unauthorized transfers and your rights to reimbursement are determined by applicable law and your agreement with your financial institution.
+Prompt reporting is important. Federal law establishes certain reporting periods, including two-business-day and sixty-day periods in applicable circumstances, which may affect your liability for unauthorized electronic fund transfers.
+
+5.6. Failure to Complete Payments. Bedrock will be responsible for payment processing errors to the extent required by applicable law.
+Payments may fail or be delayed because of insufficient funds, inaccurate account information, financial institution restrictions, security reviews, technical interruptions or circumstances beyond our reasonable control.
+
+5.7. Confidentiality. Payment and account information may be disclosed to your Association, financial institutions, payment processors, authorized service providers and governmental authorities as reasonably necessary to provide payment services, prevent fraud, resolve disputes or comply with applicable law.
+
+6. Payment Errors and Disputes
+
+6.1. Reporting Errors. Contact Bedrock promptly if you believe a payment was processed incorrectly, duplicated, unauthorized or improperly credited to your Association account.
+For errors involving a debit or charge to your bank account or payment card, you should also notify your financial institution within the applicable reporting period.
+
+6.2. Required Information. When reporting a payment issue, please provide:
+
+* Your name and property address or Association account number.
+* The payment date and amount.
+* The transaction confirmation number, if available.
+* A description of the suspected error.
+
+Do not send full payment card numbers, bank account credentials or passwords by email.
+
+6.3. Investigation. Bedrock will investigate reported payment issues within its control and coordinate with your Association, payment processor and financial institution as appropriate.
+Where applicable, statutory investigation deadlines, provisional credit requirements and notification requirements will be observed by the responsible party.
+
+6.4. Resolution. Bedrock will communicate the results of its investigation and correct verified errors within its responsibility.
+Nothing in this section limits your right to seek resolution directly through your financial institution or exercise any statutory consumer protection rights.
+
+7. Contact Information
+
+For payment assistance, unauthorized transactions, cancellation requests or payment disputes, contact:
+Bedrock Association Management, LLC
+Email: info@bedrocktx.com
+Telephone: (832) 588-2485
+Website: www.bedrocktx.com
+Homeowner Portal: portal.bedrocktxai.com
+Business days are Monday through Friday, excluding applicable holidays.
+
+8. Returned Payments, Chargebacks and Refunds
+
+8.1. Returned Payments. If a payment is returned, rejected, reversed or charged back, the corresponding payment credit may be reversed on your Association account.
+You remain responsible for any valid underlying amounts owed to your Association.
+
+8.2. Additional Charges. Your Association may impose returned payment fees, late charges, interest or other charges to the extent authorized by its governing documents, collection policies and applicable law.
+Your financial institution may separately impose charges in accordance with your account agreement.
+
+8.3. Payment Reattempts. A returned payment may be reinitiated only when permitted by your payment authorization, applicable law and payment network requirements.
+
+8.4. Refunds. Requests for refunds of amounts paid to your Association are subject to review and applicable Association policies. Refunds of payment service fees will be handled in accordance with Section 4.7.
+
+8.5. Payment Timing. A payment confirmation acknowledges submission or the processing status indicated on the confirmation. It does not necessarily establish that funds have cleared or that settlement is final.
+Payments remain subject to verification, processing delays, returns and reversals. You are responsible for initiating payments sufficiently in advance of applicable due dates, subject to your rights under applicable law.
+
+9. Cancellation of Automatic Payments
+
+9.1. Cancellation. You may revoke your AutoPay authorization through the Payment Portal or by contacting Bedrock.
+To allow sufficient processing time, cancellation requests should be submitted at least three (3) business days before the next scheduled payment.
+
+9.2. Payments Already Initiated. Cancellation may not stop a payment that has already been submitted for processing. Contact Bedrock and your financial institution immediately if you need assistance stopping such a payment.
+
+9.3. Confirmation. Bedrock will provide confirmation of your AutoPay cancellation. If you do not receive confirmation, contact Bedrock to verify the status of your request.
+
+9.4. Continuing Obligations. Canceling AutoPay does not cancel assessments or other valid amounts owed to your Association.
+
+9.5. Ownership Changes. If you sell or otherwise transfer ownership of your property, you should cancel your recurring payments and notify Bedrock. Bedrock may terminate recurring payment authorizations upon verification of an ownership change.
+
+10. Third-Party Payment Processing
+
+10.1. Payment Processor. Electronic payment processing services are currently provided through Stripe and its applicable financial institution and payment network partners.
+Bedrock uses these services to facilitate payments on behalf of participating Associations.
+
+10.2. Payment Information. Payment information may be collected, verified, transmitted and stored by the designated payment processor in accordance with its applicable privacy, security and payment processing requirements.
+
+10.3. Third-Party Services. Payment processing is subject to applicable financial institution requirements, payment network rules and payment processor terms.
+Bedrock may change its designated payment processor, subject to applicable notice and authorization requirements.
+
+10.4. Responsibilities. Bedrock is not responsible for independent acts or omissions of third-party financial institutions or payment processors except to the extent responsibility is imposed by applicable law or arises from Bedrock's own acts or omissions.
+
+11. Amendments and Electronic Communications
+
+11.1. Amendments. Bedrock may amend these Terms from time to time.
+Where required by law, Bedrock will provide at least twenty-one (21) days' advance notice of applicable adverse changes, or such other notice as required by law.
+
+11.2. Acceptance of Revised Terms. You may be required to accept revised Terms before authorizing additional payments. Material changes affecting existing recurring payment authorizations will be handled in accordance with applicable notice and authorization requirements.
+
+11.3. Electronic Communications. Subject to applicable electronic consent requirements, payment confirmations, authorizations, notices and other payment-related communications may be delivered electronically.
+You are responsible for maintaining accurate contact information and may request assistance obtaining copies of your payment records.
+
+12. Limitation of Liability
+
+To the maximum extent permitted by applicable law, Bedrock shall not be liable for indirect, incidental, special, consequential or punitive damages arising from use of the Payment Portal.
+Nothing in these Terms excludes or limits liability that cannot lawfully be excluded or limited, including applicable rights and remedies under the Electronic Fund Transfer Act, Regulation E or other consumer protection laws.
+
+13. Governing Law and Severability
+
+These Terms are governed by applicable federal law and the laws of the State of Texas.
+Subject to applicable consumer protection and jurisdictional requirements, disputes arising from these Terms may be brought in a court of competent jurisdiction in Texas.
+If any provision of these Terms is determined to be unenforceable, the remaining provisions shall remain effective to the extent permitted by law.
+
+Payment Consent
+
+By accepting these Payment Terms and Conditions and authorizing payment, I acknowledge that I have reviewed the payment amount, applicable payment service fee and total authorized amount. I authorize the transaction using my designated payment method and agree to the applicable Payment Terms and Conditions.
+For recurring payments, I separately authorize future payments in accordance with my selected payment schedule, payment calculation method and applicable fee schedule until my authorization is canceled or terminated.
+
+© 2026 Bedrock Association Management, LLC.
