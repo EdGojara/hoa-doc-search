@@ -105,6 +105,7 @@ const CHECKS = [
   'tests/test_void_lineless_journal_entry.js',
   'tests/test_owner_run_authorization.js',
   'tests/test_delegated_authority.js',
+  'tests/test_tessa_kat_handoff.js',
   'tests/test_error_correction_not_waiver.js',
   'tests/test_billing_excludes_held_letters.js',
   'tests/test_account_2300_rec.js',
