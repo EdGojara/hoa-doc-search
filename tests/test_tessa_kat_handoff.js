@@ -229,6 +229,13 @@ t('routing: an open assignment, or a reply on its thread, always reaches the own
   const reply = await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m2@x>', conversation_id: 'conv-1', mailbox: gs.KAT_MAILBOX, subject: 'RE: For Kat' }, 'kat');
   assert.strictEqual(reply.objective.id, 'o-1'); assert.strictEqual(reply.original, false);
   assert.strictEqual(await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m3@x>', conversation_id: 'conv-9', mailbox: gs.KAT_MAILBOX, subject: 'RE: done' }, 'kat'), null, 'a confirmed request is closed');
+  // Graph conversation ids differ per mailbox: the hand-off stored Tessa's; Kat's copy has its own.
+  db.tables.email_messages = [{ mailbox: gs.KAT_MAILBOX, conversation_id: 'kat-conv-1', internet_message_id: '<m1@x>' }];
+  const cross = await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m5@x>', conversation_id: 'kat-conv-1', mailbox: gs.KAT_MAILBOX, subject: 'RE: For Kat' }, 'kat');
+  assert.strictEqual(cross && cross.objective.id, 'o-1', 'a reply matches through the original message in this mailbox');
+  const K = require('../lib/accounting/kat_reply');
+  assert.strictEqual(K.isRecStatusRequest('where do the Waterview books stand?'), true);
+  assert.strictEqual(K.isRecStatusRequest('identify and apply the receipts, complete the reconciliations and confirm here with the ids'), false, 'work that mentions reconciliations is work');
   assert.strictEqual(await WR.openRequestForEmail(db, { direction: 'inbound', internet_message_id: '<m1@x>', conversation_id: 'conv-1', mailbox: gs.KAT_MAILBOX }, 'amanda'), null, 'only the owner');
   const gi = fs.readFileSync(path.join(__dirname, '../lib/email/graph_ingest.js'), 'utf8');
   assert.ok(/\(_work && _work\.owner_persona === _qPersona\) \|\| \(!recStatus/.test(gi), 'the open assignment bypasses the books-status and engine-mail gates');
