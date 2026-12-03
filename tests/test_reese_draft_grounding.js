@@ -128,10 +128,56 @@ check('the rendered reply is short, plain, grounded, carries no ids, and passes 
   const w = world();
   const f = await CR.closingFacts(w.db, { propertyId: P, communityId: C, messageIds: [M] });
   const body = CR.renderReply(f, { firstName: 'Sam' });
-  assert.strictEqual(body, 'Hi Sam,\n\nThe resale certificate and closing packet for 100 Example Creek Ln are filed, and the closing is recorded.\nThe $900.00 check (#100001, $450.00 dues and $450.00 working capital) is prepared and with Kat to record.\nThe $350.00 check is Bedrock\'s transfer fee, handled through Bedrock\'s own receipts.');
+  assert.strictEqual(body, 'Hi Sam,\n\nThe resale certificate and closing packet for 100 Example Creek Ln are filed, and the closing is recorded.\nThe $900.00 check (#100001, $450.00 dues and $450.00 working capital) is prepared and with Kat to record.\nThe $350.00 check (#100002) is Bedrock\'s transfer fee, handled through Bedrock\'s own receipts, with no association receipt.');
   assert.deepStrictEqual(CR.draftIssues(body, f), []);
   assert.deepStrictEqual(require('../lib/team/completion_claims').unverifiedClaims(body, f.evidence), []);
   assert.ok(!/—/.test(body), 'no em-dashes');
+});
+
+check('rule g2: the second production redraft is rejected (deed, already filed today, split missing, $350 in Check Receipts), the lot found from the run\'s records', async () => {
+  // As production: the message carries no resolved lot; the packet reader typed the document as a deed; filed and
+  // prepared earlier the same Central day, not in this run.
+  const earlier = new Date(Date.now() - 5 * 60000).toISOString();
+  const notes = { ...packetNotes, document_type: 'Deed' };
+  const w = world({ email_messages: [inbound({ resolved_property_id: null })],
+    library_documents: [{ id: PKT, community_id: C, title: 'closing packet: 100 Example Creek Ln', category: 'scanned_mail', created_at: earlier, extraction_notes: JSON.stringify(notes) }] });
+  w.tables.audit_events[0].created_at = earlier; w.tables.audit_events[0].new_value = { property_id: P }; w.tables.homeowner_check_receipts[0].created_at = earlier;
+  const email = w.tables.email_messages[0];
+  assert.strictEqual(await CR.lotOf(w.db, email, { receipt_ids: [RC] }, [M]), P, 'the lot from the receipt the run touched');
+  assert.strictEqual(await CR.lotOf(w.db, email, {}, [M]), P, 'or from the filing made from this conversation');
+  const f = await CR.closingFacts(w.db, { propertyId: P, communityId: C, messageIds: [M], senderText: email.body_full, runStartedAt: new Date().toISOString() });
+  assert.deepStrictEqual(f.documents[0].types.sort(), ['closing_packet', 'resale_certificate'], 'never "deed" for a packet; the sender\'s words');
+  assert.deepStrictEqual([f.documents[0].filed_this_run, f.documents[0].filed_today, f.checks[0].prepared_today], [false, true, true]);
+  const second = 'Hi Sam,\n\nThis deed and closing packet are already filed on the lot. The $900 check (No. 100001) is already in Check Receipts as scanned, so nothing further was done with it. The $350 check (No. 100002) is Bedrock\'s fee; I am preparing it in Check Receipts for Kat to route to Bedrock\'s own receipt handling.';
+  const issues = CR.draftIssues(second, f).join('\n');
+  assert.ok(/names a deed/.test(issues), '(1) deed');
+  assert.ok(/already on file, but .* filed today/.test(issues), '(1) already filed, same Central day');
+  assert.ok(/split_missing/.test(issues), '(2) the split');
+  assert.ok(/already in Check Receipts, but its receipt was prepared today/.test(issues) && /nothing further was done/.test(issues), 'the receipt prepared today and with Kat');
+  assert.ok(/Bedrock fee check is being prepared in Check Receipts/.test(issues), '(3) the $350 wording');
+  const good = CR.renderReply(f, { firstName: 'Sam' });
+  assert.deepStrictEqual(CR.draftIssues(good, f), []);
+  assert.ok(/resale certificate and closing packet .* are filed/.test(good) && /\$450\.00 dues and \$450\.00 working capital/.test(good) && /no association receipt/.test(good) && !/deed|Check Receipts/.test(good), good);
+});
+
+check('rule g2: the held draft from the earlier rule is re-reviewed once, rejected and superseded in the SAME row (lot from the draft\'s records)', async () => {
+  const w = world({ email_messages: [inbound({ resolved_property_id: null })] });
+  await HR.recordHeld(w.db, { email: w.tables.email_messages[0], persona: 'reese', kind: 'backlog', reasons: ['received before connect'] });
+  const bad = 'Hi Sam,\n\nThis deed and closing packet are already filed on the lot. The $350 check (No. 100002) is Bedrock\'s fee; I am preparing it in Check Receipts for Kat.';
+  const h = await RB.holdIfBacklog(w.db, w.tables.email_messages[0], { body: bad, persona: 'reese', cc: [] }, { records: { receipt_ids: [RC], library_document_ids: [PKT] } });
+  const review = w.tables.objectives.find((o) => String(o.subject_key).startsWith('held_reply:reese:'));
+  review.subject_refs = { ...review.subject_refs, backlog_run: { id: 'g1-run', status: 'done', draft_queue_id: h.draft_queue_id, rule: RB.NEEDS_REPLY_RULE, decision: 'outstanding', draft_rule: 'g1' } };
+  assert.ok((await RB.backlogCandidates(w.db)).some((c) => c.email_id === M), 'g1 drafts are picked up under g2');
+  const deps = { needsReply: needsOutstanding, selfReview: false, followThrough: false,
+    inboxAnswer: { senderPrincipal: async () => ({ principal: { kind: 'staff' } }), answerInbound: async () => ({ body: bad, evidence: '', cc: [], work_records: {} }) } };
+  const r = await RB.workBacklogItem(w.db, { emailId: M, requester: null, deps });
+  assert.ok(r.ok && r.grounding && r.grounding.redrafted, JSON.stringify(r));
+  assert.strictEqual(w.tables.outbound_email_drafts.length, 1);
+  const d = w.tables.outbound_email_drafts[0];
+  assert.strictEqual(d.id, h.draft_queue_id);
+  assert.ok(/no association receipt/.test(d.body_text) && !/deed/.test(d.body_text) && /\$450\.00 dues/.test(d.body_text), d.body_text);
+  assert.ok(w.tables.audit_events.some((a) => a.action === 'backlog_reply.review_rejected' && a.entity_id === h.draft_queue_id && a.actor_persona === 'reese'));
+  assert.strictEqual(review.subject_refs.backlog_run.draft_rule, RB.DRAFT_RULE);
 });
 
 // ---- 3. staff-mail rules for every teammate --------------------------------------------------------------------
