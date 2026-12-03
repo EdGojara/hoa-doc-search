@@ -10239,7 +10239,7 @@ router.post('/mail/send-via-lob', express.json({ limit: '2mb' }), async (req, re
         // know the underlying principal.
         //
         // BRAND.service stores the address pre-split for letter footers:
-        //   address              -> "1601 Industrial Blvd, Suite 2880"
+        //   address              -> "1601 Industrial Blvd, Ste 2880"
         //   addressCityStateZip  -> "Sugar Land, TX 77478"
         // We parse the city/state/zip portion for Lob's structured fields.
         const { BRAND } = require('../lib/enforcement/brand_proxy');
@@ -10247,7 +10247,7 @@ router.post('/mail/send-via-lob', express.json({ limit: '2mb' }), async (req, re
         const _cszMatch = _csz.match(/^(.+?),\s*([A-Z]{2})\s+(\d{5}(?:-\d{4})?)\s*$/);
         const sender = {
           name: BRAND.service.legal,                              // "Bedrock Association Management, LLC"
-          address_line1: BRAND.service.address,                   // "1601 Industrial Blvd, Suite 2880"
+          address_line1: BRAND.service.address,                   // "1601 Industrial Blvd, Ste 2880"
           city: _cszMatch ? _cszMatch[1].trim() : 'Sugar Land',
           state: _cszMatch ? _cszMatch[2] : 'TX',
           zip: _cszMatch ? _cszMatch[3] : '77478',
