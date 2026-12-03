@@ -229,6 +229,7 @@ const CHECKS = [
   'tests/test_duplicate_owner_aware.js',
   'tests/test_owner_chat_chain_skew.js',   // owner_chat chain allows mid-turn delivery skew (2026-11-28)
   'tests/test_owner_chat_compaction.js',   // owner_chat chain across Claude Code compaction (2026-12-01)
+  'tests/test_owner_chat_save.js',         // save on the owner's verified chat instruction: drafts + owner-approved config only; final acts refused
   'tests/sql/597_channel_independent_authorization_e2e.mjs',   // possible-duplicate check is owner-aware (2026-11-28)
   'tests/sql/599_subledger_control_accounts_e2e.mjs',           // control accounts: registry, engine, observe -> enforce (2026-11-28)
   'tests/sql/606_607_rec_links_e2e.mjs',                       // opening-item links (606) and attached recognition postings (607), through the tool (2026-11-29)
