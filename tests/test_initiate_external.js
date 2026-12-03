@@ -128,6 +128,20 @@ t('sends from her own mailbox, signed, one recipient, no Cc; receipt verified; a
   assert.ok(again.already); assert.strictEqual(calls.length, 1, 'never sent twice');
 });
 
+t('Cc: only the owner, only when his recorded words ask to be copied', async () => {
+  const COPY = 'Send the email to Francis at Stripe immediately. Copy me on the email.';
+  const withCopy = (cc) => ins({ instruction: COPY, instructions: [{ instruction: COPY, source: { channel: 'owner_chat', session_id: 's1', message_uuid: 'm2', line_sha256: SHA } }], params: { ...ins().params, cc } });
+  let calls = []; let db = fakeDb();
+  const r = await IE.initiate(db, withCopy('egojara@bedrocktx.com'), deps(calls));
+  assert.strictEqual(r.ok, true, JSON.stringify(r)); assert.strictEqual(calls[0].cc, 'egojara@bedrocktx.com'); assert.strictEqual(db.tables.outbound_email_drafts[0].cc, 'egojara@bedrocktx.com');
+  calls = [];
+  assert.ok((await IE.initiate(fakeDb(), withCopy('mbravo@bedrocktx.com'), deps(calls))).refused);
+  assert.ok((await IE.initiate(fakeDb(), withCopy('someone@vendor.com'), deps(calls))).refused);
+  assert.ok((await IE.initiate(fakeDb(), ins({ params: { ...ins().params, cc: 'egojara@bedrocktx.com' } }), deps(calls))).refused, 'not asked -> refused');
+  assert.strictEqual(calls.length, 0);
+  assert.throws(() => IE.validateSpec({ persona: 'amanda', params: { ...ins().params, cc: 'mbravo@bedrocktx.com' } }), /only Cc/);
+});
+
 t('owner_instructions knows the action and validates its spec at record time', async () => {
   assert.ok(OI.ACTIONS.external_message);
   assert.doesNotThrow(() => IE.validateSpec({ persona: 'amanda', params: ins().params }));
