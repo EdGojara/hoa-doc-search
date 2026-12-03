@@ -1,0 +1,125 @@
+{
+  "migration": "598_vantaca_receipts_idempotency.sql",
+  "summary": "Ed 2026-12-03: Vantaca homeowner receipts are reconciled before anything posts, and only genuinely missing receipts post, once. Adds a unique index so one Vantaca receipt posts at most one GL entry (source_reference 'VRCPT:...'), the append-only workpaper tables vantaca_receipt_reconciliation_runs and vantaca_receipt_reconciliation_items (service_role only) where every receipt's bucket, reason, evidence and posting result is recorded for Kat's verification, and two report types on vantaca_imports. No row is added, changed or removed in any existing table.",
+  "requires": [
+    "599_subledger_control_accounts.sql"
+  ],
+  "preflight": [
+    {
+      "name": "no VRCPT journal references exist yet (the unique index builds on no rows)",
+      "sql": "SELECT count(*)::int FROM journal_entries WHERE source_reference LIKE 'VRCPT:%'",
+      "expect": 0
+    },
+    {
+      "name": "the workpaper tables do not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('vantaca_receipt_reconciliation_runs', 'vantaca_receipt_reconciliation_items')",
+      "expect": 0
+    },
+    {
+      "name": "every vantaca_imports report type is in the widened list",
+      "sql": "SELECT count(*)::int FROM vantaca_imports WHERE report_type IS NOT NULL AND report_type NOT IN ('ar_aging','gl_export','ap_ledger','bank_reconciliation','check_register','owner_statement','transaction_history','trial_balance','vendor_history','budget_actual','unknown','vantaca_pay_payouts','deposit_register')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Adds unique index uq_journal_entries_vantaca_receipt_ref on journal_entries (community_id, source_reference) for VRCPT references.",
+    "Adds tables vantaca_receipt_reconciliation_runs and vantaca_receipt_reconciliation_items (RLS on, service_role SELECT/INSERT only, append-only triggers) and their indexes.",
+    "vantaca_imports_report_type_check also allows vantaca_pay_payouts and deposit_register.",
+    "No row is added, changed or removed in any existing table."
+  ],
+  "objects": {
+    "added": [
+      "column:vantaca_receipt_reconciliation_items.amount_cents",
+      "column:vantaca_receipt_reconciliation_items.bucket",
+      "column:vantaca_receipt_reconciliation_items.category",
+      "column:vantaca_receipt_reconciliation_items.check_number",
+      "column:vantaca_receipt_reconciliation_items.community_id",
+      "column:vantaca_receipt_reconciliation_items.created_at",
+      "column:vantaca_receipt_reconciliation_items.evidence",
+      "column:vantaca_receipt_reconciliation_items.id",
+      "column:vantaca_receipt_reconciliation_items.journal_entry_id",
+      "column:vantaca_receipt_reconciliation_items.posting_status",
+      "column:vantaca_receipt_reconciliation_items.property_id",
+      "column:vantaca_receipt_reconciliation_items.reason",
+      "column:vantaca_receipt_reconciliation_items.run_id",
+      "column:vantaca_receipt_reconciliation_items.settlement_date",
+      "column:vantaca_receipt_reconciliation_items.source_report",
+      "column:vantaca_receipt_reconciliation_items.transaction_date",
+      "column:vantaca_receipt_reconciliation_items.vantaca_account",
+      "column:vantaca_receipt_reconciliation_items.vantaca_ref",
+      "column:vantaca_receipt_reconciliation_runs.balance_effect",
+      "column:vantaca_receipt_reconciliation_runs.community_id",
+      "column:vantaca_receipt_reconciliation_runs.created_at",
+      "column:vantaca_receipt_reconciliation_runs.id",
+      "column:vantaca_receipt_reconciliation_runs.mode",
+      "column:vantaca_receipt_reconciliation_runs.run_by",
+      "column:vantaca_receipt_reconciliation_runs.sources",
+      "column:vantaca_receipt_reconciliation_runs.totals",
+      "column:vantaca_receipt_reconciliation_runs.window_from",
+      "column:vantaca_receipt_reconciliation_runs.window_to",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_items_posted_entry",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_items_posting",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_bucket_check",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_category_check",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_community_id_fkey",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_journal_entry_id_fkey",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_pkey",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_posting_status_check",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_property_id_fkey",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_run_id_fkey",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_source_report_check",
+      "constraint:vantaca_receipt_reconciliation_items.vantaca_receipt_reconciliation_items_vantaca_ref_check",
+      "constraint:vantaca_receipt_reconciliation_runs.vantaca_receipt_reconciliation_runs_community_id_fkey",
+      "constraint:vantaca_receipt_reconciliation_runs.vantaca_receipt_reconciliation_runs_mode_check",
+      "constraint:vantaca_receipt_reconciliation_runs.vantaca_receipt_reconciliation_runs_pkey",
+      "constraint:vantaca_receipt_reconciliation_runs.vantaca_receipt_reconciliation_runs_run_by_check",
+      "constraint:vantaca_receipt_reconciliation_runs.vantaca_receipt_runs_window",
+      "function:vantaca_receipt_reconciliation_append_only",
+      "index:ix_vantaca_receipt_items_ref",
+      "index:ix_vantaca_receipt_items_run",
+      "index:ix_vantaca_receipt_runs_community",
+      "index:uq_journal_entries_vantaca_receipt_ref",
+      "index:vantaca_receipt_reconciliation_items_pkey",
+      "index:vantaca_receipt_reconciliation_runs_pkey",
+      "table:vantaca_receipt_reconciliation_items",
+      "table:vantaca_receipt_reconciliation_runs",
+      "trigger:vantaca_receipt_reconciliation_items.trg_vantaca_receipt_items_append_only",
+      "trigger:vantaca_receipt_reconciliation_runs.trg_vantaca_receipt_runs_append_only"
+    ],
+    "changed": [
+      "constraint:vantaca_imports.vantaca_imports_report_type_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "journal_entries": 0,
+    "vantaca_imports": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "vantaca_imports",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the VRCPT unique index exists",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'uq_journal_entries_vantaca_receipt_ref'",
+      "expect": 1
+    },
+    {
+      "name": "both workpaper tables exist with row level security on",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('vantaca_receipt_reconciliation_runs', 'vantaca_receipt_reconciliation_items') AND relrowsecurity",
+      "expect": 2
+    },
+    {
+      "name": "service_role can read and insert the workpaper; anon and authenticated cannot",
+      "sql": "SELECT (has_table_privilege('service_role', 'vantaca_receipt_reconciliation_items', 'INSERT') AND has_table_privilege('service_role', 'vantaca_receipt_reconciliation_runs', 'SELECT') AND NOT has_table_privilege('authenticated', 'vantaca_receipt_reconciliation_items', 'SELECT') AND NOT has_table_privilege('anon', 'vantaca_receipt_reconciliation_runs', 'SELECT'))::int",
+      "expect": 1
+    }
+  ]
+}
