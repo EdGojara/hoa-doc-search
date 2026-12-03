@@ -706,12 +706,28 @@ router.post('/community/:communityId/homeowner-payments', async (req, res) => {
 
 // ============================================================================
 // POST /api/portal-admin/community/:communityId/payment-fees   (OWNER ONLY)
-//   { card_fee_bps, debit_card_fee_bps|null, ach_fee_cents, ach_tier_threshold_cents|null, ach_fee_above_cents|null }
-//   { clear: true }                                           -> remove them (online payment refused)
+//   { ach, credit_card, debit_card }  each { percent_bps, fixed_cents, min_cents|null, max_cents|null }
+//   { clear: true }                   -> remove them (online payment refused)
 // The ONLY writer of portal_module_config.payment_fees (lib/payments/fee_quote.js).
-// Validated by the same function the payment flow uses, so a value that would be
-// refused at payment time is refused here.
+// Writes the v2 (per-method) shape only. Validated by the same function the
+// payment flow uses, so a value that would be refused at payment time is
+// refused here. Saving fees never turns homeowner payments on (that is the
+// separate owner switch, POST .../homeowner-payments). Returns the preview
+// warnings (lib/payments/stripe_costs.js); they are advice, never a block.
 // ============================================================================
+function feeBodyV2(b) {
+  const pick = (r) => (r && typeof r === 'object' && !Array.isArray(r)) ? {
+    percent_bps: r.percent_bps, fixed_cents: r.fixed_cents,
+    min_cents: r.min_cents == null || r.min_cents === '' ? null : r.min_cents,
+    max_cents: r.max_cents == null || r.max_cents === '' ? null : r.max_cents,
+  } : null;
+  return { version: 2, ach: pick(b.ach), credit_card: pick(b.credit_card), debit_card: pick(b.debit_card) };
+}
+const feeAuditText = (c) => ['ach', 'credit_card', 'debit_card'].map((m) => {
+  const r = c[m];
+  return `${m} ${r.percent_bps}bps+${r.fixed_cents}c min ${r.min_cents == null ? '-' : r.min_cents + 'c'} max ${r.max_cents == null ? '-' : r.max_cents + 'c'}`;
+}).join('; ');
+
 router.post('/community/:communityId/payment-fees', async (req, res) => {
   try {
     const { requireOwner } = require('./_require_admin');
@@ -725,15 +741,14 @@ router.post('/community/:communityId/payment-fees', async (req, res) => {
     if (!current) return res.status(404).json({ error: 'community_not_found' });
     const cfg = { ...(current.portal_module_config || {}) };
     let fees = null;
+    let warnings = [];
     if (b.clear === true) {
       delete cfg.payment_fees;
     } else {
       const { validateFeeConfig } = require('../lib/payments/fee_quote');
-      const v = validateFeeConfig({ card_fee_bps: b.card_fee_bps, debit_card_fee_bps: b.debit_card_fee_bps == null ? null : b.debit_card_fee_bps,
-        ach_fee_cents: b.ach_fee_cents,
-        ach_tier_threshold_cents: b.ach_tier_threshold_cents == null ? null : b.ach_tier_threshold_cents,
-        ach_fee_above_cents: b.ach_fee_above_cents == null ? null : b.ach_fee_above_cents });
+      const v = validateFeeConfig(feeBodyV2(b));
       if (!v.ok) return res.status(400).json({ error: v.error, detail: v.detail });
+      warnings = require('../lib/payments/stripe_costs').feePreview(v.config).warnings;
       fees = { ...v.config, set_by: owner.email || owner.id, set_at: new Date().toISOString() };
       cfg.payment_fees = fees;
     }
@@ -741,12 +756,32 @@ router.post('/community/:communityId/payment-fees', async (req, res) => {
     if (upErr) throw upErr;
     await logAudit(fees ? 'payment_fees_set' : 'payment_fees_cleared', {
       resource_type: 'community', resource_id: communityId, performed_by: owner.email || owner.id,
-      notes: fees ? `card ${fees.card_fee_bps}bps, debit ${fees.debit_card_fee_bps == null ? 'same' : fees.debit_card_fee_bps + 'bps'}, ach ${fees.ach_fee_cents}c${fees.ach_tier_threshold_cents != null ? ` up to ${fees.ach_tier_threshold_cents}c, ${fees.ach_fee_above_cents}c above` : ''}` : 'cleared',
+      notes: fees ? `v2 ${feeAuditText(fees)}${warnings.length ? ` (saved with ${warnings.length} warning${warnings.length === 1 ? '' : 's'})` : ''}` : 'cleared',
     });
-    res.json({ ok: true, community_id: communityId, payment_fees: fees });
+    res.json({ ok: true, community_id: communityId, payment_fees: fees, warnings });
   } catch (err) {
     console.error('[portal_admin] payment-fees failed:', err.message);
     res.status(500).json({ error: 'payment_fees_failed' });
+  }
+});
+
+// POST /api/portal-admin/community/:communityId/payment-fees/preview   (OWNER ONLY)
+//   same body as payment-fees. Writes nothing. Returns the disclosure lines,
+//   the sample-payment table (homeowner fee and total from fee_quote.js, Stripe
+//   cost at standard list price and Bedrock net from stripe_costs.js), the list
+//   prices used, and the warnings. The browser computes no fee.
+router.post('/community/:communityId/payment-fees/preview', async (req, res) => {
+  try {
+    const { requireOwner } = require('./_require_admin');
+    const owner = await requireOwner(req, res);
+    if (!owner) return;
+    const { validateFeeConfig } = require('../lib/payments/fee_quote');
+    const v = validateFeeConfig(feeBodyV2(req.body || {}));
+    if (!v.ok) return res.status(400).json({ error: v.error, detail: v.detail });
+    res.json({ ok: true, ...require('../lib/payments/stripe_costs').feePreview(v.config) });
+  } catch (err) {
+    console.error('[portal_admin] payment-fees preview failed:', err.message);
+    res.status(500).json({ error: 'payment_fees_preview_failed' });
   }
 });
 

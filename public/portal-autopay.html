@@ -108,7 +108,7 @@
     terms = t;
     $('assocName').textContent = assocName || 'your association';
     const fs = t.fee_schedule || {};
-    fillList($('feeList'), [fs.card, fs.debit, fs.ach]);
+    fillList($('feeList'), fs.list);
     fillList($('discList'), t.disclosure);
     $('agree').checked = false;
     $('btnContinue').disabled = true;

@@ -105,7 +105,7 @@ t('card: processing fee = round(amount * card_fee_bps / 10000), same for credit,
   for (const funding of ['credit', 'debit', 'prepaid', 'unknown']) {
     const f = FQ.computeFee({ assessmentCents: 25000, config: cfg(), methodKind: 'card', funding });
     assert.strictEqual(f.fee_cents, 875, funding); assert.strictEqual(f.fee_kind, 'card_fee');
-    assert.match(f.fee_label, /3\.5%/); assert.match(f.disclosure, /3\.5% processing fee \(\$8\.75\)/);
+    assert.match(f.fee_label, /^Processing fee \((credit|debit or prepaid) card\)$/); assert.match(f.disclosure, /A \$8\.75 processing fee is added to this (credit|debit or prepaid) card payment\./);
   }
   assert.strictEqual(FQ.computeFee({ assessmentCents: 71900, config: cfg(), methodKind: 'card', funding: 'credit' }).fee_cents, 2517);
   assert.strictEqual(FQ.computeFee({ assessmentCents: 150000, config: cfg(), methodKind: 'card', funding: 'debit' }).fee_cents, 5250);
@@ -126,7 +126,7 @@ t('bank account (ACH): $2.95 up to and including $350, $5.95 above, on the payme
   }
   assert.match(FQ.computeFee({ assessmentCents: 2500, config: cfg(), methodKind: 'us_bank_account' }).disclosure, /\$2\.95 processing fee/);
   assert.match(FQ.computeFee({ assessmentCents: 150000, config: cfg(), methodKind: 'us_bank_account' }).disclosure, /\$5\.95 processing fee/);
-  assert.match(FQ.achScheduleText(cfg()), /\$2\.95 .* up to and including \$350\.00; \$5\.95 above \$350\.00/);
+  assert.strictEqual(FQ.feeScheduleLines(cfg()).ach, 'Bank account: $2.95 up to and including $350.00; $5.95 above $350.00');
   // One flat fee when no tier is set; threshold and above must come together.
   assert.strictEqual(FQ.computeFee({ assessmentCents: 150000, config: { ...cfg(), ach_tier_threshold_cents: null, ach_fee_above_cents: null }, methodKind: 'us_bank_account' }).fee_cents, 295);
   assert.strictEqual(FQ.validateFeeConfig(cfg({ ach_fee_above_cents: null })).ok, false);
@@ -159,7 +159,7 @@ t('setup: publishable key must exist and match the secret key mode', async () =>
   const ok = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
   assert.ok(ok.ok, JSON.stringify(ok));
   assert.strictEqual(ok.elements.paymentMethodCreation, 'manual'); assert.strictEqual(ok.elements.onBehalfOf, 'acct_test_1');
-  assert.strictEqual(ok.assessment_cents, 25000); assert.match(ok.fee_schedule.card, /3\.5% processing fee/); assert.match(ok.fee_schedule.ach, /\$2\.95 .*\$5\.95 above/);
+  assert.strictEqual(ok.assessment_cents, 25000); assert.strictEqual(ok.fee_schedule.credit_card, 'Credit card: 3.5%'); assert.strictEqual(ok.fee_schedule.debit_card, 'Debit or prepaid card: 3.5%'); assert.match(ok.fee_schedule.ach, /^Bank account: \$2\.95 .*\$5\.95 above/);
   assert.ok(!('payment_fees' in ok) && !JSON.stringify(ok).includes('card_fee_bps'), 'raw fee config never sent to the browser');
 });
 t('quote: per funding type, server-computed, signed', async () => {
@@ -214,7 +214,7 @@ t('confirm: writes assessment + fee rows, then a destination-charge PI for the s
   assert.strictEqual(pi.metadata.payment_group_id, r.group_id); assert.strictEqual(pi.metadata.product_type, 'assessment_payment');
   assert.strictEqual(pi.metadata.payment_flow, 'payment_element'); assert.strictEqual(pi.metadata.tenure_id, TEN);
   assert.strictEqual(pi.metadata.trusted_account_number, 'T-TEST-1'); assert.strictEqual(pi.metadata.initiated_by, 'homeowner_portal');
-  assert.match(pi.description, /Processing fee \(3\.5% card\)/);
+  assert.match(pi.description, /Processing fee \(credit card\) \$8\.75/);
 });
 t('confirm: no fee row when the fee is zero', async () => {
   const sb = world({ fees: cfg({ card_fee_bps: 0 }) }); const st = fakeStripe();

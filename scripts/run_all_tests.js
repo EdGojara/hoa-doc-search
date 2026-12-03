@@ -443,6 +443,7 @@ const CHECKS = [
   'tests/test_voices_routes.js',          // /api/voices/tts-sample is not captured by the /:persona picker route   // the Canon governs renders: one approved look, approved ElevenLabs voice, no fallbacks
   'tests/test_payment_foundation.js',
   'tests/test_autopay_intent.js',         // autopay on the one-time path: platform enrollment, off-session destination charge, notice fee+total, switch, in-flight
+  'tests/test_payment_fees_v2.js',       // per-method fee schedule: percent + fixed, min/max, debit vs credit, legacy read, disclosure, owner preview
   'tests/test_payment_quote.js',          // funding-aware fees: credit-only surcharge cap, server-side confirm, PI webhook settlement
   'tests/test_homeowner_pay_paths.js',    // every homeowner pay entry (home, balance page, pay link) -> /portal/pay; fee only from the schedule, fail-closed; fee never on the ledger
   'tests/test_payments_go_live.js', // per-association go-live gates (Online Payments, readiness report); ACH preselected; payments switch refuses when payments cannot post to the books
