@@ -365,6 +365,15 @@ const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
     assert.strictEqual(await HR.settledBy(fakeClient(), { email_id: 'h3' }), null);
     assert.ok(/closed by Laurie Staff/.test(await HR.settledBy(fakeClient(), { email_id: 'h2' })));
   });
+  await test('on a re-run the email\'s own imports read "imported from this email", never "already on file"', () => {
+    const st = (last4, extra) => ({ community: 'Sample Creek', account: `Acct ${last4}`, last4, file: `${last4}.pdf`, period_start: '2026-10-31', period_end: '2026-11-30', ending_balance_cents: 100, import_id: `i-${last4}`, library_document_id: `d-${last4}`, imported: 0, skipped: 59, line_count: 59, duplicate: true, ...extra });
+    const summary = { received_at: '2026-12-03T16:43:00+00:00', attachments: [], exceptions: [], communities: {},
+      statements: [st('5313', { import_created_at: '2026-12-03T17:38:10.5+00:00' }), st('2449', { from_earlier_message: true, import_created_at: '2026-12-03T17:34:00+00:00' }), st('0999', { import_created_at: '2026-11-26T10:00:00+00:00' })] };
+    const { body } = SI.composeReply(summary, {});
+    assert.ok(/ending 5313\).*imported from this email: 59 lines/.test(body), body);
+    assert.ok(/ending 2449\).*already on file from your earlier email, so nothing was imported twice/.test(body), body);
+    assert.ok(/ending 0999\).*already on file, so nothing was imported twice/.test(body), body);
+  });
   console.log(failures ? `\n${failures} FAILED` : '\nall passed');
   process.exit(failures ? 1 : 0);
 })();
