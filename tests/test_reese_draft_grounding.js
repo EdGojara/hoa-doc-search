@@ -300,25 +300,34 @@ check('g3: a packet split written as "covers Dues - Seller ($450, buyer\'s share
   assert.deepStrictEqual(CR.splitFrom(notes, 90000), [{ label: 'dues', amount_cents: 45000 }, { label: 'working capital', amount_cents: 45000 }]);
   assert.strictEqual(CR.splitFrom('Check #100001 for $900.00', 90000), null);
 });
-check('g3: the packet notes give the split when the check memo is empty; Reese\'s ask_teammate hand-off to Kat on the thread is Kat\'s item', async () => {
+check('g4: the packet notes give the split when the check memo is empty; a question Reese asked Kat is NOT a hand-off: "with Kat" needs her accounting item', async () => {
   const notes = { ...packetNotes, checks: packetNotes.checks.map((c) => ({ ...c, memo: c.classification === 'BEDROCK_FEE' ? c.memo : null })), notes: "Check 100001 for $900 covers HOA Dues - Seller ($450, buyer's share $225) and HOA Working Capital ($450, buyer's share $0). Check 100002 for $350 is the HOA Transfer Fee." };
   const ASK = '00000000-0000-4000-8000-0000000000fa';
   const w = world({ objectives: [{ id: ASK, subject_key: 'question:kat:portfolio:abc', status: 'open', owner_persona: 'kat', subject_refs: { kind: 'question', asked_by: 'reese', source_message_id: M } }] });
   w.tables.library_documents[0].extraction_notes = JSON.stringify(notes);
   w.tables.homeowner_check_receipts[0].memo = null;
+  const f0 = await CR.closingFacts(w.db, { propertyId: P, communityId: C, messageIds: [M] });
+  assert.deepStrictEqual([f0.checks[0].split.map((x) => `${x.label} ${x.amount_cents}`), f0.checks[0].split_source, f0.checks[0].kat_item_id], [['dues 45000', 'working capital 45000'], 'closing packet', null]);
+  const r0 = CR.renderReply(f0, { firstName: 'Sam' });
+  assert.ok(/is prepared in Check Receipts, not yet recorded/.test(r0), r0);
+  const claimed = r0.replace('is prepared in Check Receipts, not yet recorded', 'is prepared and with Kat to record');
+  assert.ok(CR.draftIssues(claimed, f0, { staff: true }).some((i) => /^unsupported: .*#100001 is with Kat/.test(i)), JSON.stringify(CR.draftIssues(claimed, f0, { staff: true })));
+  // Reese's accounting hand-off (request_kat_accounting) naming the receipt: now the check is with Kat.
+  const KAT = '00000000-0000-4000-8000-0000000000fb';
+  w.tables.objectives.push({ id: KAT, subject_key: `reese_accounting:${P}:abc`, status: 'open', owner_persona: 'kat', subject_refs: { receipt_ids: [w.tables.homeowner_check_receipts[0].id] } });
   const f = await CR.closingFacts(w.db, { propertyId: P, communityId: C, messageIds: [M] });
-  assert.deepStrictEqual([f.checks[0].split.map((x) => `${x.label} ${x.amount_cents}`), f.checks[0].split_source, f.checks[0].kat_item_id], [['dues 45000', 'working capital 45000'], 'closing packet', ASK]);
+  assert.strictEqual(f.checks[0].kat_item_id, KAT);
   const r = CR.renderReply(f, { firstName: 'Sam' });
   assert.ok(/\$900\.00 check \(#100001, \$450\.00 dues and \$450\.00 working capital\) is prepared and with Kat/.test(r), r);
   assert.ok(/\$350\.00 check \(#100002\) is Bedrock's transfer fee, handled through Bedrock's own receipts/.test(r), r);
   assert.deepStrictEqual(CR.draftIssues(r, f, { staff: true }), []);
 });
-check('g3: records that cannot be read never pass a draft (fail closed); the rule is g3 so g2 drafts are checked again', async () => {
+check('g3: records that cannot be read never pass a draft (fail closed); the rule is g4 so g3 drafts are checked again', async () => {
   const w = world();
   const broken = { ...CR, closingFacts: async () => { throw new Error('documents: column x does not exist'); } };
   const chk = await RB.checkAgainstRecords(w.db, w.tables.email_messages[0], 'Hi Sam,\n\nThe deed is already on file.', { deps: { closingReply: broken } });
   assert.ok(chk.issues.some((i) => /^records_unreadable/.test(i)), JSON.stringify(chk.issues));
-  assert.strictEqual(RB.DRAFT_RULE, 'g3');
+  assert.strictEqual(RB.DRAFT_RULE, 'g4');
   const ok = await RB.checkAgainstRecords(w.db, w.tables.email_messages[0], "Hi Sam,\n\nThis deed and closing packet are already filed on the lot. The $350 check is Bedrock's fee, so I am preparing it in Check Receipts.", {});
   assert.ok(ok.facts && ok.issues.some((i) => /names a deed/.test(i)), JSON.stringify(ok.issues));
 });

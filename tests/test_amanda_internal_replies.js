@@ -170,6 +170,17 @@ function deps(o = {}) {
     assert.deepStrictEqual([r.action, d.sent.length, held.failed, held.queued.length], ['deferred', 0, ['failed'], 0]);
   });
 
+  await check('12/3 (Kat CG 23ff011b): a revision keeps the supported facts; one that swaps them for a vague deferral is not used', async () => {
+    const draftText = 'Hi Ed,\nThe October statement for account 3170 is filed and imported.\nThe other two attachments were filed to Canyon Gate as check #620694 receipts.';
+    const support = 'statement account 3170 imported; receipts for check 620694 filed';
+    const client = (text) => ({ messages: { create: async () => ({ content: [{ text }] }) } });
+    const vague = await IR.reviseDraft({ inbound: { sender_name: 'Ed' }, thread: support, draft: draftText, issues: ['tone'] }, { client: client('Hi Ed,\nThe October statement for account 3170 is filed and imported. I will hold off reporting on those here.') });
+    assert.strictEqual(vague, null, 'a vague deferral in place of a supported fact is not used');
+    const keeps = await IR.reviseDraft({ inbound: { sender_name: 'Ed' }, thread: support, draft: draftText, issues: ['tone'] }, { client: client('Hi Ed,\nThe October statement for account 3170 is filed and imported, and the other two attachments were filed to Canyon Gate as check #620694 receipts.') });
+    assert.ok(/#620694/.test(keeps || ''), 'a revision that keeps them is used');
+    assert.deepStrictEqual(IR.revisionLosesFacts(draftText, 'Hi Ed,\nThe October statement for account 3170 is filed and imported.', support, ['the reply says the #620694 receipts were filed without a record']), [], 'the sentence the check named may be removed');
+  });
+
   if (failures) { console.log(`${failures} failed`); process.exit(1); }
   console.log('all passed');
 })();
