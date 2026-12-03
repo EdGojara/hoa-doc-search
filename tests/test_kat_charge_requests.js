@@ -189,6 +189,25 @@ t('interest presentation: a run prepared under the 12/2 policy is not refreshed 
   assert.ok(IP.POLICY_AT <= new Date().toISOString() && typeof IP.reviewNotice === 'function');
 });
 
+t('on demand only: no work at server start; a worked request is reworked only when its inputs changed', () => {
+  const fs = require('fs'); const path = require('path');
+  assert.ok(!/kat_charge_requests'\)\.startPickup/.test(fs.readFileSync(path.join(__dirname, '../server.js'), 'utf8')), 'no boot rework');
+  assert.strictEqual(KC.startPickup, undefined);
+  const charges = [{ key: 'a', status: 'blocked', run_id: 'r1' }, { key: 'b', status: 'in_review', run_id: 'r2', review_id: 'v1' }];
+  const base = KC.fingerprintOf({ charges, runs: { r1: 'prepared:bank_not_reconciled', r2: 'prepared:' }, reviews: { v1: 'open' }, activity: 'x:y' });
+  assert.strictEqual(base, KC.fingerprintOf({ charges: [...charges].reverse(), runs: { r1: 'prepared:bank_not_reconciled', r2: 'prepared:' }, reviews: { v1: 'open' }, activity: 'x:y' }), 'stable');
+  assert.notStrictEqual(base, KC.fingerprintOf({ charges, runs: { r1: 'prepared:', r2: 'prepared:' }, reviews: { v1: 'open' }, activity: 'x:y' }), 'a cleared blocker changes it');
+  assert.notStrictEqual(base, KC.fingerprintOf({ charges, runs: { r1: 'prepared:bank_not_reconciled', r2: 'prepared:' }, reviews: { v1: 'resolved' }, activity: 'x:y' }), 'a cleared review changes it');
+  assert.notStrictEqual(base, KC.fingerprintOf({ charges, runs: { r1: 'prepared:bank_not_reconciled', r2: 'prepared:' }, reviews: { v1: 'open' }, activity: 'x:z' }), 'new run activity changes it');
+  const req = { records: { charge_work_at: '2026-12-02', charge_fingerprint: base, charges } };
+  assert.strictEqual(KC.needsWork(req, base), false, 'unchanged blocked request: no rework');
+  assert.strictEqual(KC.needsWork(req, 'other'), true);
+  assert.strictEqual(KC.needsWork({ records: {} }, null), true, 'never worked');
+  assert.strictEqual(KC.needsWork(req, base, { premature: true }), true);
+  const ov = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');
+  assert.ok(/KC\.pending\(supabase, \{ limit: 25 \}\)/.test(ov), 'the sweep reworks only pending requests, bounded');
+});
+
 (async () => {
   for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 3).join('\n    ')}`); } }
   console.log(`\n${pass} passed, ${fail} failed`);
