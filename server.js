@@ -595,6 +595,7 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/portal\/autopay$/,                  // GET this owner's standing authorisation
   /^\/api\/portal\/autopay\/(begin|complete|cancel|reauthorize)$/, // enrol / finish / stop / accept updated terms or change schedule
   /^\/api\/portal\/pay\/checkout$/,             // homeowner pays own balance (portal cookie; server derives lot/owner/amount)
+  /^\/api\/portal\/payment-terms$/,           // GET published Payment Terms (public text, no homeowner data)
   /^\/api\/portal\/pay\/(setup|quote|confirm)$/, // funding-aware pay flow (portal cookie; server derives lot/owner/amount/fee)
   // Board portal API — every handler enforces requireBoardViewer (staff JWT OR
   // a board member's portal magic-link cookie whose email holds an active seat)
@@ -1795,6 +1796,7 @@ app.get('/inspector-voice', (req, res) => res.sendFile(require('path').join(__di
 app.get('/portal/acc-review',(req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-acc-review.html')));
 app.get('/portal/payments',  (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal.html')));
 // Funding-aware Pay flow (card type / bank known before the amount is fixed). Auth: portal cookie, checked by /api/portal/pay/*.
+app.get('/portal/payment-terms', (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-terms.html')));
 app.get('/portal/pay',       (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-pay.html')));
 // Automatic payments enrollment: terms + fee schedule before authorising. Auth: portal cookie, checked by /api/portal/autopay*.
 app.get('/portal/autopay',   (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-autopay.html')));

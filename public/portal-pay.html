@@ -36,6 +36,11 @@
   .ok { color: var(--tx-ok, #15803d); }
   #pe { margin: 14px 0; min-height: 60px; }
   .hidden { display: none; }
+  .terms { border: 1px solid var(--rule, #E5E3DA); border-radius: 10px; padding: 12px 14px; margin: 12px 0; font-size: 13.5px; }
+  .terms ul { margin: 4px 0 10px; padding-left: 18px; }
+  .terms p { margin: 6px 0; }
+  .terms label { display: flex; gap: 10px; align-items: flex-start; font-weight: 600; margin-top: 10px; cursor: pointer; }
+  .terms label input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
   .counsel { border-left: 3px solid var(--gold, #D4AF37); background: var(--cream, #FAFAF6); padding: 10px 12px; margin: 12px 0; font-size: 14px; line-height: 1.6; }
   @media (max-width: 400px) { .card { padding: 16px; } .amount { font-size: 24px; } }
 </style>
@@ -75,6 +80,13 @@
     <div class="row" id="rvFeeRow"><span id="rvFeeLabel"></span><span id="rvFee"></span></div>
     <div class="row total"><span>Total</span><span id="rvTotal"></span></div>
     <div class="disclosure" id="rvDisclosure"></div>
+    <div id="termsBox" class="terms hidden">
+      <div class="muted">Payment service fees:</div>
+      <ul id="tmFees"></ul>
+      <p id="tmConsent"></p>
+      <p id="tmEsign" class="muted"></p>
+      <label><input type="checkbox" id="tmAccept"><span>I have read and accept the <a href="/portal/payment-terms" target="_blank" rel="noopener">Payment Terms</a> (<span id="tmLabel"></span>), and I agree to electronic delivery as described above.</span></label>
+    </div>
     <button class="primary" id="btnPay">Pay</button>
     <button class="link" id="btnChange">Use a different card or account</button>
     <div class="err" id="errReview"></div>
@@ -119,7 +131,24 @@
   }
   const fail = (msg) => { $('errText').textContent = msg || 'Something went wrong. Please try again or contact management.'; show('stepError'); };
 
-  let setup = null, stripe = null, elements = null, kind = null, paymentMethodId = null, quote = null;
+  let setup = null, stripe = null, elements = null, kind = null, paymentMethodId = null, quote = null, terms = null;
+
+  // Payment Terms (homeowner payments only; the server sends none for the
+  // owner's live verification or staff tests). The box starts unchecked and Pay
+  // stays disabled until it is checked.
+  function renderTerms(t) {
+    terms = t || null;
+    $('termsBox').classList.toggle('hidden', !terms);
+    if (!terms) return;
+    const fs = (setup && setup.fee_schedule) || {};
+    $('tmFees').textContent = '';
+    ['ach', 'credit_card', 'debit_card'].forEach((k) => { if (fs[k]) { const li = document.createElement('li'); li.textContent = fs[k] + '.'; $('tmFees').appendChild(li); } });
+    $('tmConsent').textContent = terms.consent_text || '';
+    $('tmEsign').textContent = terms.esign_consent_text || '';
+    $('tmLabel').textContent = 'version ' + (terms.version_label || '') + (terms.effective_date ? ', effective ' + terms.effective_date : '');
+    $('tmAccept').checked = false;
+  }
+  const termsOk = () => !terms || $('tmAccept').checked;
 
   // ?staff_test=1: staff verification in Stripe TEST mode only (server refuses otherwise).
   // ?live_verify=1: the owner's $1.00 live verification (owner only on the server;
@@ -213,7 +242,7 @@
     $('rvTotal').textContent = usd(q.total_cents);
     $('rvDisclosure').textContent = q.disclosure || '';
     $('btnPay').textContent = 'Pay ' + usd(q.total_cents);
-    $('btnPay').disabled = false;
+    $('btnPay').disabled = !termsOk();
     $('errReview').textContent = '';
     show('stepReview');
   }
@@ -241,7 +270,15 @@
     const btn = $('btnPay');
     btn.disabled = true; btn.textContent = 'Processing…'; $('errReview').textContent = '';
     try {
-      const r = await api('confirm', { payment_method_id: paymentMethodId, quote_token: quote.quote_token });
+      if (!termsOk()) throw new Error('Please read and accept the Payment Terms to continue.');
+      const r = await api('confirm', Object.assign({ payment_method_id: paymentMethodId, quote_token: quote.quote_token },
+        terms ? { accepted_terms_version_id: terms.version_id } : {}));
+      if (r.status === 409 && r.j.error === 'payment_terms_changed' && r.j.terms) {
+        renderTerms(r.j.terms);
+        btn.disabled = true; btn.textContent = 'Pay ' + usd(quote.total_cents);
+        $('errReview').textContent = r.j.hint;
+        return;
+      }
       if (r.status === 409 && r.j.error === 'quote_changed' && r.j.quote) {
         renderReview(r.j.quote);
         $('errReview').textContent = r.j.hint;
@@ -259,7 +296,7 @@
       showResult(r.j.status, shown, conf);
     } catch (e) {
       $('errReview').textContent = e.message;
-      btn.disabled = false; btn.textContent = 'Pay ' + usd(quote.total_cents);
+      btn.disabled = !termsOk(); btn.textContent = 'Pay ' + usd(quote.total_cents);
     }
   }
 
@@ -298,6 +335,8 @@
     document.querySelectorAll('input[name="kind"]').forEach((i) => i.addEventListener('change', () => choose(i.value)));
     $('btnReview').addEventListener('click', review);
     $('btnPay').addEventListener('click', pay);
+    renderTerms(setup.terms);
+    $('tmAccept').addEventListener('change', () => { if (quote) $('btnPay').disabled = !termsOk(); });
     $('btnChange').addEventListener('click', () => { show('stepMethod'); if (kind) mountElement(); });
     show('stepMethod');
     // Bank account (ACH) is the default: the lower fee for nearly every assessment.

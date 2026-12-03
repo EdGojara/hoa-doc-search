@@ -4630,7 +4630,25 @@ async function authorizeIntentPayment(req, res) {
   return { user: resolved.user, propertyId: auth.propertyId };
 }
 const intentDeps = () => ({ supabase, stripeLib: require('../lib/payments/stripe') });
-const sendIntentResult = (res, r) => (r.ok ? res.json(r) : res.status(r.status || 500).json({ error: r.error, hint: r.hint, quote: r.quote, legal_hold: r.legal_hold }));
+const sendIntentResult = (res, r) => (r.ok ? res.json(r) : res.status(r.status || 500).json({ error: r.error, hint: r.hint, quote: r.quote, legal_hold: r.legal_hold, terms: r.terms }));
+
+// GET /payment-terms: the published Payment Terms, readable by anyone at any
+// time (public page /portal/payment-terms; no homeowner data). 404 until the
+// owner publishes a version.
+router.get('/payment-terms', async (req, res) => {
+  try {
+    const T = require('../lib/payments/terms');
+    const pub = await T.publishedTerms(supabase);
+    if (!pub.ok) return res.status(pub.error === 'payment_terms_not_published' ? 404 : (pub.status || 503)).json({ error: pub.error });
+    const t = pub.terms;
+    res.set('Cache-Control', 'no-store');
+    res.json({ version_id: t.id, version_label: t.version_label, effective_date: t.effective_date, body: t.body,
+      one_time_consent_text: t.one_time_consent_text, autopay_consent_text: t.autopay_consent_text, esign_consent_text: t.esign_consent_text });
+  } catch (err) {
+    console.error('[portal] payment terms failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
 
 router.post('/pay/setup', express.json({ limit: '4kb' }), async (req, res) => {
   try {
@@ -4669,6 +4687,7 @@ router.post('/pay/confirm', express.json({ limit: '8kb' }), async (req, res) => 
     const r = await confirmAssessmentPayment(intentDeps(), {
       propertyId: a.propertyId, initiatedBy: 'homeowner_portal',
       paymentMethodId: String(b.payment_method_id || ''), quoteToken: String(b.quote_token || ''),
+      acceptedTermsVersionId: String(b.accepted_terms_version_id || ''),
       payer: { email: a.user.email, name: a.user.full_name }, portalUserId: a.user.id,
       returnUrl: `${origin}/portal/pay?returned=1`,
       mandate: { ip: String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim(), userAgent: String(req.headers['user-agent'] || '').slice(0, 500) },
