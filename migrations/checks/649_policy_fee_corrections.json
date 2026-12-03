@@ -1,0 +1,108 @@
+{
+  "migration": "649_policy_fee_corrections.sql",
+  "summary": "Policy-based fee corrections in the correction log (Ed 2026-12-03: \"Extend Kat's existing accounting correction authority to include documented policy-based fee corrections. These are corrections of improperly assessed charges, not discretionary waivers.\"). journal_entry_corrections gains the kind policy_fee_correction (621's six kinds kept) and eight columns naming the original owner-ledger charge, its lot, the association's policy document and section, the original, policy and correction amounts and the payment instrument. A CHECK enforces the shape (correction = original - policy amount > 0), a partial unique index allows one policy correction per charge, and a BEFORE INSERT guard checks the policy document, the charge (association, lot, amount, entry) and that the correcting entry is posted and credits the receivable by exactly the correction. No rows change.",
+  "requires": [
+    "503_journal_entry_corrections.sql",
+    "588_journal_entry_corrections.sql",
+    "621_journal_entry_corrections_vendor_change.sql"
+  ],
+  "preflight": [
+    {
+      "name": "621's kind constraint is in place",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%ap_vendor_change%'",
+      "expect": 1
+    },
+    {
+      "name": "the policy kind is not allowed yet",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%policy_fee_correction%'",
+      "expect": 0
+    },
+    {
+      "name": "the policy columns do not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'journal_entry_corrections' AND column_name IN ('property_id', 'original_txn_id', 'policy_document_id', 'policy_section', 'original_amount_cents', 'policy_cap_cents', 'correction_cents', 'instrument')",
+      "expect": 0
+    },
+    {
+      "name": "every existing row is one of the kinds the new constraint allows",
+      "sql": "SELECT count(*)::int FROM journal_entry_corrections WHERE kind NOT IN ('ap_recode', 'ap_line_recode', 'ap_hold_prior_periods', 'run_correction', 'recorded_correction_link', 'ap_vendor_change', 'policy_fee_correction')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "Eight new nullable columns on journal_entry_corrections (null for every existing row): property_id, original_txn_id, policy_document_id, policy_section, original_amount_cents, policy_cap_cents, correction_cents, instrument.",
+    "Three foreign keys (ON DELETE RESTRICT) to properties, homeowner_transactions and library_documents.",
+    "journal_entry_corrections_kind_check allows policy_fee_correction in addition to the six existing kinds; new CHECK journal_entry_corrections_policy_check on the policy rows' shape.",
+    "New partial unique index uq_journal_entry_corrections_policy_original (one policy correction per original charge).",
+    "New trigger function journal_entry_corrections_policy_guard() and its BEFORE INSERT trigger.",
+    "Grants restated as 588 left them; no rows change."
+  ],
+  "objects": {
+    "added": [
+      "column:journal_entry_corrections.correction_cents",
+      "column:journal_entry_corrections.instrument",
+      "column:journal_entry_corrections.original_amount_cents",
+      "column:journal_entry_corrections.original_txn_id",
+      "column:journal_entry_corrections.policy_cap_cents",
+      "column:journal_entry_corrections.policy_document_id",
+      "column:journal_entry_corrections.policy_section",
+      "column:journal_entry_corrections.property_id",
+      "constraint:journal_entry_corrections.journal_entry_corrections_original_txn_fk",
+      "constraint:journal_entry_corrections.journal_entry_corrections_policy_check",
+      "constraint:journal_entry_corrections.journal_entry_corrections_policy_document_fk",
+      "constraint:journal_entry_corrections.journal_entry_corrections_property_fk",
+      "function:journal_entry_corrections_policy_guard",
+      "index:uq_journal_entry_corrections_policy_original",
+      "trigger:journal_entry_corrections.trg_journal_entry_corrections_policy_guard"
+    ],
+    "changed": [
+      "constraint:journal_entry_corrections.journal_entry_corrections_kind_check"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "journal_entry_corrections": 0
+  },
+  "protected": [
+    {
+      "table": "journal_entry_corrections",
+      "order_by": "id"
+    },
+    {
+      "table": "journal_entries",
+      "order_by": "id"
+    },
+    {
+      "table": "homeowner_transactions",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the constraint allows the policy kind and keeps the six existing kinds",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname = 'journal_entry_corrections_kind_check' AND pg_get_constraintdef(oid) LIKE '%policy_fee_correction%' AND pg_get_constraintdef(oid) LIKE '%ap_recode%' AND pg_get_constraintdef(oid) LIKE '%ap_line_recode%' AND pg_get_constraintdef(oid) LIKE '%ap_hold_prior_periods%' AND pg_get_constraintdef(oid) LIKE '%run_correction%' AND pg_get_constraintdef(oid) LIKE '%recorded_correction_link%' AND pg_get_constraintdef(oid) LIKE '%ap_vendor_change%'",
+      "expect": 1
+    },
+    {
+      "name": "the eight policy columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'journal_entry_corrections' AND column_name IN ('property_id', 'original_txn_id', 'policy_document_id', 'policy_section', 'original_amount_cents', 'policy_cap_cents', 'correction_cents', 'instrument')",
+      "expect": 8
+    },
+    {
+      "name": "the policy guard trigger is installed",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_journal_entry_corrections_policy_guard' AND NOT tgisinternal",
+      "expect": 1
+    },
+    {
+      "name": "one policy correction per charge",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'uq_journal_entry_corrections_policy_original'",
+      "expect": 1
+    },
+    {
+      "name": "no policy corrections exist yet",
+      "sql": "SELECT count(*)::int FROM journal_entry_corrections WHERE kind = 'policy_fee_correction'",
+      "expect": 0
+    }
+  ],
+  "api_checks": [],
+  "reload_schema": true
+}
