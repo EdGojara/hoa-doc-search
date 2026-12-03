@@ -212,6 +212,13 @@ check('Vantaca transition: objectives opened once per association item, owned by
   assert.strictEqual(wv.transition.find((x) => x.key === 'vantaca:records_export').state, 'complete');
   assert.strictEqual(wv.transition.find((x) => x.key === 'vantaca:final_receipts').owner, 'Kat');
   assert.ok(/Vantaca keeps processing payments/.test(wv.transition.find((x) => x.key === 'payments_live').detail));
+  // Every go-live gate is shown (Ed 2026-12-03), not only the $1 verification.
+  const factsG = baseFacts({ transition: [], golive: { [C.WV]: { mode: 'live', verified: false, launched: false, next_action: 'Stripe onboarding (KYC, bank) not complete',
+    gates: [{ key: 'live_account', label: 'Live Stripe account', done: true }, { key: 'kyc', label: 'Stripe KYC and bank (charges enabled)', done: false, detail: 'Stripe onboarding (KYC, bank) not complete' },
+      { key: 'books', label: 'Payments post to the books', done: true }, { key: 'launch_hold', label: 'Launch hold released', done: false }] } } });
+  const og = assoc(RD.assess(factsG), 'WV').transition.find((x) => x.key === 'online_payments_onboarding');
+  assert.ok(og && og.state === 'outstanding');
+  assert.ok(/Stripe live mode/.test(og.detail) && /Live Stripe account: done/.test(og.detail) && /Stripe KYC and bank \(charges enabled\): open \(Stripe onboarding/.test(og.detail) && /Launch hold released: open/.test(og.detail), og.detail);
   assert.strictEqual(wv.status, 'ready_for_authorization', 'the transition never blocks the statements');
 });
 check('a failed send is not recorded, so the item is sent on the next pass', async () => {
