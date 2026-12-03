@@ -52,7 +52,7 @@ function fakeClient() {
         in(k, vs) { st.f.push((x) => vs.includes(getPath(x, k))); return q; }, is(k, v) { st.f.push((x) => (getPath(x, k) ?? null) === v); return q; },
         not(k, _op, v) { st.f.push((x) => (getPath(x, k) ?? null) !== v); return q; }, like(k, pat) { const re = new RegExp('^' + pat.replace(/%/g, '.*') + '$'); st.f.push((x) => re.test(String(getPath(x, k) || ''))); return q; },
         lte(k, v) { st.f.push((x) => getPath(x, k) != null && String(getPath(x, k)) <= String(v)); return q; }, gte(k, v) { st.f.push((x) => getPath(x, k) != null && String(getPath(x, k)) >= String(v)); return q; },
-        lt(k, v) { st.f.push((x) => String(getPath(x, k)) < String(v)); return q; }, gt(k, v) { st.f.push((x) => String(getPath(x, k)) > String(v)); return q; },
+        lt(k, v) { st.f.push((x) => String(getPath(x, k)) < String(v)); return q; }, gt(k, v) { st.f.push((x) => getPath(x, k) != null && String(getPath(x, k)) > String(v)); return q; },
         order(k, o) { if (!st.order) st.order = { k, asc: !(o && o.ascending === false) }; return q; }, limit(n) { st.to = st.from + n - 1; return q; }, range(a, b) { st.from = a; st.to = b; return q; },
         single() { const r = run(); const d = Array.isArray(r.data) ? r.data[0] : r.data; return Promise.resolve({ data: d || null, error: r.error || (d ? null : { message: 'no rows' }) }); },
         maybeSingle() { const r = run(); return Promise.resolve({ data: (Array.isArray(r.data) ? r.data[0] : r.data) || null, error: r.error }); },
@@ -165,7 +165,7 @@ const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
     unidentified: async () => [], handleInternal: async (a) => { calls.reply.push(a); return { action: 'sent', reasons: [] }; }, today: '2026-12-03',
   };
   function seed() {
-    tables = { bank_accounts: accts.map(({ prior_numbers, community, ...a }) => ({ ...a, management_company_id: 'mc' })).concat([{ id: 'eag', community_id: 'c-eagle', account_last4: '7777', account_nickname: 'Former', management_company_id: 'mc' }]),
+    tables = { bank_accounts: accts.map(({ prior_numbers, community, ...a }) => ({ ...a, management_company_id: 'mc', community: { id: 'c1', name: 'Sample Creek', account_code: '9001' } })).concat([{ id: 'eag', community_id: 'c-eagle', account_last4: '7777', account_nickname: 'Former', management_company_id: 'mc' }]),
       communities: [{ id: 'c1', name: 'Sample Creek', account_code: '9001' }],
       bank_statement_imports: [
         { id: 'oct-chk', bank_account_id: 'chk', community_id: 'c1', status: 'completed', statement_period_start: '2026-10-01', statement_period_end: '2026-10-30', ending_balance_cents: 1000, source_filename: '10_30_2026 - SAMPLE - 000111.pdf', source_sha256: 'x1' },
@@ -243,6 +243,54 @@ const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
     leases['kat_statement_intake:m4'] = 'someone-else';
     const r = await SI.processEmail(fakeClient(), 'm4', { deps });
     assert.strictEqual(r.status, 'skipped');
+  });
+  await test('the reply evidence names each import: account, last four, file, period and both balances', async () => {
+    const ev = calls.reply[0].draft.evidence;
+    const line = ev.split('\n').find((l) => /recorded: bank statement import/.test(l) && /ending 0111/.test(l));
+    assert.ok(line, ev);
+    assert.ok(/000111\.pdf/.test(line) && /period 2026-1[01]-\d\d to 2026-11-30/.test(line) && /beginning balance \$10\.00/.test(line) && /ending balance \$13\.50/.test(line), line);
+    assert.ok(/attachments on the message being answered \(3\)/.test(ev) && /805345\.pdf/.test(ev), 'every attachment is named, so the gate sees what the sender sent');
+  });
+  await test('an unbalanced reconciliation is an exception Kat owns, never "complete"', async () => {
+    const rec = tables.bank_reconciliations.find((x) => x.id === 'rec-chk');
+    Object.assign(rec, { status: 'unbalanced', difference_cents: 71500 });
+    const n = calls.reply.length;
+    const r = await SI.processEmail(fakeClient(), 'm1', { force: true, deps });
+    const e = r.exceptions.find((x) => x.code === 'reconciliation_unbalanced');
+    assert.ok(e && e.owner === 'Kat' && /\$715\.00/.test(e.text) && e.reconciliation_id === 'rec-chk', JSON.stringify(r.exceptions));
+    assert.strictEqual(calls.reply.length, n, 'the reply already went out; a re-run never answers twice');
+    const bi = tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake;
+    assert.strictEqual(bi.reply.action, 'sent', 'the earlier reply stays on the record');
+    assert.deepStrictEqual(bi.community_ids, ['c1']);
+    const body = SI.composeReply(r, {}).body;
+    assert.ok(!/Reconciliation for November complete/.test(body) && /still open, I am working it/.test(body), body);
+    Object.assign(rec, { status: 'reconciled', difference_cents: 0 });
+  });
+  await test('a held reply is re-drafted through the gate under the new evidence, and the staged draft is brought current', async () => {
+    message('m5', [{ name: '11_30_2026 - SAMPLE CREEK - 000111 copy.pdf', buf: PDF1.buf }]);
+    const held = { ...deps, handleInternal: async (a) => { calls.reply.push(a); return { action: 'review', reasons: ['balances not shown'] }; } };
+    await SI.processEmail(fakeClient(), 'm5', { deps: held });
+    tables.outbound_email_drafts = [{ id: 'd5', source_email_ref: 'm5', status: 'draft', persona: 'kat', body_text: 'old text' }];
+    const m5 = tables.email_messages.find((m) => m.id === 'm5');
+    m5.extracted.bank_statement_intake.evidence_v = 1;   // a reply held before evidence v2
+    const n = calls.reply.length;
+    const p = await SI.pending(fakeClient(), { limit: 10, deps: held });
+    const again = p.results.find((x) => x.email_id === 'm5');
+    assert.ok(again && again.refreshed && again.reply === 'review', JSON.stringify(p));
+    assert.strictEqual(calls.reply.length, n + 1, 'answered once more, through the gate (not force-sent)');
+    assert.notStrictEqual(tables.outbound_email_drafts[0].body_text, 'old text');
+    assert.ok(/balances not shown/.test(tables.outbound_email_drafts[0].draft_reason));
+    const p2 = await SI.pending(fakeClient(), { limit: 10, deps: held });
+    assert.ok(!p2.results.some((x) => x.email_id === 'm5'), 'no loop: held again under current evidence waits for a person');
+  });
+  await test('open items are refreshed when a later statement lands for the association', async () => {
+    tables.bank_statement_imports.push({ id: 'later', bank_account_id: 'sav', community_id: 'c1', status: 'completed', statement_period_start: '2026-10-31', statement_period_end: '2026-11-30', created_at: '2099-01-01T00:00:00Z', source_sha256: 'later' });
+    const n = calls.reply.filter((c) => c.inbound.id === 'm1').length;
+    const p = await SI.pending(fakeClient(), { limit: 10, deps });
+    const r = p.results.find((x) => x.email_id === 'm1');
+    assert.ok(r && /later statement/.test(r.refreshed), JSON.stringify(p));
+    assert.strictEqual(calls.reply.filter((c) => c.inbound.id === 'm1').length, n, 'refreshing a sent reply sends nothing');
+    assert.ok(tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake.refreshed_at);
   });
   console.log(failures ? `\n${failures} FAILED` : '\nall passed');
   process.exit(failures ? 1 : 0);
