@@ -309,6 +309,21 @@ t('Amanda manages (12/3): a hand-off never worked is re-run within the hour; hel
   assert.deepStrictEqual([again.skipped_unchanged >= 2, ran.length], [true, 3], 'once per state: only the deferred request runs next');
 });
 
+t('Amanda manages (12/3 pm): the gate\'s reasons are fed into the next re-run but never re-trigger one; a correct hold is not retried every sweep', async () => {
+  const AM = require('../lib/team/amanda_manage');
+  const req = { state: 'blocked', owner: 'kat', summary: 'add late interest', thread: { internet_message_id: '<g1@x>' }, records: { objective_ids: ['x'] }, history: [{}, {}], blocker: { what: 'run blocked', why: 'the 2420 receipt' } };
+  const held = (reason) => [{ objective: { id: 'h-9', created_at: '1', subject_refs: { kind: 'held_reply', email_id: 'e-9', reasons: [reason] } }, email: { id: 'e-9', received_at: '1' } }];
+  const o = { id: 'r-9', owner_persona: 'kat', subject_refs: { request: req } };
+  const a = AM.followUpCandidate(o, held('the draft overclaims (wording one)'));
+  const b = AM.followUpCandidate(o, held('the draft overclaims, worded differently'));
+  assert.strictEqual(a.fp, b.fp, 'the same state with differently worded reasons is the same state');
+  const withGate = AM.followUpCandidate({ ...o, subject_refs: { request: req, amanda_rerun: { fp: a.fp, gate_reasons: ['records do not show the check with Kat'] } } }, held('x'));
+  assert.strictEqual(withGate.fp, a.fp);
+  assert.ok(withGate.reasons.some((r) => /last re-run held: records do not show the check with Kat/.test(r)), 'the next re-run is told what the gate said');
+  const moved = AM.followUpCandidate({ ...o, subject_refs: { request: { ...req, records: { objective_ids: ['x', 'y'] } } } }, held('x'));
+  assert.notStrictEqual(moved.fp, a.fp, 'new records are a new state');
+});
+
 t('financial reporting history: delivery found from our own records, recorded only with re-read evidence, reviews decided by Amanda', async () => {
   const SD = require('../lib/team/statement_delivery_tools');
   assert.strictEqual(SD.periodHint('Waterview October 2026 Financial Statements.pdf'), '2026-10-31');

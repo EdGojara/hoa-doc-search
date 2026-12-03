@@ -197,6 +197,22 @@ check('engine: resolved with no surviving evidence is not resolved; a failed loo
   assert.strictEqual(r2.resolved, false); assert.ok(r2.needs.some((n) => /search_ledger could not be checked/.test(n)));
 });
 
+check('engine (12/3): an input the model got wrong (property_id_required, address_required) is not a failed lookup when the records were read; with nothing read it still is', async () => {
+  const m1 = fakeModel([toolUse('find_property', { address: '' }), toolUse('search_ledger', { community: 'x' }), final({ answer: 'There is no discrepancy: JE-2026-77777 matches.', evidence: [{ reference: 'JE-2026-77777' }], resolved: true, needs: [] })]);
+  let n = 0;
+  const r1 = await E.answer({ supabase: memDb(), anthropic: m1, persona: 'kat', principal: staff, question: 'q', deps: { runLookup: async () => (n++ === 0 ? { ok: false, error: 'address_required' } : { ok: true, posted_entries: [{ entry_number: 'JE-2026-77777' }] }) } });
+  assert.strictEqual(r1.lookup_failures, undefined, JSON.stringify(r1.lookup_failures));
+  const m2 = fakeModel([toolUse('account_position', {}), final({ answer: 'There is no record of it.', evidence: [], resolved: false, needs: [] })]);
+  const r2 = await E.answer({ supabase: memDb(), anthropic: m2, persona: 'kat', principal: staff, question: 'q', deps: { runLookup: async () => ({ ok: false, error: 'property_id_required' }) } });
+  assert.ok((r2.lookup_failures || []).some((f) => f.tool === 'account_position'), 'nothing was read: the input error still counts');
+});
+
+check('reply guard (12/3): "unreconciled" is related to a request about reconciliations or to the work\'s own blocker; still flagged when unrelated', () => {
+  assert.deepStrictEqual(E.replyIssues({ answer: 'Two months are unreconciled.', context: 'the 3170 reconciliations for October and November' }), []);
+  assert.deepStrictEqual(E.replyIssues({ answer: 'The account is unreconciled.', context: 'Please add late interest.\nblocked: the run waits on the bank account being reconciled' }), []);
+  assert.ok(E.replyIssues({ answer: 'The account is unreconciled.', context: 'What is the balance on lot 5?' }).some((i) => /unrelated/.test(i)));
+});
+
 check('engine: answer vs action: a request to change records is a proposed action with its route, never executed; "completed" without an executed step is downgraded', async () => {
   const m = fakeModel([final({ answer: 'That needs an entry.', evidence: [], resolved: false, needs: [], proposed_actions: [{ kind: 'posting', description: 'reclassify the IRS debit' }], kind: 'work_request', work: { status: 'completed', done: ['said so'] } })]);
   const r = await E.answer({ supabase: memDb(), anthropic: m, persona: 'kat', principal: staff, question: 'Please reclassify it' });

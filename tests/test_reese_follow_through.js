@@ -60,6 +60,16 @@ check('the follow-through prepares the Association check and asks Kat ONCE, nami
   assert.strictEqual(calls.length, 2, 'prepared once, Kat asked once');
 });
 
+check('12/3 (8022): a message with no association still hands the check to Kat, under the lot\'s own association', async () => {
+  const t = { library_documents: [{ id: PKT, community_id: C, extraction_notes: JSON.stringify(packet) }], homeowner_check_receipts: [{ id: uid(71), front_document_id: PKT, check_number: '5001', amount_cents: 90000, status: 'scanned' }], objectives: [], objective_events: [], properties: [{ id: P, community_id: C }] };
+  const db = fakeDb(t);
+  const scopes = [];
+  const runWorkTool = async (name, ctx, input) => { scopes.push([name, [...ctx.principal.communities]]); if (name === 'request_kat_accounting') return { ok: true, objective_id: uid(81) }; return { ok: true }; };
+  const a = await RB.closingFollowThrough(db, { propertyId: P, communityId: null, deps: { runWorkTool } });
+  assert.deepStrictEqual(scopes.filter((s) => s[0] === 'request_kat_accounting'), [['request_kat_accounting', [C]]], JSON.stringify(scopes));
+  assert.deepStrictEqual(a.kat_requests, [uid(81)]);
+});
+
 check('each stale check is referred to Kat once, worded "no deposit evidence located; deposit not established either way", never "not deposited"', async () => {
   const t = { objectives: [] };
   const db = fakeDb(t);

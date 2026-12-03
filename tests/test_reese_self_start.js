@@ -203,6 +203,26 @@ check('Amanda follows up ONCE on a held draft with no review of its text: Reese 
   assert.deepStrictEqual([asked, again.waiting_review], [1, 1]);
 });
 
+check('12/3 (8022): a draft the send gate held is released again only when the lot\'s records changed since the hold', async () => {
+  const body = 'Hi Sam, the resale certificate is on file now.';
+  const sha = RB.bodySha(body);
+  const d = { id: uid(621), status: 'draft', persona: 'reese', body_text: body, to_email: 'staffer@bedrocktx.com', inbound_email_id: uid(721), created_at: '1', policy: { backlog: { held: true } } };
+  const t = { outbound_email_drafts: [d], audit_events: [
+    { id: 'rv', entity_type: 'outbound_email_drafts', entity_id: d.id, action: 'backlog_reply.reviewed', actor_persona: 'reese', new_value: { body_sha256: sha }, created_at: '1' },
+    { id: 'vf', entity_type: 'outbound_email_drafts', entity_id: d.id, action: 'backlog_reply.verified', actor_persona: 'amanda', new_value: { body_sha256: sha, reese_review_audit_id: 'rv' }, created_at: '2' }],
+  email_messages: [{ id: uid(721), mailbox: 'reese@bedrocktx.com', direction: 'inbound', sender_email: 'staffer@bedrocktx.com', extracted: {} }] };
+  const db = fakeDb(t);
+  const now = await RB.releaseEvidence(db, d, t.email_messages[0], {});
+  t.email_messages[0].extracted.backlog_release_attempt = { draft_queue_id: d.id, body_sha256: sha, evidence_sha256: now.sha, gate: 'review' };
+  const tried = [];
+  const deps = { verifyAndRelease: async (_s, { draftId }) => { tried.push(draftId); return { ok: true, sent: true }; } };
+  const same = await RB.amandaReleasePass(db, { deps });
+  assert.deepStrictEqual([tried.length, same.person], [0, 1], 'same records: a person decides, no retry');
+  t.email_messages[0].extracted.backlog_release_attempt.evidence_sha256 = 'before-the-hand-off';
+  const changed = await RB.amandaReleasePass(db, { deps });
+  assert.deepStrictEqual([tried, changed.released], [[d.id], 1], 'the records changed (the check went to Kat): released again through both checks');
+});
+
 check('Amanda monitors outcomes per item (not job runs) and raises each condition to Ed once', async () => {
   const now = new Date('2099-01-12T15:00:00Z');
   const t = { objectives: [
