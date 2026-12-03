@@ -9,7 +9,9 @@
 // Postgres 17 (PGlite 0.3.x). Skips without PGlite.
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 let PGlite;
 try { ({ PGlite } = await import(process.env.PGLITE_MODULE || '@electric-sql/pglite')); }
@@ -33,9 +35,35 @@ await db.exec(`
   CREATE TABLE ap_invoice_approvals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid, action text);
   CREATE TABLE opening_ap_payment_clearances (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), invoice_id uuid, decision text, created_at timestamptz DEFAULT now());
 `);
-const sql = fs.readFileSync(`${REPO}/migrations/645_disbursement_release_and_hold.sql`, 'utf8').replace(/\r\n/g, '\n');
-await db.exec(sql);
-check('645 applies', true);
+// ---- apply 645 through the SAME tool Ed uses (lib/migrations/apply_one: plan, apply, verify the catalog diff against the
+// checks file's declared objects). Attempt a23d3ccd (2026-12-03) failed VERIFY with undeclared objects; this reproduces it.
+const require = createRequire(import.meta.url);
+const A = require(`${REPO}/lib/migrations/apply_one.js`);
+const F = '645_disbursement_release_and_hold.sql';
+const lf = (p) => fs.readFileSync(p, 'utf8').replace(/\r\n/g, '\n');
+const m622 = lf(`${REPO}/migrations/622_ap_payment_controls.sql`);
+const fn622 = m622.slice(m622.indexOf('CREATE OR REPLACE FUNCTION gl_ap_reconcile_invoice'), m622.indexOf('REVOKE ALL ON FUNCTION gl_ap_reconcile_invoice'));
+await db.exec(fn622);
+// The production tracker shape (apply_one's TRACKER_BOOTSTRAP_SQL), with 504 and 622 recorded as applied.
+await db.exec(`CREATE TABLE schema_migrations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), filename text NOT NULL UNIQUE, sha256 text NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT now(), applied_by text, duration_ms integer, error text);
+  INSERT INTO schema_migrations (filename, sha256) VALUES ('504_opening_ap_payment_clearances.sql', 'x'), ('622_ap_payment_controls.sql', 'y');`);
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm645-e2e-'));
+fs.mkdirSync(path.join(dir, 'checks'));
+fs.writeFileSync(path.join(dir, F), lf(`${REPO}/migrations/${F}`));
+fs.writeFileSync(path.join(dir, 'checks', F.replace('.sql', '.json')), lf(`${REPO}/migrations/checks/${F.replace('.sql', '.json')}`));
+const client = { query: async (q, params) => {
+  if (params) { const r = await db.query(q, params.map((v) => (v && typeof v === 'object' ? JSON.stringify(v) : v))); return { rows: r.rows, rowCount: r.affectedRows ?? r.rows.length }; }
+  const rs = await db.exec(q); const last = rs[rs.length - 1] || { rows: [] }; return { rows: last.rows, rowCount: last.affectedRows ?? 0 };
+} };
+const ctx = { client, user: { id: '0e000000-0000-4000-8000-000000000001', email: 'owner@example.test' }, deployedCommit: 'deadbeefcafe', migrationsDir: dir, secret: 'e2e' };
+const plan = await A.planMigration({ ...ctx, filename: F });
+check('plan: ready, every preflight passes', plan.status === 'ready' && plan.preflight.every((p) => p.ok), JSON.stringify({ status: plan.status, reason: plan.reason, preflight: plan.preflight }).slice(0, 1500));
+const applied = await A.applyMigration({ ...ctx, planToken: plan.plan_token, log: { error() {} }, apiCheck: async () => ({ ok: true, count: 0 }) });
+if (process.argv.includes('--print-objects')) console.log(JSON.stringify(applied.detail && applied.detail.objects, null, 2));
+check('645 applies and VERIFIES through the tool (every added object declared, no rows changed)', applied.status === 'applied',
+  JSON.stringify({ status: applied.status, error: applied.error, detail: applied.detail && { problems: applied.detail.problems, row_changes: applied.detail.row_changes, verify: applied.detail.verify } }).slice(0, 3000));
+if (applied.status !== 'applied') { console.log(`\n645 disbursement release and hold e2e: ${pass} passed, ${fail} failed (stopped: not applied)`); process.exit(1); }
 
 const q1 = async (s, p) => (await db.query(s, p)).rows[0];
 const je = (await q1(`INSERT INTO journal_entries (status, source_module) VALUES ('posted', 'ap_invoice') RETURNING id`)).id;
