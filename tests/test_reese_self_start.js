@@ -116,6 +116,14 @@ check('the order: stale-check closings (oldest void first), then backlog by prio
   assert.deepStrictEqual(order.map((o) => o.kind), ['backlog', 'stale_check', 'stale_check', 'backlog', 'backlog'], 'the high-priority assignment first, then stale checks, then the rest');
   assert.strictEqual(order[0].email_id, t.objectives[3].subject_refs.email_id);
   assert.ok(t.audit_events.some((e) => e.action === 'closing.check_status_verified' && e.actor_persona === 'reese'), 'each check\'s rung is recorded');
+  // 12/3 (8022): a backlog item the send gate re-recorded as 'held' is still hers and is re-grounded under a new rule;
+  // a plain held reply (no backlog run) is not.
+  const t2 = { objectives: [
+    { id: 'bk-held', subject_key: 'held_reply:reese:aa', status: 'open', created_at: '1', subject_refs: { kind: 'held_reply', held_kind: 'held', email_id: uid(951), backlog_run: { status: 'done', decision: 'outstanding', draft_rule: 'g3', draft_queue_id: uid(952) } } },
+    { id: 'plain-held', subject_key: 'held_reply:reese:bb', status: 'open', created_at: '2', subject_refs: { kind: 'held_reply', held_kind: 'held', email_id: uid(953) } }],
+    email_messages: [{ id: uid(951), received_at: '2099-01-01' }, { id: uid(953), received_at: '2099-01-02' }] };
+  const again = await RB.backlogCandidates(fakeDb(t2));
+  assert.deepStrictEqual(again.map((b) => b.objective_id), ['bk-held']);
 });
 
 check('a stale-check closing is reviewed once per void date', async () => {
