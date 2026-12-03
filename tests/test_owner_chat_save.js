@@ -18,7 +18,7 @@ const FEES = { ach: { enabled: true, percent_bps: 100, fixed_cents: 195, min_cen
 const EV = { channel: 'owner_chat', session_id: 's', message_uuid: 'm', message_timestamp: '2026-12-03T22:46:14Z', line_sha256: 'h', quote: 'q' };
 
 t('drafts and owner-approved configuration are allowed', () => {
-  assert.deepStrictEqual(S.checkAction('payment_terms_draft', TERMS), { ok: true, kind: 'draft', refs: ['Payment Terms', 'draft'] });
+  assert.deepStrictEqual(S.checkAction('payment_terms_draft', TERMS), { ok: true, kind: 'draft', refs: ['Payment Terms', 'draft'], server: false });
   assert.strictEqual(S.checkAction('payment_fee_schedule', FEES).kind, 'owner_approved_configuration');
 });
 

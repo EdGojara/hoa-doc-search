@@ -9,7 +9,7 @@
 //
 //   node scripts/save_on_owner_chat_instruction.js \
 //     --session <session-id> --message <uuid> --quote "<exact words>" \
-//     --action <payment_terms_draft|payment_fee_schedule> --payload <json file> [--apply]
+//     --action <payment_terms_draft|payment_fee_schedule|stripe_connect_onboarding_start> --payload <json file> [--apply] [--server <base url>]
 //
 //   default   verify only: the owner line (owner_chat.verifyLine, 24-hour age rule,
 //             not overridable here), the action and the payload; prints the evidence.
@@ -54,6 +54,23 @@ async function main() {
   console.log(JSON.stringify({ verified: true, action: a.action, kind: c.kind, session_id: ev.session_id, message_uuid: ev.message_uuid,
     message_timestamp: ev.message_timestamp, line_sha256: ev.line_sha256, quote: ev.quote }, null, 2));
   if (!a.apply) { console.log('\nVerify only. Add --apply to save.'); return; }
+  if (c.server) {
+    // Runs on the server, where the Stripe key lives: one call per community.
+    const base = String(a.server || process.env.APP_BASE_URL || 'https://my.bedrocktxai.com').replace(/\/+$/, '');
+    const ids = payload.community_ids || [payload.community_id];
+    const out = []; let failed = 0;
+    for (const id of ids) {
+      const r = await fetch(`${base}/api/payments/connect/onboard-owner-chat`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-trusted-ops': SAVE.opsKeyFor() },
+        body: JSON.stringify({ community_id: id, evidence: ev }) });
+      const j = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+      if (!r.ok || !j.ok) failed++;
+      out.push({ community_id: id, http: r.status, ...j });
+    }
+    console.log(JSON.stringify(out, null, 2));
+    if (failed) process.exit(1);
+    return;
+  }
   const { createClient } = require('@supabase/supabase-js');
   const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
   const r = await SAVE.runSave(supabase, a.action, payload, ev);
