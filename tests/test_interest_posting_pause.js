@@ -1,5 +1,11 @@
 #!/usr/bin/env node
-// tests/test_interest_posting_pause.js  (Ed 2026-12-01)
+// tests/test_interest_posting_pause.js  (Ed 2026-12-01; the pause lifted under hard gates 2026-12-02)
+// Ed 2026-12-02: "Interest should be a standard automated accounting function, not an approval workflow ... Remove the
+// temporary approval restrictions ... without removing the underlying accounting safeguards ... Exclude Eaglewood."
+// This file now proves the gates that replace the pause: interest executes under Kat's standing authority only for a
+// managed association (never Eaglewood) whose configured rate and grace match the documented decision; a credit or
+// waiver stays restricted; the executor re-checks the gate; the payment-history guard is untouched.
+// The original 12/1 header follows.
 // "Pause automatic interest posting across all associations, but keep the scheduler running and preparing
 // proposed interest runs. All historical catch-up and correction runs require my approval."
 // Synthetic only: no production data. Proves, for each of the four paths that hand a prepared run to
@@ -74,27 +80,36 @@ const plainJeRun = (id = 'run-je') => ({ id, community_id: CID, process: 'journa
   preview: { items: [{ id: 'i1', label: 'Accrue the landscaping invoice', amount_cents: 50000, evidence: { basis: 'Accrue the November landscaping invoice', source: 'invoice:abc', invoice_id: 'abc' },
     entries: [{ posting_date: '2026-11-20', source_reference: 'KATJE:i1', lines: [{ account_number: '6100', debit_cents: 50000 }, { account_number: '2100', credit_cents: 50000 }] }] }] } });
 
-const db = (runs) => fakeDb({ delegated_authorities: POLICY, accounting_runs: runs, journal_entries: [], journal_entry_lines: [{ account_id: 'a6100' }, { account_id: 'a2100' }], authorization_events: [], objectives: [], objective_events: [],
+const db = (runs, { code = '1008', policy = { rate_bps: 1000, grace_days: 30, calc_cutoff: 'prior_month_end' } } = {}) => fakeDb({ delegated_authorities: POLICY, accounting_runs: runs,
+  communities: [{ id: CID, name: 'Example Estates', account_code: code, management_status: code === '1003' ? 'archived' : 'active' }],
+  community_accounting_automation: policy ? [{ community_id: CID, process: 'interest', enabled: true, settings: policy }] : [], journal_entries: [], journal_entry_lines: [{ account_id: 'a6100' }, { account_id: 'a2100' }, { account_id: 'a1300' }, { account_id: 'a4030' }], authorization_events: [], objectives: [], objective_events: [],
   accounting_periods: [{ community_id: CID, period_start: '2026-11-01', period_end: '2026-11-30', status: 'open' }, { community_id: CID, period_start: '2026-12-01', period_end: '2026-12-31', status: 'open' }],
-  chart_of_accounts: [{ id: 'a6100', community_id: CID, account_number: '6100', account_type: 'expense' }, { id: 'a2100', community_id: CID, account_number: '2100', account_type: 'liability' }] });
+  chart_of_accounts: [{ id: 'a1300', community_id: CID, account_number: '1300', account_type: 'asset' }, { id: 'a4030', community_id: CID, account_number: '4030', account_type: 'revenue' }, { id: 'a6100', community_id: CID, account_number: '6100', account_type: 'expense' }, { id: 'a2100', community_id: CID, account_number: '2100', account_type: 'liability' }] });
 // The executor stand-in: records every call (a paused run must never reach it).
 const executor = () => { const calls = []; return { calls, approveAndPost: async (_s, a) => { calls.push(a); return { status: 'posted', result: { posted: [] } }; } }; };
 
 // ---- the switch ------------------------------------------------------------------------------
-check('the switch is a code constant: interest is paused, nothing else is, and no setting or environment flag reads it', () => {
-  assert.deepStrictEqual([...SR.PAUSED], ['interest']);
-  for (const c of ['journal_entry', 'recognition', 'bank_reconciliation', 'account_reconciliation', 'correction', 'assessment_charge', 'accrual', 'reclassification']) assert.ok(!SR.isPaused(c), `${c} is not paused`);
+check('the switch is a code constant: nothing is paused now (12/2), and no setting or environment flag reads it', () => {
+  assert.deepStrictEqual([...SR.PAUSED], []);
+  assert.ok(!SR.isPaused('interest'));
   const src = read('lib/authorization/standing_rules.js');
-  assert.ok(/const PAUSED = new Set\(\['interest'\]\);/.test(src));
-  assert.ok(!/process\.env/.test(src), 'no environment flag can turn interest posting back on');
+  assert.ok(/const PAUSED = new Set\(\[\]\);/.test(src));
+  assert.ok(!/process\.env/.test(src), 'no environment flag changes it');
 });
-check('decide: an interest class escalates to the owner even with an active interest authority; other classes are unchanged', () => {
-  const a = POLICY[0];
-  const d = SR.decide({ authority: a, classes: ['interest'], covered: () => true });
-  assert.strictEqual(d.decision, 'escalate'); assert.strictEqual(d.reasons[0].code, 'interest_posting_paused');
-  assert.strictEqual(SR.decide({ authority: POLICY[1], classes: ['journal_entry', 'interest'], covered: () => true }).decision, 'escalate', 'a journal entry carrying an interest item escalates');
-  assert.strictEqual(SR.decide({ authority: POLICY[1], classes: ['journal_entry'], covered: () => true }).decision, 'execute');
-  assert.strictEqual(SR.decide({ authority: POLICY[4], classes: ['recognition'], covered: () => true }).decision, 'execute');
+check('the hard gates: Eaglewood refused; no policy refused; a policy that differs from the documented decision refused; a compliant one passes', () => {
+  const IR = require('../lib/accounting/interest_review');
+  const g = (code, settings, status = 'active') => SR.interestGateProblems({ community: { name: 'X', account_code: code, management_status: status }, policyCheck: IR.policyCheck(code, settings) });
+  assert.ok(g('1003', { rate_bps: 1000, grace_days: 30 }, 'archived').some((x) => /excluded/.test(x)), 'Eaglewood');
+  assert.ok(g('1007', null).length, 'AM has no policy row: held');
+  assert.ok(g('1004', { rate_bps: 1000, grace_days: 30 }).length, 'LOPF grace must be 0');
+  assert.ok(g('1005', { rate_bps: 1200, grace_days: 30 }).length, 'QR at 12% is not the decided 10%');
+  assert.deepStrictEqual(g('1008', { rate_bps: 1000, grace_days: 30 }), []);
+  assert.deepStrictEqual(g('1004', { rate_bps: 1000, grace_days: 0 }), []);
+});
+check('decide: interest executes under an interest authority; a credit or waiver is restricted', () => {
+  assert.strictEqual(SR.decide({ authority: POLICY[0], classes: ['interest'], covered: () => true }).decision, 'execute');
+  assert.strictEqual(SR.itemClass('journal_entry', { homeowner: { kind: 'credit', charge_category: 'interest', corrects_month: '2026-10' } }), 'homeowner_credit');
+  assert.strictEqual(SR.decide({ authority: POLICY[0], classes: ['interest', 'homeowner_credit'], covered: () => true }).decision, 'escalate');
 });
 check('isInterestWork: interest runs, interest corrections and catch-ups are interest work; an ordinary entry is not', () => {
   assert.ok(SR.isInterestWork(interestRun())); assert.ok(SR.isInterestWork(correctionRun())); assert.ok(SR.isInterestWork(catchUpRun()));
@@ -102,39 +117,34 @@ check('isInterestWork: interest runs, interest corrections and catch-ups are int
   assert.ok(!SR.isInterestWork(plainJeRun()));
   assert.ok(!SR.isInterestWork({ process: 'recognition', preview: { items: [] } }));
 });
-check('covers / assertRequestAllowed: a paused class is not covered, so the request to Ed for his approval stays open', async () => {
+check('covers / assertRequestAllowed: interest is covered, so a request to Ed for routine interest is refused (no approval emails)', async () => {
   const d = db([]);
-  assert.strictEqual(await SA.covers(d, 'kat', 'interest', CID), null);
-  assert.ok(await SA.covers(d, 'kat', 'journal_entry', CID));
-  assert.ok((await SA.assertRequestAllowed(d, { scope: 'accounting_runs', classes: ['interest'], communityIds: [CID], persona: 'kat' })).allowed);
-  assert.ok((await SA.assertRequestAllowed(d, { scope: 'accounting_runs', classes: ['journal_entry', 'interest'], communityIds: [CID], persona: 'kat' })).allowed);
-  await assert.rejects(SA.assertRequestAllowed(d, { scope: 'accounting_runs', classes: ['journal_entry'], communityIds: [CID], persona: 'kat' }), (e) => e.code === 'standing_authority_applies', 'other classes keep their standing authority');
+  assert.ok(await SA.covers(d, 'kat', 'interest', CID));
+  await assert.rejects(SA.assertRequestAllowed(d, { scope: 'accounting_runs', classes: ['interest'], communityIds: [CID], persona: 'kat' }), (e) => e.code === 'standing_authority_applies');
 });
-check('authorize: the interest class escalates without preparing or touching the database', async () => {
-  const d = fakeDb({});
-  const r = await SA.authorize({ supabase: d, persona: 'kat', action_class: 'interest', items: [{ run_id: 'x' }] });
-  assert.strictEqual(r.decision, 'escalate'); assert.strictEqual(r.escalation.reasons[0].code, 'interest_posting_paused');
-  assert.ok(!d.calls.inserts.length && !d.calls.rpc.length);
+check('authorize: Eaglewood and an association with no policy are refused before anything executes', async () => {
+  for (const opt of [{ code: '1003' }, { code: '1007', policy: null }]) {
+    const run = interestRun(); const d = db([run], opt); const ex = executor();
+    const r = await SA.authorize({ supabase: d, persona: 'kat', action_class: 'interest', items: [{ run_id: run.id }], ctx: { monthlyRuns: ex } });
+    assert.strictEqual(r.decision, 'refuse', JSON.stringify(r)); assert.strictEqual(ex.calls.length, 0);
+  }
 });
 
-// ---- the four paths: standing.afterPrepared leaves each interest run prepared ---------------------
+// ---- the four paths: a compliant interest run posts under standing authority; a credit correction does not ----
 const paths = [
-  ['the scheduler tick (kat_monthly_accounting: a monthly interest run)', interestRun, {}],
-  ['the staff prepare API (api/accounting_runs: an interest run)', () => interestRun('run-int-staff'), { evidence: { explanation: 'Prepared at the request of staff@example.com', source: 'staff_request:staff@example.com' } }],
-  ['interest corrections (interest_corrections.prepareCorrections)', correctionRun, { evidence: { explanation: 'Interest corrections under the configured interest policy: the ledger changed', source: 'policy:community_accounting_automation.interest' } }],
-  ['the catch-up script (scripts/prepare_interest_catchup.js)', catchUpRun, { evidence: { explanation: 'Interest catch-up under the configured policy through 2026-11', source: 'policy:community_accounting_automation.interest' } }],
+  ['the scheduler tick (kat_monthly_accounting: a monthly interest run)', interestRun, {}, 'execute'],
+  ['the staff prepare API (api/accounting_runs: an interest run)', () => interestRun('run-int-staff'), { evidence: { explanation: 'Prepared at the request of staff@example.com', source: 'staff_request:staff@example.com' } }, 'execute'],
+  ['interest corrections that CREDIT the owner (a waiver-shaped credit)', correctionRun, { evidence: { explanation: 'Interest corrections under the configured interest policy: the ledger changed', source: 'policy:community_accounting_automation.interest' } }, 'escalate'],
+  ['the catch-up (interest charges from 8/1)', catchUpRun, { evidence: { explanation: 'Interest catch-up under the configured policy through 2026-11', source: 'policy:community_accounting_automation.interest' } }, 'execute'],
 ];
-for (const [name, mk, opts] of paths) {
-  check(`${name}: afterPrepared escalates to the owner; the executor is never called; the run stays prepared`, async () => {
+for (const [name, mk, opts, want] of paths) {
+  check(`${name}: afterPrepared -> ${want}`, async () => {
     const run = mk(); const d = db([run]); const ex = executor();
     const quiet = { warn() {}, error() {}, log() {} };
     const out = await SA.afterPrepared(d, run, { ...opts, logger: quiet, ctx: { monthlyRuns: ex } });
-    assert.strictEqual(out.decision, 'escalate', JSON.stringify(out));
-    assert.ok((out.results[0] ? out.results[0].reasons : out.reasons).some((x) => x.code === 'interest_posting_paused'));
-    assert.strictEqual(ex.calls.length, 0, 'nothing reached the executor');
-    assert.strictEqual(d.T.accounting_runs[0].status, 'prepared');
-    assert.ok(!d.calls.updates.some((u) => u.table === 'accounting_runs'), 'the run row was not changed');
-    assert.ok(!d.calls.inserts.some((x) => x.table === 'authorization_events' && x.rows.some((r) => r.event === 'executed')), 'no execution recorded');
+    assert.strictEqual(out.decision, want, JSON.stringify(out));
+    assert.strictEqual(ex.calls.length, want === 'execute' ? 1 : 0);
+    if (want === 'execute') assert.strictEqual(ex.calls[0].approval.channel, 'standing_authority');
   });
 }
 check('control: an ordinary journal entry still executes under Kat\'s standing authority (other authority unchanged)', async () => {
@@ -150,12 +160,12 @@ check('Amanda clearing the review cannot post it either: a reviewed interest run
 });
 
 // ---- the executor refuses interest work under standing authority -------------------------------
-check('monthly_runs.approveAndPost refuses every interest shape on the standing_authority channel, before any write', async () => {
+check('monthly_runs.approveAndPost re-checks the gate: standing interest for Eaglewood is refused before any write', async () => {
   const M = require('../lib/accounting/monthly_runs');
-  for (const run of [interestRun(), correctionRun(), catchUpRun()]) {
-    const d = db([run]);
-    await assert.rejects(M.approveAndPost(d, { run_id: run.id, approval: { channel: 'standing_authority', authority_id: POLICY[0].id, persona: 'kat', evidence: {} } }), (e) => e.code === 'interest_posting_paused', run.id);
-    assert.strictEqual(d.T.accounting_runs[0].status, 'prepared'); assert.ok(!d.calls.updates.length && !d.calls.inserts.length && !d.calls.rpc.length);
+  for (const run of [interestRun(), catchUpRun()]) {
+    const d = db([run], { code: '1003' });
+    await assert.rejects(M.approveAndPost(d, { run_id: run.id, approval: { channel: 'standing_authority', authority_id: POLICY[0].id, persona: 'kat', evidence: {} } }), (e) => e.code === 'interest_gate', run.id);
+    assert.strictEqual(d.T.accounting_runs[0].status, 'prepared'); assert.ok(!d.calls.updates.length && !d.calls.inserts.length);
   }
 });
 check('the owner\'s own channels are not paused: an in-app approval of an interest run passes the pause (and goes on to its usual checks)', async () => {
