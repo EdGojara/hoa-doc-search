@@ -134,13 +134,13 @@ function mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScop
       let ack = null;
       if (r.action === 'opened' && s.user.email) {
         // Homeowner-facing wording states only what the approved payment terms (6.1-6.4) say: received, we will
-        // investigate and tell you the result, notify your bank for a debit or charge error, never send full card or
+        // follow up as appropriate (terms 6.4 as approved 12/3), notify your bank for a debit or charge error, never send full card or
         // bank details. No internal deadline, routing or procedure (Ed's disclosure standard 2026-12-03); Kat's
         // internal response target lives on the objective only.
         const what = { incorrect_amount: 'an incorrect payment amount', duplicate: 'a duplicate payment', unauthorized: 'an unauthorized payment',
           misapplied: 'a payment not credited correctly to your account', other: 'a payment problem' }[problem];
         const chargeError = ['incorrect_amount', 'duplicate', 'unauthorized'].includes(problem);
-        const text = `We received your report of ${what}${payment && payment.confirmation_number ? ` (confirmation ${payment.confirmation_number})` : ''} for ${s.prop.street_address || 'your property'}.\n\nWe will look into it and let you know what we find. You do not need to send it again.${chargeError ? '\n\nIf the error involves a charge to your bank account or card, you should also notify your bank or card issuer within its reporting period.' : ''}\n\nPlease do not send full card numbers, bank account credentials or passwords by email.\n\nBedrock Association Management`;
+        const text = `We received your report of ${what}${payment && payment.confirmation_number ? ` (confirmation ${payment.confirmation_number})` : ''} for ${s.prop.street_address || 'your property'}.\n\nWe will follow up as appropriate. You do not need to send it again.${chargeError ? '\n\nIf the error involves a charge to your bank account or card, you should also notify your bank or card issuer within its reporting period.' : ''}\n\nPlease do not send full card numbers, bank account credentials or passwords by email.\n\nBedrock Association Management`;
         const html = `<div style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5;color:#1f2937;">${text.split('\n\n').map((x) => `<p>${x.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</p>`).join('')}</div>`;
         const sent = await require('../lib/notifications/email').sendEmail({ to: s.user.email, subject: 'We received your payment report', html, text, communityId: s.prop.community_id,
           idempotencyKey: `payment-report-ack-${r.objective_id}`, tags: [{ name: 'module', value: 'assessment_payment' }, { name: 'event', value: 'payment_report_ack' }] });
