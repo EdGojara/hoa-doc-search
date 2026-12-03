@@ -46,4 +46,14 @@ t('balance cutoff is readiness only: the review never requests or builds a state
   assert.ok(!/requestRun|executeRun|statement_runs'\)\.insert/.test(src));
 });
 
+t('gaps: a missing statement on a receiving account whose receipts come from statements is a payment-information gap; the owner-month rule never presents an owner who could have an unrecorded payment', () => {
+  const g = IR.classifyGaps({ receiptSources: { bank_reconciliation_receipt: 10, check_receipt: 5 }, receivingAccounts: [{ id: 'op' }], missingStatements: [{ bank_account_id: 'op', month: '2026-11' }, { bank_account_id: 'rsv', month: '2026-11' }], unidentified: [] });
+  assert.deepStrictEqual([g.payment_information.length, g.reconciliation_only.length], [1, 1]);
+  assert.strictEqual(g.owner_month_rule.qualifies, false);
+  const indep = IR.classifyGaps({ receiptSources: { check_receipt: 5, vantaca_pay_payout_contents: 3 }, receivingAccounts: [{ id: 'op' }], missingStatements: [{ bank_account_id: 'op', month: '2026-11' }], unidentified: [] });
+  assert.strictEqual(indep.owner_month_rule.qualifies, true, 'all receipts from independent sources: reconciliation-only');
+  assert.strictEqual(IR.classifyGaps({ receiptSources: { check_receipt: 5 }, receivingAccounts: [], missingStatements: [], unidentified: [{ reference: 'JE-1', date: '2026-08-13', amount_cents: 5000 }] }).owner_month_rule.qualifies, false, 'an unapplied receipt could be anyone');
+  assert.strictEqual(IR.classifyGaps({ receiptSources: {}, receivingAccounts: [], missingStatements: [], unidentified: [], noReceiptsSince: '2026-08-01' }).owner_month_rule.qualifies, false, 'no receipts recorded at all');
+});
+
 (async () => { for (const [n, f] of q) { try { await f(); pass++; console.log(`  ok   ${n}`); } catch (e) { fail++; console.log(`  FAIL ${n}\n    ${e.message}`); } } console.log(`\n${pass} passed, ${fail} failed`); if (fail) process.exit(1); })();
