@@ -188,6 +188,7 @@ const CHECKS = [
   'tests/test_vendor_master.js',
   'tests/test_forward_hygiene.js',
   'tests/test_payment_dedup.js',
+  'tests/test_payment_effective_date.js',
   'tests/test_mud_period_dedup.js',
   'tests/test_ap_intake_date_and_near_dup.js',
   'tests/test_community_jurisdiction.js',

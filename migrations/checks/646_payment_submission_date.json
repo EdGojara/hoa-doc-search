@@ -1,0 +1,50 @@
+{
+  "migration": "646_payment_submission_date.sql",
+  "summary": "Ed 2026-12-03: record the payment submission date and settlement date separately. Adds payments.submitted_at (when the homeowner authorized the payment; settled_at from 469 stays the settlement time) and payment_record_submitted(group, session, payment_intent, at), which records it once per payment group (row-locked, never moved by a later event, a future time refused). The application dates the cleared receipt on the owner ledger at the submission date and the GL entry at settlement. No existing row changes; nothing is backfilled.",
+  "requires": [
+    "469_payments_safe_foundation.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the 469 payment anchor function exists",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'payment_group_anchor'",
+      "expect": 1
+    },
+    {
+      "name": "payments does not have submitted_at yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'payments' AND column_name = 'submitted_at'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "New column payments.submitted_at timestamptz (null for every existing payment).",
+    "New function payment_record_submitted(uuid, text, text, timestamptz), service_role only.",
+    "No row is added, changed or removed in any existing table."
+  ],
+  "objects": {
+    "added": [
+      "column:payments.submitted_at",
+      "function:payment_record_submitted"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": { "payments": 0, "homeowner_transactions": 0, "journal_entries": 0 },
+  "protected": [
+    { "table": "payments", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "submitted_at exists and no payment has one yet",
+      "sql": "SELECT ((SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'payments' AND column_name = 'submitted_at') * 10 + (SELECT count(*) FROM payments WHERE submitted_at IS NOT NULL))::int",
+      "expect": 10
+    },
+    {
+      "name": "only the server can record a submission time",
+      "sql": "SELECT (has_function_privilege('service_role', 'public.payment_record_submitted(uuid, text, text, timestamptz)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'public.payment_record_submitted(uuid, text, text, timestamptz)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.payment_record_submitted(uuid, text, text, timestamptz)', 'EXECUTE'))::int",
+      "expect": 1
+    }
+  ],
+  "api_checks": [],
+  "reload_schema": true
+}
