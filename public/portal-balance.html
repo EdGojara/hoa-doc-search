@@ -698,7 +698,7 @@ function remitLine(ctx) {
   const block = ctx.community && ctx.community.remit && ctx.community.remit.block;
   const lines = block
     ? String(block).split(/\n+/).map((l) => l.trim()).filter(Boolean)
-    : [(ctx.community && ctx.community.hoa_legal_name) || 'Your association', 'c/o Bedrock Association Management', '1601 Industrial Blvd, Suite 2880', 'Sugar Land, TX 77478'];
+    : [(ctx.community && ctx.community.hoa_legal_name) || 'Your association', 'c/o Bedrock Association Management', '1601 Industrial Blvd, Ste 2880', 'Sugar Land, TX 77478'];
   return lines.map((l, i) => i === 0 ? `<strong style="color: var(--ink);">${escapeHtml(l)}</strong>` : escapeHtml(l)).join(', ');
 }
 

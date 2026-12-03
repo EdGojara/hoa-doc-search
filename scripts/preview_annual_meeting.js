@@ -56,7 +56,7 @@ const canyonGate = {
       enabled: true,
       receive_by_date: '2026-05-22',
       receive_by_time: '4:00 PM',
-      return_address: 'Bedrock Association Management, 12808 West Airport Blvd, Ste 253, Sugar Land, TX 77478',
+      return_address: `${require('../lib/brand').service.name}, ${require('../lib/brand').service.addressInline}`,
     },
     email: {
       enabled: true,
