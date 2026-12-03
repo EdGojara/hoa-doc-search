@@ -30,6 +30,8 @@ function fakeDb(tables) {
       if (op === 'like') return like(x, v); if (op === 'lte') return x != null && String(x) <= String(v); if (op === 'gte') return x != null && String(x) >= String(v); return true;
     });
     const exec = (one) => {
+      // The real schema: library_documents has uploaded_at, no created_at (12/3: the g2 read failed on it in production).
+      if (st.badCol) return { data: null, error: { code: '42703', message: `column ${table}.${st.badCol} does not exist` } };
       const t = (tables[table] = tables[table] || []);
       if (st.op === 'insert') {
         const rows = (Array.isArray(st.row) ? st.row : [st.row]).map((r) => ({ id: r.id || `00000000-0000-4000-8000-${String(++seq).padStart(12, '0')}`, created_at: new Date().toISOString(), ...r }));
@@ -45,7 +47,7 @@ function fakeDb(tables) {
       return { data: one ? rows[0] || null : rows, error: null };
     };
     const q = {
-      select() { return q; }, order() { return q; }, limit(n) { st.lim = n; return q; }, contains() { return q; }, or() { return q; },
+      select(cols) { if (table === 'library_documents' && /(^|[\s,])created_at([\s,]|$)/.test(String(cols || ''))) st.badCol = 'created_at'; return q; }, order() { return q; }, limit(n) { st.lim = n; return q; }, contains() { return q; }, or() { return q; },
       eq(k, v) { st.f.push([k, 'eq', v]); return q; }, neq(k, v) { st.f.push([k, 'neq', v]); return q; }, is(k) { st.f.push([k, 'is']); return q; },
       in(k, v) { st.f.push([k, 'in', v]); return q; }, like(k, v) { st.f.push([k, 'like', v]); return q; }, ilike(k, v) { st.f.push([k, 'like', v]); return q; },
       lte(k, v) { st.f.push([k, 'lte', v]); return q; }, gte(k, v) { st.f.push([k, 'gte', v]); return q; },
@@ -70,7 +72,7 @@ const inbound = (o = {}) => ({ id: M, mailbox: REESE, direction: 'inbound', send
 function world(extra = {}) {
   const tables = {
     email_messages: [inbound()], outbound_email_drafts: [], objective_events: [], audit_events: [{ id: 'aud-file', entity_type: 'library_document', entity_id: PKT, action: 'closing_document.filed', created_at: today, evidence: { email_message_id: M } }],
-    library_documents: [{ id: PKT, community_id: C, title: 'Closing packet: 100 Example Creek Ln (settled 2099-01-10)', category: 'scanned_mail', created_at: today, extraction_notes: JSON.stringify(packetNotes) }],
+    library_documents: [{ id: PKT, community_id: C, title: 'Closing packet: 100 Example Creek Ln (settled 2099-01-10)', category: 'scanned_mail', uploaded_at: today, extraction_notes: JSON.stringify(packetNotes) }],
     homeowner_check_receipts: [{ id: RC, property_id: P, community_id: C, status: 'scanned', check_number: '100001', amount_cents: 90000, payee_name: 'Example Creek HOA', memo: 'HOA Dues-Seller $450 + HOA Working Capital $450', front_document_id: PKT }],
     homeowner_check_receipt_allocations: [],
     home_sales: [{ id: SALE, property_id: P, status: 'closed', closing_date: '2099-01-10' }], ownership_change_proposals: [],
@@ -290,6 +292,35 @@ check('a run killed after drafting resumes from its held draft: no second draft,
   // Run again: still one draft, nothing re-run.
   await RB.workBacklogItem(w.db, { emailId: M, requester: null, deps });
   assert.deepStrictEqual([w.tables.outbound_email_drafts.length, engine], [1, 0]);
+});
+
+// ---- g3 (12/3, the 8022 draft kept under g2) ---------------------------------------------------------------
+check('g3: a packet split written as "covers Dues - Seller ($450, buyer\'s share $225) and Working Capital ($450, ...)" is read', () => {
+  const notes = "Check 100001 for $900 covers HOA Dues - Seller ($450, buyer's share $225) and HOA Working Capital ($450, buyer's share $0). Check 100002 for $350 is the HOA Transfer Fee paid to the management company.";
+  assert.deepStrictEqual(CR.splitFrom(notes, 90000), [{ label: 'dues', amount_cents: 45000 }, { label: 'working capital', amount_cents: 45000 }]);
+  assert.strictEqual(CR.splitFrom('Check #100001 for $900.00', 90000), null);
+});
+check('g3: the packet notes give the split when the check memo is empty; Reese\'s ask_teammate hand-off to Kat on the thread is Kat\'s item', async () => {
+  const notes = { ...packetNotes, checks: packetNotes.checks.map((c) => ({ ...c, memo: c.classification === 'BEDROCK_FEE' ? c.memo : null })), notes: "Check 100001 for $900 covers HOA Dues - Seller ($450, buyer's share $225) and HOA Working Capital ($450, buyer's share $0). Check 100002 for $350 is the HOA Transfer Fee." };
+  const ASK = '00000000-0000-4000-8000-0000000000fa';
+  const w = world({ objectives: [{ id: ASK, subject_key: 'question:kat:portfolio:abc', status: 'open', owner_persona: 'kat', subject_refs: { kind: 'question', asked_by: 'reese', source_message_id: M } }] });
+  w.tables.library_documents[0].extraction_notes = JSON.stringify(notes);
+  w.tables.homeowner_check_receipts[0].memo = null;
+  const f = await CR.closingFacts(w.db, { propertyId: P, communityId: C, messageIds: [M] });
+  assert.deepStrictEqual([f.checks[0].split.map((x) => `${x.label} ${x.amount_cents}`), f.checks[0].split_source, f.checks[0].kat_item_id], [['dues 45000', 'working capital 45000'], 'closing packet', ASK]);
+  const r = CR.renderReply(f, { firstName: 'Sam' });
+  assert.ok(/\$900\.00 check \(#100001, \$450\.00 dues and \$450\.00 working capital\) is prepared and with Kat/.test(r), r);
+  assert.ok(/\$350\.00 check \(#100002\) is Bedrock's transfer fee, handled through Bedrock's own receipts/.test(r), r);
+  assert.deepStrictEqual(CR.draftIssues(r, f, { staff: true }), []);
+});
+check('g3: records that cannot be read never pass a draft (fail closed); the rule is g3 so g2 drafts are checked again', async () => {
+  const w = world();
+  const broken = { ...CR, closingFacts: async () => { throw new Error('documents: column x does not exist'); } };
+  const chk = await RB.checkAgainstRecords(w.db, w.tables.email_messages[0], 'Hi Sam,\n\nThe deed is already on file.', { deps: { closingReply: broken } });
+  assert.ok(chk.issues.some((i) => /^records_unreadable/.test(i)), JSON.stringify(chk.issues));
+  assert.strictEqual(RB.DRAFT_RULE, 'g3');
+  const ok = await RB.checkAgainstRecords(w.db, w.tables.email_messages[0], "Hi Sam,\n\nThis deed and closing packet are already filed on the lot. The $350 check is Bedrock's fee, so I am preparing it in Check Receipts.", {});
+  assert.ok(ok.facts && ok.issues.some((i) => /names a deed/.test(i)), JSON.stringify(ok.issues));
 });
 
 (async () => {
