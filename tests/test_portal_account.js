@@ -42,7 +42,7 @@ const db = {
   communities: [
     { id: C_ON, name: 'Synthetic Pay Association', slug: 'syn-on', hoa_legal_name: 'Synthetic Pay Owners Association', portal_active: true, is_demo: false,
       stripe_connected_account_id: 'acct_synthetic', stripe_onboarding_status: 'enabled', letter_pay_to_name: null, letter_pay_to_address: null,
-      portal_module_config: { balance: { status: 'live' }, homeowner_financials: { ...VERIFIED, payments: true } } },
+      portal_module_config: { balance: { status: 'live' }, homeowner_financials: { ...VERIFIED, payments: true }, payment_fees: { card_fee_bps: 350, ach_fee_cents: 295 } } },
     { id: C_NOPAY, name: 'Synthetic Check Association', slug: 'syn-nopay', hoa_legal_name: 'Synthetic Check Owners Association', portal_active: true, is_demo: false,
       stripe_connected_account_id: null, stripe_onboarding_status: null, letter_pay_to_name: null, letter_pay_to_address: 'Synthetic Check Owners Association\nc/o Bedrock Association Management LLC\nPO Box 1992\nRichmond, TX 77406-0050',
       portal_module_config: { balance: { status: 'live' }, homeowner_financials: { ...VERIFIED, payments: false } } },
