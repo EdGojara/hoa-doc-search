@@ -188,7 +188,7 @@ t('policy_fee_correction: a finding is reported, the rest waits for its wake con
   const params = { community_id: '00000000-0000-4000-8000-000000000001', policy_section: '1-E', policy_quote: 'q', charges: [{ original_transaction_id: 'aaaaaaaa-0000-4000-8000-000000000001' }, { original_transaction_id: 'bbbbbbbb-0000-4000-8000-000000000002' }] };
   const r = await OI.record(sb, { persona: 'kat', action: 'policy_fee_correction', target_id: 'fees', request: 'correct the fees', evidence: await evidence(), params });
   let posted = new Map(); let ready = false; let prepares = 0;
-  const pfc = { postedFor: async () => posted, prepareCorrections: async (_s, a) => { prepares++; return { corrections: a.claims.map((c) => (c.original_transaction_id.startsWith('bbbb')
+  const pfc = { postedFor: async () => posted, prepareCorrections: async (_s, a) => { prepares++; require('../lib/accounting/monthly_runs').assertProvenance(a.by, require('../lib/accounting/monthly_runs').KAT); assert.strictEqual(a.by.provenance, 'teammate_independent'); return { corrections: a.claims.map((c) => (c.original_transaction_id.startsWith('bbbb')
     ? { original_transaction_id: c.original_transaction_id, outcome: 'refused', reasons: ['the returned payment was an ACH payment; the cited provision covers checks only'] }
     : { original_transaction_id: c.original_transaction_id, outcome: ready ? 'posted' : 'held_awaiting_authority', reasons: ready ? [] : ['no standing authority'] })), run: { run_id: 'R' } }; } };
   const standing = { covers: async () => ready };
@@ -204,6 +204,28 @@ t('policy_fee_correction: a finding is reported, the rest waits for its wake con
   await OI.runPending(sb, { deps: deps({ pfc, standing }) });
   o = sb.tables.objectives.find((x) => x.id === r.id);
   assert.strictEqual(o.subject_refs.state, 'done'); assert.strictEqual(o.status, 'resolved');
+});
+
+t('a stall on a code error is re-run once after a new deploy; a need or the same deploy never re-runs it', async () => {
+  const sb = db();
+  const params = { community_id: '00000000-0000-4000-8000-000000000001', policy_section: '1-E', policy_quote: 'q', charges: [{ original_transaction_id: 'aaaaaaaa-0000-4000-8000-000000000001' }] };
+  const r = await OI.record(sb, { persona: 'kat', action: 'policy_fee_correction', target_id: 'fees2', request: 'correct the fees', evidence: await evidence(), params });
+  let broken = true; let calls = 0; let posted = new Map();
+  const pfc = { postedFor: async () => posted, prepareCorrections: async () => { calls++; if (broken) throw new Error('provenance_required: say who'); posted = new Map([['aaaaaaaa-0000-4000-8000-000000000001', { id: 'L', reference: 'JE-1', correction_cents: 1000 }]]); return { corrections: [], run: { run_id: 'R' } }; } };
+  const standing = { covers: async () => true };
+  await OI.runPending(sb, { deps: deps({ pfc, standing, commit: 'c1' }) });
+  await OI.runPending(sb, { deps: deps({ pfc, standing, commit: 'c1' }) });
+  let o = sb.tables.objectives.find((x) => x.id === r.id);
+  assert.strictEqual(o.subject_refs.state, 'stalled'); assert.strictEqual(o.subject_refs.stalled_commit, 'c1'); assert.strictEqual(calls, 2);
+  await OI.runPending(sb, { deps: deps({ pfc, standing, commit: 'c1' }) });
+  assert.strictEqual(calls, 2, 'same deploy: not re-run');
+  broken = false;
+  await OI.runPending(sb, { deps: deps({ pfc, standing, commit: 'c2' }) });
+  o = sb.tables.objectives.find((x) => x.id === r.id);
+  assert.strictEqual(calls, 3); assert.strictEqual(o.subject_refs.state, 'done'); assert.strictEqual(o.status, 'resolved'); assert.strictEqual(o.subject_refs.code_retries, 1);
+  assert.ok(!OI.codeRetryDue({ state: 'stalled', result: { error: 'x', needs: ['the bank fee schedule'] } }, 'c3'), 'a need is never re-run on a deploy');
+  assert.ok(!OI.codeRetryDue({ state: 'stalled', result: { error: 'x' }, code_retries: OI.CODE_RETRIES }, 'c3'), 'bounded');
+  assert.ok(!OI.codeRetryDue({ state: 'stalled', result: { error: 'x' } }, null), 'no deploy id, no re-run');
 });
 
 (async () => {
