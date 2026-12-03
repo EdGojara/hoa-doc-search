@@ -32,6 +32,7 @@ check('everything explicit: balance and Pay', (() => { const r = d({ ...ON, paym
 check('bank account on, cards off: Pay (online payment is available)', (() => { const r = d({ ...ON, payment_fees: FEES_ACH_ONLY }); return r.payments === true && r.reason === 'enabled'; })());
 check('every method off: no Pay, balance still shown', (() => { const r = d({ ...ON, payment_fees: ALL_OFF }); return r.balance && !r.payments && r.reason === 'no_payment_methods'; })());
 check('no valid fee schedule: no Pay', (() => { const r = d(ON); return r.balance && !r.payments && r.reason === 'payment_fees_not_configured'; })());
+check('AutoPay card only when enrollment is offered or the homeowner has one; never "coming soon"', (() => { const h = src('public/portal-account.html'); return !/coming soon/i.test(h) && h.includes('} else if (online && en.available) {') && !src('public/portal.html').includes('payments, AutoPay, history'); })());
 check('homeowner "not available" copy never promises a future launch (no "yet")', ['public/portal-account.html', 'public/portal-balance.html', 'lib/portal/financial_access.js', 'lib/payments/fee_quote.js', 'lib/payments/terms.js', 'lib/payments/assessment_checkout.js', 'lib/payments/autopay.js', 'api/portal.js']
   .every((f) => !/payments?[^'"`<]{0,30}not available[^'"`<]{0,40}yet/i.test(src(f))));
 check('payments must be literally true (a string is not a switch)', !d({ balance: { status: 'live' }, homeowner_financials: { ...verified, payments: 'yes' } }).payments);
