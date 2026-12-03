@@ -104,6 +104,13 @@
     </a>
   </div>
 
+  <h2>Teammate mailboxes</h2>
+  <p class="sub" id="mbx-note">Loading...</p>
+  <table id="mbx" style="width:100%;border-collapse:collapse;font-size:14px;margin-bottom:24px" hidden>
+    <thead><tr><th style="text-align:left;padding:6px">Teammate</th><th style="text-align:left;padding:6px">Mailbox</th><th style="text-align:left;padding:6px">Status</th><th style="text-align:left;padding:6px">Last sync</th></tr></thead>
+    <tbody id="mbx-rows"></tbody>
+  </table>
+
   <h2>Diagnostics</h2>
   <div class="grid">
     <a class="card off">
@@ -118,6 +125,18 @@
 <script>
 const OWNER_EMAIL='egojara@bedrocktx.com';
 const $=id=>document.getElementById(id);
+let TOKEN=null;
+const esc=(s)=>String(s==null?'':s).replace(/[&<>"]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+async function loadMailboxes(){
+  try{
+    const r=await fetch('/api/system/mailboxes',{headers:TOKEN?{Authorization:'Bearer '+TOKEN}:{}});
+    const j=await r.json();
+    if(!j||!j.ok){ $('mbx-note').textContent='Mailbox status is not available.'; return; }
+    $('mbx-rows').innerHTML=j.mailboxes.map((m)=>'<tr><td style="padding:6px">'+esc(m.name)+'</td><td style="padding:6px">'+esc(m.mailbox)+'</td><td style="padding:6px">'+esc(m.status)+'</td><td style="padding:6px">'+esc(m.last_sync?new Date(m.last_sync).toLocaleString():'')+'</td></tr>').join('');
+    $('mbx-note').textContent=j.push_running?'From the running mail service.':'The mail push service is not running on this server.';
+    $('mbx').hidden=false;
+  }catch(_){ $('mbx-note').textContent='Mailbox status is not available.'; }
+}
 (async function boot(){
   let email=null;
   try{
@@ -126,6 +145,7 @@ const $=id=>document.getElementById(id);
       const supa=window.supabase.createClient(cfg.supabase_url,cfg.supabase_anon_key);
       const s=(await supa.auth.getSession()).data.session;
       if(s&&s.access_token){
+        TOKEN=s.access_token;
         const me=await (await fetch('/api/me',{headers:{Authorization:'Bearer '+s.access_token}})).json();
         email=me&&me.user&&me.user.email ? me.user.email : null;
       }
@@ -134,6 +154,7 @@ const $=id=>document.getElementById(id);
   if(email && String(email).toLowerCase()===OWNER_EMAIL){
     $('who').textContent=email;
     $('app').hidden=false;
+    loadMailboxes();
   } else {
     $('gate').hidden=false;
   }

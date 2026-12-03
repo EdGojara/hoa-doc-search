@@ -125,4 +125,33 @@ router.get('/env-status', async (req, res) => {
   }
 });
 
+// TEAMMATE MAILBOX CONNECTIVITY (Ed 2026-12-02): one status per teammate mailbox, from the running push service (no
+// database read): not activated | connected | blocked by the tenant access policy | not connected.
+router.get('/mailboxes', async (req, res) => {
+  const admin = await requireAdmin(req, res); if (!admin) return;
+  try {
+    const R = require('../lib/team/roster');
+    const gs = require('../lib/email/graph_send');
+    const push = require('../lib/email/graph_push').getGraphPush();
+    const byMailbox = new Map(((push && push.entries && push.entries()) || []).map((m) => [String(m.mailbox).toLowerCase(), m]));
+    const now = Date.now();
+    const rows = R.ROSTER.filter((m) => m.self_mailbox && m.persona !== 'general').map((m) => {
+      const local = String(m.self_mailbox).trim().toLowerCase();
+      const mailbox = m.persona === 'amanda' ? String(gs.AMANDA_MAILBOX).toLowerCase() : (local.endsWith('@') ? `${local}bedrocktx.com` : local);
+      const e = byMailbox.get(mailbox);
+      let status;
+      if (m.active === false) status = 'not activated';
+      else if (m.persona === 'tessa') status = e ? 'connected (owner-only)' : 'not connected';
+      else if (!e) status = 'not connected';
+      else if (e.blockedUntil && now < e.blockedUntil) status = 'blocked by the tenant access policy';
+      else status = e.sub && e.sub.id ? 'connected' : 'not connected';
+      return { persona: m.persona, name: m.name, mailbox, status, subscription_expires: e && e.sub ? e.sub.expiresAt || null : null, last_sync: e && e.delta && e.delta.lastAt ? new Date(e.delta.lastAt).toISOString() : null };
+    });
+    res.json({ ok: true, push_running: !!push, checked_at: new Date().toISOString(), mailboxes: rows });
+  } catch (err) {
+    console.error('[system] mailboxes failed:', err.message);
+    res.status(500).json({ error: 'mailboxes_failed' });
+  }
+});
+
 module.exports = router;
