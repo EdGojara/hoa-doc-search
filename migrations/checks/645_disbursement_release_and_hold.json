@@ -1,0 +1,102 @@
+{
+  "migration": "645_disbursement_release_and_hold.sql",
+  "summary": "Emma's disbursement protections (Ed 2026-12-03: \"Implement the disbursement protections for Emma ... This does not authorize releasing funds or removing an existing hold on future payments\"). (1) Release is enforced in the database for an initiated payment (check run or outgoing ACH): a trigger on ap_payment_applications refuses applying a payment with payment_activity 'initiated' to a bill without a release record (released_for_payment approval, or an opening-AP clearance whose latest decision is cleared_for_payment). approved_at alone is not a release. Recorded payments are unaffected. (2) ap_invoices.payment_hold_kept_at: set when a verified cleared draft is recorded on a bill ON HOLD; gl_ap_reconcile_invoice (622's, one branch changed) returns such a bill to on_hold if that payment is voided. No rows change. (3) ap_vendor_payment_holds: an open hold on one vendor in one association refuses any new payment row for that vendor there (trigger on ap_payments); released by a person, never deleted.",
+  "requires": [
+    "504_opening_ap_payment_clearances.sql",
+    "622_ap_payment_controls.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the payment controls of 622 exist (payment_activity, the reconcile function)",
+      "sql": "SELECT ((SELECT count(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'ap_payments' AND column_name = 'payment_activity') = 1 AND position('was_approved' IN pg_get_functiondef('gl_ap_reconcile_invoice(uuid, boolean, text)'::regprocedure)) > 0)::int",
+      "expect": 1
+    },
+    {
+      "name": "the opening-AP clearances table exists (504)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'opening_ap_payment_clearances'",
+      "expect": 1
+    },
+    {
+      "name": "the release trigger does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'ap_payment_applications_release_check'",
+      "expect": 0
+    },
+    {
+      "name": "the vendor payment holds table does not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'ap_vendor_payment_holds'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "New column ap_invoices.payment_hold_kept_at timestamptz (null for every existing bill).",
+    "gl_ap_reconcile_invoice(uuid, boolean, text) replaced: identical to 622 except a reopened bill with payment_hold_kept_at returns to on_hold.",
+    "New trigger function ap_payment_applications_release_check() and its BEFORE INSERT OR UPDATE trigger on ap_payment_applications.",
+    "New table ap_vendor_payment_holds (service_role only; release-only updates, no deletes) and a BEFORE INSERT trigger on ap_payments refusing a payment to a vendor with an open hold in that association."
+  ],
+  "objects": {
+    "added": [
+      "column:ap_invoices.payment_hold_kept_at",
+      "function:ap_payment_applications_release_check",
+      "trigger:ap_payment_applications.trg_ap_payment_applications_release_check",
+      "table:ap_vendor_payment_holds",
+      "index:idx_ap_vendor_payment_holds_open",
+      "function:ap_vendor_payment_holds_guard",
+      "trigger:ap_vendor_payment_holds.trg_ap_vendor_payment_holds_guard",
+      "function:ap_payments_vendor_hold_check",
+      "trigger:ap_payments.trg_ap_payments_vendor_hold_check"
+    ],
+    "changed": [
+      "function:gl_ap_reconcile_invoice"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "ap_invoices": 0,
+    "ap_payments": 0,
+    "ap_payment_applications": 0
+  },
+  "protected": [
+    {
+      "table": "ap_payments",
+      "order_by": "id"
+    },
+    {
+      "table": "ap_payment_applications",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the release trigger is installed on ap_payment_applications",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ap_payment_applications_release_check' AND NOT tgisinternal",
+      "expect": 1
+    },
+    {
+      "name": "the reconcile function keeps the hold",
+      "sql": "SELECT (position('payment_hold_kept_at' IN pg_get_functiondef('gl_ap_reconcile_invoice(uuid, boolean, text)'::regprocedure)) > 0)::int",
+      "expect": 1
+    },
+    {
+      "name": "no bill carries the hold marker yet",
+      "sql": "SELECT count(*)::int FROM ap_invoices WHERE payment_hold_kept_at IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "the reconcile function stays server-only",
+      "sql": "SELECT (has_function_privilege('service_role', 'public.gl_ap_reconcile_invoice(uuid, boolean, text)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'public.gl_ap_reconcile_invoice(uuid, boolean, text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.gl_ap_reconcile_invoice(uuid, boolean, text)', 'EXECUTE'))::int",
+      "expect": 1
+    },
+    {
+      "name": "the vendor hold trigger is installed on ap_payments",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_ap_payments_vendor_hold_check' AND NOT tgisinternal",
+      "expect": 1
+    },
+    {
+      "name": "no vendor hold exists yet",
+      "sql": "SELECT count(*)::int FROM ap_vendor_payment_holds",
+      "expect": 0
+    }
+  ],
+  "api_checks": [],
+  "reload_schema": true
+}

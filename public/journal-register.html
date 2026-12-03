@@ -32,6 +32,7 @@
     <div><label for="community">Association</label><select id="community"></select></div>
     <div><label for="from">From</label><input id="from" type="date"></div>
     <div><label for="to">To</label><input id="to" type="date"></div>
+    <div><label for="posted_on">Posted on (daily record)</label><input id="posted_on" type="date"></div>
     <div><label for="authority">Authority</label><select id="authority">
       <option value="">All</option><option value="standing">Standing authority</option><option value="owner_chat">Owner (chat)</option><option value="owner_email">Owner (email)</option>
       <option value="in_app">Owner (in-app)</option><option value="owner_grant">Owner grant</option><option value="module">Module postings</option></select></div>
@@ -50,7 +51,8 @@
   var now = new Date(); var first = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)); var last = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0));
   el('from').value = first.toISOString().slice(0, 10); el('to').value = last.toISOString().slice(0, 10);
   function query() {
-    var p = ['from=' + encodeURIComponent(el('from').value), 'to=' + encodeURIComponent(el('to').value)];
+    // Posted on: the entries posted that day (Kat's daily record), whatever their accounting date.
+    var p = el('posted_on').value ? ['posted_on=' + encodeURIComponent(el('posted_on').value)] : ['from=' + encodeURIComponent(el('from').value), 'to=' + encodeURIComponent(el('to').value)];
     if (el('authority').value) p.push('authority=' + encodeURIComponent(el('authority').value));
     return p.join('&');
   }
@@ -83,6 +85,6 @@
     load();
   });
   el('load').addEventListener('click', load);
-  ['community', 'from', 'to', 'authority'].forEach(function (id) { el(id).addEventListener('change', links); });
+  ['community', 'from', 'to', 'posted_on', 'authority'].forEach(function (id) { el(id).addEventListener('change', links); });
 })();
 </script>
