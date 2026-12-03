@@ -32,7 +32,7 @@ const stmt = () => ({
 console.log('\nAnnouncement validation');
 let r = AS.resolveAnnouncement(annRaw(), { community: comm({ payment_fees: FEES }), year: 2027 });
 check('a complete announcement with fees configured resolves for a final run', r.ok, r.errors.join('; '));
-check('fee lines come from fee_quote (card 3.5%, ACH up to and including $350.00)', r.ok && /3\.5% processing fee on card/.test(r.ann.fees.lines.card) && /\$2\.95 .*up to and including \$350\.00; \$5\.95 above/.test(r.ann.fees.lines.ach) && !r.ann.fees.pending);
+check('fee lines come from fee_quote (card 3.5%, ACH up to and including $350.00)', r.ok && r.ann.fees.lines.credit_card === 'Credit card: 3.5%' && /^Bank account: \$2\.95 .*up to and including \$350\.00; \$5\.95 above/.test(r.ann.fees.lines.ach) && !r.ann.fees.pending);
 r = AS.resolveAnnouncement(annRaw(), { community: comm(), year: 2027 });
 check('final run: fees not configured -> refused with a clear error', !r.ok && r.errors.some((e) => /payment fees are not configured/.test(e)), r.errors.join('; '));
 r = AS.resolveAnnouncement(annRaw(), { community: comm(), year: 2027, preview: true });
@@ -57,7 +57,7 @@ const html = AS.renderStatementsHTML([stmt()], { announcement: annOk });
 const pages = html.split('<section class="page').length - 1;
 check('announcement page prints before each statement (2 pages per homeowner)', pages === 2 && html.indexOf('trustEd homeowner portal') < html.indexOf('ACCOUNT STATEMENT'));
 check('portal URL and two-click sign-in steps', /portal\.example\.test\/portal-login\.html/.test(html) && /click <b>Sign in<\/b>/.test(html));
-check('fee schedule printed', /3\.5% processing fee on card payments/.test(html) && /\$5\.95 above \$350\.00/.test(html) && /no fee to pay by check/.test(html));
+check('fee schedule printed', /<li>Credit card: 3\.5%<\/li>/.test(html) && /<li>Debit or prepaid card: 3\.5%<\/li>/.test(html) && /\$5\.95 above \$350\.00/.test(html) && /no fee to pay by check/.test(html));
 check('autopay does not transfer; pay each time in trustEd or by check', /Automatic payments do not transfer/.test(html) && /does not offer automatic payments yet/.test(html) && !/set up autopay again/.test(html));
 check('Vantaca change note with dates', /Starting January 4, 2027, trustEd is the only place to pay online/.test(html) && /end on January 3, 2027/.test(html));
 check('check instructions use the remit address and account number', /PO Box 1/.test(html) && /account number <b>9990001<\/b>/.test(html));

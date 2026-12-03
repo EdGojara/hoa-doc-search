@@ -287,7 +287,7 @@
     $('assocName').textContent = setup.association_name || 'your association';
     if (liveVerify) $('assocName').parentElement.textContent = 'Owner live verification for ' + (setup.association_name || 'this association') + ' (refunded automatically)';
     $('dueAmt').textContent = usd(setup.assessment_cents);
-    $('feeCard').textContent = setup.fee_schedule.card + '.' + (setup.fee_schedule.debit ? ' ' + setup.fee_schedule.debit + '.' : '');
+    $('feeCard').textContent = setup.fee_schedule.credit_card + '. ' + setup.fee_schedule.debit_card + '.';
     $('feeAch').textContent = setup.fee_schedule.ach + '.';
     document.querySelectorAll('input[name="kind"]').forEach((i) => i.addEventListener('change', () => choose(i.value)));
     $('btnReview').addEventListener('click', review);
