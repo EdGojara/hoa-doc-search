@@ -269,6 +269,36 @@ t('Amanda manages: one re-run per state through the owner\'s engine and send gat
   assert.ok(/amanda_manage'\)\)\.intervene\(supabase, \{ rows, oneBusinessDayAgo: back\.toISOString\(\), limit: 8 \}\)/.test(ov) && /oversight:rerun_failed:/.test(ov));
 });
 
+t('financial reporting history: delivery found from our own records, recorded only with re-read evidence, reviews decided by Amanda', async () => {
+  const SD = require('../lib/team/statement_delivery_tools');
+  assert.strictEqual(SD.periodHint('Waterview October 2026 Financial Statements.pdf'), '2026-10-31');
+  assert.deepStrictEqual(SD.namesOf('Canyon Gate at Cinco Ranch'), ['canyon gate at cinco ranch', 'canyon gate']);
+  const L = require('../lib/lookups'); const origR = L.resolveCommunity; L.resolveCommunity = async () => ({ community: { id: 'c-1', name: 'Example Estates' } });
+  try {
+    const db = fakeDb({ objectives: [], library_documents: [{ id: 'doc-1', community_id: 'c-1', title: 'Example Estates October 2026 financials', category: 'financial_statement' }] });
+    db.from = ((orig) => (name) => { const q = orig(name); q.like = () => q; return q; })(db.from);
+    const R = require('../lib/amanda/request'); const origA = R.attachOrOpen; let opened = null;
+    R.attachOrOpen = async (_sb, a) => { opened = a; db.tables.objectives.push({ id: 'del-1' }); return { obj: { id: 'del-1', created: true } }; };
+    try {
+      const bad = await SD.recordDelivery({ supabase: db, persona: 'amanda', principal: {} }, { community: 'Example Estates', period_end: '2026-10-30', delivered_on: '2026-11-10', evidence_type: 'document', evidence_id: 'doc-1' });
+      assert.strictEqual(bad.ok, false, 'a period end must be a month end');
+      const none = await SD.recordDelivery({ supabase: db, persona: 'amanda', principal: {} }, { community: 'Example Estates', period_end: '2026-10-31', delivered_on: '2026-11-10', evidence_type: 'document', evidence_id: 'missing' });
+      assert.strictEqual(none.ok, false, 'no evidence, no record');
+      const ok = await SD.recordDelivery({ supabase: db, persona: 'amanda', principal: {} }, { community: 'Example Estates', period_end: '2026-10-31', delivered_on: '2026-11-10', evidence_type: 'document', evidence_id: 'doc-1' });
+      assert.strictEqual(ok.ok, true);
+      assert.strictEqual(opened.subjectKey, 'report_delivery:history:c-1:2026-10-31', 'read by statements_delivered (report_delivery:%)');
+      const d = db.tables.objectives[0].subject_refs.delivery;
+      assert.strictEqual(d.state, 'verified'); assert.strictEqual(d.period_end, '2026-10-31'); assert.strictEqual(d.evidence.document_id, 'doc-1');
+      assert.strictEqual(require('../lib/accounting/statements_delivered').deliveredThroughOf([{ title: 'x', created_at: '2026-12-03', subject_refs: { delivery: d } }]), '2026-10-31');
+    } finally { R.attachOrOpen = origA; }
+  } finally { L.resolveCommunity = origR; }
+  const caps = require('../lib/team/capabilities').PROFILES;
+  assert.ok(caps.amanda.work_tools.includes('record_statements_delivery') && caps.amanda.work_tools.includes('decide_delivery_review') && caps.kat.work_tools.includes('find_statement_deliveries'));
+  assert.ok(require('../lib/email/archive_reader').PURPOSES.includes('financial_reporting_history'));
+  const short = await SD.decideReview({ supabase: fakeDb({}), persona: 'amanda', principal: {} }, { review_id: 'x', decision: 'clear', note: 'ok' });
+  assert.strictEqual(short.ok, false, 'a decision needs a real note');
+});
+
 (async () => {
   for (const [name, fn] of queue) { try { await fn(); pass++; console.log(`  ok   ${name}`); } catch (e) { fail++; console.log(`  FAIL ${name}\n    ${e.stack.split('\n').slice(0, 16).join('\n    ')}`); } }
   console.log(`\n${pass} passed, ${fail} failed`);
