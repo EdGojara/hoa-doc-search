@@ -1,6 +1,6 @@
 // tests/test_payment_terms.js  (Ed 2026-12-03)
 // ----------------------------------------------------------------------------
-// Versioned Payment Terms and the homeowner's acceptance (migration 646,
+// Versioned Payment Terms and the homeowner's acceptance (migration 647,
 // lib/payments/terms.js, lib/payments/assessment_intent.js).
 //   - no published version: homeowner Pay setup and confirm refuse (fail-closed),
 //     also when the tables do not exist yet
@@ -267,8 +267,8 @@ t('recordAcceptance validates its input (for the AutoPay flow too)', async () =>
 });
 
 // ---------------------------------------------------------------- migration
-t('migration 646: append-only acceptances, kept-forever versions, one published, nothing seeded, server-only', () => {
-  const sql = src('migrations/646_payment_terms.sql');
+t('migration 647: append-only acceptances, kept-forever versions, one published, nothing seeded, server-only', () => {
+  const sql = src('migrations/647_payment_terms.sql');
   const code = sql.replace(/--[^\n]*/g, '');
   assert.ok(/CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_terms_versions_one_published ON payment_terms_versions \(\(true\)\) WHERE status = 'published'/.test(code));
   assert.ok(/BEFORE INSERT OR UPDATE OR DELETE ON payment_terms_acceptances/.test(code), 'acceptances: update and delete rejected');
@@ -283,7 +283,7 @@ t('migration 646: append-only acceptances, kept-forever versions, one published,
   assert.ok(!/payment_terms_publish\s*\(\s*'/.test(code) && !/SELECT\s+payment_terms_publish/i.test(code), 'nothing is published by the migration');
   for (const fk of ['REFERENCES communities(id) ON DELETE RESTRICT', 'REFERENCES properties(id) ON DELETE RESTRICT', 'REFERENCES ownership_tenures(id) ON DELETE RESTRICT', 'REFERENCES assessment_autopay(id) ON DELETE RESTRICT', 'REFERENCES payment_terms_versions(id) ON DELETE RESTRICT']) assert.ok(code.includes(fk), fk);
   assert.ok(/association_record/.test(sql) && /workpaper/.test(sql), 'record ownership noted');
-  const checks = JSON.parse(src('migrations/checks/646_payment_terms.json'));
+  const checks = JSON.parse(src('migrations/checks/647_payment_terms.json'));
   assert.deepStrictEqual(checks.row_changes, { payment_terms_versions: 0, payment_terms_acceptances: 0 });
 });
 

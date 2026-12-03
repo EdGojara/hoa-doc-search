@@ -812,7 +812,7 @@ router.post('/payment-fees/apply-all', async (req, res) => {
 //   POST /api/portal-admin/payment-terms/versions/:id/publish
 //        { effective_date, content_sha256 (of the previewed text) }
 // Only the owner publishes; publishing retires the current version in the same
-// transaction (payment_terms_publish, migration 646). Every save and publish is
+// transaction (payment_terms_publish, migration 647). Every save and publish is
 // audit-logged. Nothing is ever deleted.
 // ============================================================================
 const TERMS_ = require('../lib/payments/terms');

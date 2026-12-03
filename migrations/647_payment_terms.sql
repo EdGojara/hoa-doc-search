@@ -1,5 +1,5 @@
 -- ============================================================================
--- 646_payment_terms.sql  (Ed Gojara 2026-12-03)
+-- 647_payment_terms.sql  (Ed Gojara 2026-12-03)
 -- ----------------------------------------------------------------------------
 -- Versioned Payment Terms and the homeowner's acceptance of them.
 --
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS payment_terms_versions (
     OR (status = 'published' AND published_at IS NOT NULL AND published_by IS NOT NULL AND effective_date IS NOT NULL AND retired_at IS NULL)
     OR (status = 'retired' AND retired_at IS NOT NULL AND retired_by IS NOT NULL))
 );
-COMMENT ON TABLE payment_terms_versions IS 'workpaper: Bedrock Payment Terms versions (migration 646). Kept forever; text frozen once out of draft; one published at a time; published only through payment_terms_publish() from the owner route.';
+COMMENT ON TABLE payment_terms_versions IS 'workpaper: Bedrock Payment Terms versions (migration 647). Kept forever; text frozen once out of draft; one published at a time; published only through payment_terms_publish() from the owner route.';
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_terms_versions_label ON payment_terms_versions (lower(btrim(version_label)));
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_terms_versions_one_published ON payment_terms_versions ((true)) WHERE status = 'published';
@@ -157,7 +157,7 @@ CREATE TABLE IF NOT EXISTS payment_terms_acceptances (
   CONSTRAINT payment_terms_acceptances_text_check CHECK (length(btrim(consent_text)) > 0 AND length(btrim(esign_consent_text)) > 0),
   CONSTRAINT payment_terms_acceptances_recorded_by_check CHECK (length(btrim(recorded_by)) > 0)
 );
-COMMENT ON TABLE payment_terms_acceptances IS 'association_record: append-only homeowner acceptances of the Payment Terms (one-time payment or AutoPay enrollment), with the consent and E-SIGN wording shown and the fee snapshot (migration 646).';
+COMMENT ON TABLE payment_terms_acceptances IS 'association_record: append-only homeowner acceptances of the Payment Terms (one-time payment or AutoPay enrollment), with the consent and E-SIGN wording shown and the fee snapshot (migration 647).';
 
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_terms_acceptances_group ON payment_terms_acceptances (payment_group_id) WHERE kind = 'one_time';
 CREATE INDEX IF NOT EXISTS idx_payment_terms_acceptances_property ON payment_terms_acceptances (property_id, accepted_at DESC);

@@ -1,5 +1,5 @@
 {
-  "migration": "646_payment_terms.sql",
+  "migration": "647_payment_terms.sql",
   "summary": "Ed Gojara 2026-12-03. Versioned Payment Terms and homeowner acceptance. (1) payment_terms_versions: every version kept forever (no deletes), text frozen once out of draft, status draft|published|retired, exactly one published at a time, published only through payment_terms_publish() called by the owner-only route. (2) payment_terms_acceptances: append-only (UPDATE, DELETE, TRUNCATE rejected) acceptance per one-time payment group or AutoPay enrollment, with the consent and E-SIGN wording shown, the version hash, and a fee schedule and quote snapshot; only the published version can be accepted. Nothing is seeded or published: homeowner online payment stays refused until the owner publishes a version. No existing row changes.",
   "requires": [
     "469_payments_safe_foundation.sql"

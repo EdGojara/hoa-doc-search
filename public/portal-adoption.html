@@ -1654,7 +1654,7 @@ async function loadTerms() {
     if (!r.ok) { $('termsSub').textContent = 'Could not load payment terms: ' + (r.j.error || r.status); return; }
     _termsDefaultEsign = r.j.default_esign_text || '';
     if (!$('termsEsign').value) $('termsEsign').value = _termsDefaultEsign;
-    if (r.j.available === false) { $('termsSub').textContent = 'Payment terms storage is not installed yet (migration 646). Homeowner online payment is refused until it is applied and a version is published.'; }
+    if (r.j.available === false) { $('termsSub').textContent = 'Payment terms storage is not installed yet (migration 647). Homeowner online payment is refused until it is applied and a version is published.'; }
     const tb = $('termsTable').querySelector('tbody'); tb.textContent = '';
     const vs = r.j.versions || [];
     if (!vs.length) { const tr = document.createElement('tr'); const td = document.createElement('td'); td.colSpan = 7; td.textContent = 'No versions yet. Nothing is published, so homeowner online payment is refused.'; tr.appendChild(td); tb.appendChild(tr); }
