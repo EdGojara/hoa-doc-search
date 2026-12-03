@@ -10,7 +10,7 @@
 //   - the owner's live $1 verification and staff tests work without terms
 //   - append-only / never-deleted / never-seeded, enforced in the migration
 //   - only the owner publishes (route), no fee amounts in the terms text
-// Pure: fakes for Supabase and Stripe. The terms text is the v3 DRAFT fixture;
+// Pure: fakes for Supabase and Stripe. The terms text is the v4 DRAFT fixture;
 // nothing is published anywhere.
 'use strict';
 const assert = require('assert');
@@ -120,7 +120,7 @@ async function quoteAndConfirm(sb, st, extra = {}, initiatedBy = 'homeowner_port
 }
 
 // ---------------------------------------------------------------- drafts
-t('the v3 draft parses: one-time consent, AutoPay consent (with the recurring sentence), stable hash', () => {
+t('the v4 draft parses: one-time consent, AutoPay consent (with the recurring sentence), stable hash', () => {
   const p = T.prepareDraft({ version_label: 'x', body: FX.TERMS_TEXT, esign_consent_text: T.DEFAULT_ESIGN_TEXT });
   assert.ok(p.ok, JSON.stringify(p));
   assert.match(p.draft.one_time_consent_text, /^By accepting these Payment Terms and Conditions and authorizing payment/);
@@ -142,7 +142,7 @@ t('drafts refuse fee amounts, editing marks, a missing Payment Consent section a
   assert.strictEqual(T.prepareDraft({ ...ok, esign_consent_text: '' }).error, 'esign_consent_required');
   assert.strictEqual(T.prepareDraft({ ...ok, version_label: '' }).error, 'version_label_required');
   assert.strictEqual(T.prepareDraft(null).ok, false);
-  assert.strictEqual(T.feeAmountIn(FX.TERMS_TEXT), null, 'the v3 draft has no fee amounts');
+  assert.strictEqual(T.feeAmountIn(FX.TERMS_TEXT), null, 'the v4 draft has no fee amounts');
   assert.strictEqual(T.feeAmountIn(T.DEFAULT_ESIGN_TEXT), null);
 });
 
