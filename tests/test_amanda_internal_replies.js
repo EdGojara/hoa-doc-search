@@ -147,6 +147,29 @@ function deps(o = {}) {
     assert.deepStrictEqual([r3.action, revisedAsked, d3.sent.length], ['review', false, 0]);   // a commitment is never revised into a send
   });
 
+  await check('send check: an answer that copies the template comments is read; a cut-off or garbled answer is retried once, then a gate error', async () => {
+    const good = '{"needs_reply": true,   // false for a thank-you\n "supported": true, // ok\n "no_commitments": true,\n "courteous": true,\n "responsive": true,\n "focused": true,\n "issues": []}';
+    assert.strictEqual(IR.parseCheck(good).ok, true);
+    const client = (answers) => { let n = 0; const seen = []; return { seen, messages: { create: async (a) => { seen.push(a); const t = answers[n++]; if (t instanceof Error) throw t; return { stop_reason: t === 'CUT' ? 'max_tokens' : 'end_turn', content: [{ type: 'text', text: t === 'CUT' ? '{"needs_reply": true, "supported": tr' : t }] }; } } }; };
+    const args = { inbound: inbound(), thread: 'x', draft: 'y'.repeat(9000), evidence: 'z'.repeat(15000), name: 'Kat' };
+    const c1 = client(['CUT', good]);
+    const r1 = await IR.sendCheck(args, { client: c1 });
+    assert.deepStrictEqual([r1.ok, c1.seen.length, !!r1.gate_error], [true, 2, false]);
+    assert.ok(c1.seen[0].max_tokens >= 1500, 'room for a long answer');
+    assert.ok(c1.seen[0].messages[0].content.includes('y'.repeat(9000)) && c1.seen[0].messages[0].content.includes('z'.repeat(15000)), 'a long reply and its records are checked whole');
+    const c2 = client(['CUT', new Error('overloaded')]);
+    const r2 = await IR.sendCheck(args, { client: c2 });
+    assert.deepStrictEqual([r2.ok, r2.gate_error, c2.seen.length], [false, true, 2]);
+  });
+
+  await check('a gate error is deferred to the teammate (retry), never sent and never queued for a person', async () => {
+    const held = { failed: [], queued: [] };
+    const heldReplies = { recordHeld: async (_s, a) => { held.failed.push(a.kind); return {}; }, queueForApproval: async () => { held.queued.push(1); return {}; }, closeHeld: async () => ({}) };
+    const d = deps({ sendCheck: async () => ({ ok: false, needs_reply: true, gate_error: true, issues: ['send check answer was not readable (cut off at the length limit)'] }), heldReplies });
+    const r = await IR.handleInternal({ supabase: fakeDb({ users: STAFF }), inbound: inbound(), draft, env: {}, deps: d });
+    assert.deepStrictEqual([r.action, d.sent.length, held.failed, held.queued.length], ['deferred', 0, ['failed'], 0]);
+  });
+
   if (failures) { console.log(`${failures} failed`); process.exit(1); }
   console.log('all passed');
 })();
