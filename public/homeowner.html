@@ -595,6 +595,7 @@ async function loadLot(cid,pid){
         ${bucketsHtml?`<div style="margin:4px 0 10px;padding:6px 10px;background:#f8fafc;border-radius:8px;">${bucketsHtml}</div>`:''}
         <div style="max-height:360px;overflow:auto;">${txRows||'<div class="empty">No transactions.</div>'}</div>
       </div>
+      <div class="card" id="hoAutopay" style="display:none;"></div>
       ${colls.length?`<div class="card" style="border-left:4px solid #b45309; background:#fffdf7;">
         <div class="sec-title">⚖️ Legal &amp; collections <span style="font-size:10.5px;color:#b45309;font-weight:700;letter-spacing:.02em;">· STAFF ONLY — never shown to the homeowner</span></div>
         ${colls.map(x=>`<div class="li">
@@ -686,6 +687,64 @@ async function loadLot(cid,pid){
     const el=document.querySelector('#recap .body');
     if(el){ el.textContent = j.recap || 'No recap available.'; el.classList.remove('spin'); }
   }).catch(()=>{ const el=document.querySelector('#recap .body'); if(el){el.textContent='Recap unavailable.';el.classList.remove('spin');} });
+  hoLoadAutopay(pid);
+}
+
+// AutoPay for THIS property (Ed 2026-12-03, terms 5.4 / 9.1 / 9.3): status,
+// schedule, the notices we sent, and the tool to record a cancellation the
+// homeowner asked for by email, phone, mail or in person. The time it was
+// RECEIVED decides the 3-business-day rule, not the time it was keyed in.
+async function hoLoadAutopay(pid){
+  const card=document.getElementById('hoAutopay'); if(!card) return;
+  let j; try{ const r=await fetch(API+'/autopay/'+encodeURIComponent(pid)); j=await r.json(); if(!r.ok) throw new Error(j.error||'failed'); }catch(_){ return; }
+  if(!window._ho || window._ho.propertyId!==pid) return;
+  const a=j.autopay; if(!a){ card.style.display='none'; return; }
+  const live=a.status==='active'||a.status==='paused';
+  const st={active:'background:#dcfce7;color:#166534',paused:'background:#fef3c7;color:#92400e',failed:'background:#fee2e2;color:#991b1b',cancelled:'background:#f1f5f9;color:#64748b',pending_setup:'background:#f1f5f9;color:#64748b'}[a.status]||'';
+  const sch=a.schedule_text?esc(a.schedule_text.frequency+', '+a.schedule_text.date):'';
+  const notices=(j.notices||[]).slice(0,8).map(n=>`<div class="li"><span class="t">${d10(n.sent_at||n.created_at)}</span> · ${esc(String(n.kind).replace(/_/g,' '))} <span class="t">${esc(n.status)}${n.error?' · '+esc(n.error):''}</span></div>`).join('');
+  const runs=(j.runs||[]).slice(0,8).map(x=>`<div class="li"><span class="t">${d10(x.attempted_at)}</span> · ${esc(String(x.outcome).replace(/_/g,' '))}${x.amount_cents!=null?' <span class="money">'+money(x.amount_cents)+'</span>':''}${x.detail?`<div class="t">${esc(x.detail)}</div>`:''}</div>`).join('');
+  card.innerHTML=`<div class="sec-title">🔁 AutoPay <span class="badge" style="${st}">${esc(String(a.status).replace(/_/g,' '))}</span></div>
+    <div style="font-size:13px;line-height:1.6;">
+      ${a.payer_name||a.payer_email?`<div>Authorized by ${esc(a.payer_name||'')} ${a.payer_email?'&lt;'+esc(a.payer_email)+'&gt;':''}</div>`:''}
+      ${sch?`<div>${sch}</div>`:''}
+      ${a.next_charge_at&&live?`<div>Next payment ${d10(a.next_charge_at)}${a.noticed_total_cents?' · noticed '+money(a.noticed_total_cents):''}</div>`:''}
+      ${a.max_amount_cents?`<div>Maximum ${money(a.max_amount_cents)}</div>`:''}
+      ${a.status_reason?`<div class="t">${esc(a.status_reason)}</div>`:''}
+      ${a.reauth_deadline?`<div class="t">Updated terms sent; pauses ${d10(a.reauth_deadline)} unless accepted</div>`:''}
+      ${a.cancelled_at?`<div class="t">Cancelled ${d10(a.cancelled_at)}${a.cancel_channel?' · '+esc(a.cancel_channel):''}${a.cancel_request_received_at?' · received '+esc(new Date(a.cancel_request_received_at).toLocaleString('en-US',{timeZone:'America/Chicago'}))+' Central':''}${a.cancel_recorded_by?' · recorded by '+esc(a.cancel_recorded_by):''}${a.cancellation_confirmed_at?' · confirmation sent':''}</div>`:''}
+    </div>
+    ${live?`<details style="margin-top:8px;"><summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#0B1D34;">Record a cancellation request</summary>
+      <div style="font-size:12px;margin-top:6px;display:grid;gap:6px;">
+        <label>Received <input type="datetime-local" id="apRecv"></label>
+        <label>How <select id="apChan"><option value="email">Email</option><option value="phone">Phone</option><option value="mail">Mail</option><option value="in_person">In person</option></select></label>
+        <label>Note <input type="text" id="apNote" maxlength="500" style="width:100%;"></label>
+        <button id="apCancelBtn" style="background:#b91c1c;color:#fff;border:none;border-radius:7px;padding:6px 12px;font-weight:700;cursor:pointer;justify-self:start;">Cancel AutoPay and email confirmation</button>
+        <div id="apCancelMsg" class="t"></div>
+      </div></details>`:''}
+    ${notices?`<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:12px;">Emails to the homeowner (${(j.notices||[]).length})</summary>${notices}</details>`:''}
+    ${runs?`<details style="margin-top:6px;"><summary style="cursor:pointer;font-size:12px;">Activity (${(j.runs||[]).length})</summary>${runs}</details>`:''}`;
+  card.style.display='block';
+  const btn=document.getElementById('apCancelBtn');
+  if(btn) btn.onclick=async()=>{
+    const msg=document.getElementById('apCancelMsg');
+    const recv=document.getElementById('apRecv').value;
+    if(!recv){ msg.textContent='Enter when the request was received.'; return; }
+    // datetime-local is the staff member's local clock; send a full ISO instant.
+    const receivedAt=new Date(recv).toISOString();
+    if(!confirm('Cancel AutoPay for this property now and email the homeowner a confirmation?')) return;
+    btn.disabled=true; msg.textContent='Saving…';
+    try{
+      const r=await hoWrite(API+'/autopay/'+encodeURIComponent(pid)+'/cancel-request',{method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({received_at:receivedAt,channel:document.getElementById('apChan').value,note:document.getElementById('apNote').value||null})});
+      const k=await r.json().catch(()=>({}));
+      if(!r.ok) throw new Error(hoErr(r,k,'Could not record the cancellation'));
+      alert('AutoPay cancelled.'+(k.timely===false?' The request was received less than 3 business days before the scheduled payment.':'')
+        +(k.charge_after_request?' A payment was taken after the request was received: review it for a refund.':'')
+        +(k.confirmation&&k.confirmation.action==='sent'?' Confirmation emailed.':' Confirmation email was not sent: '+((k.confirmation&&k.confirmation.action)||'unknown')+'.'));
+      hoLoadAutopay(pid);
+    }catch(e){ msg.textContent=e.message; btn.disabled=false; }
+  };
 }
 
 function hoDefineActions(){

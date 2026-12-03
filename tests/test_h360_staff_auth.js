@@ -125,6 +125,7 @@ const WRITES = [
   ['POST', '/interactions/L1/certified-number', { certified_tracking_number: '9589071052701234567890' }],
   ['POST', '/c1/mailing-address', { street: '9 Elm Rd', city: 'Dallas', state: 'TX', zip: '75201', reason: 'Owner called' }],
   ['POST', '/mailing-address-reviews/v1/verify', { reason: 'Envelope checked' }],
+  ['POST', '/autopay/a1/cancel-request', { received_at: '2026-12-01T15:00:00Z', channel: 'phone', note: 'Owner called' }],
 ];
 
 let passed = 0; let failed = 0;

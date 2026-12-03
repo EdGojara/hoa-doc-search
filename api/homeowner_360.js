@@ -1504,4 +1504,55 @@ router.post('/interactions/:id/certified-number', express.json(), async (req, re
   }
 });
 
+// -- AutoPay (Ed 2026-12-03, terms 5.4 / 9.1 / 9.3) ----------------------------
+// GET  /autopay/:propertyId                 the lot's AutoPay: status, schedule,
+//                                           authorization copy, notices sent, runs
+// POST /autopay/:propertyId/cancel-request  record a homeowner's cancellation
+//      { received_at, channel: email|phone|mail|in_person, note }
+// The request is recorded by the signed-in employee (never a name from the
+// body) with the time it was RECEIVED; AutoPay stops at once, the homeowner gets
+// the confirmation email, and the answer says whether it met the 3-business-day
+// rule and whether a payment was already taken after it was received.
+router.get('/autopay/:propertyId', async (req, res) => {
+  try {
+    const { staffViewForProperty } = require('../lib/payments/autopay');
+    const r = await staffViewForProperty(String(req.params.propertyId), { supabase });
+    if (!r.ok) return res.status(500).json({ error: safeErrorMessage(new Error(r.error)) });
+    res.json(r);
+  } catch (err) {
+    console.error('[homeowner360] autopay view failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+router.post('/autopay/:propertyId/cancel-request', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const actor = await requireStaffWrite(req, res, { alwaysEnforce: true }); if (!actor) return;
+    const b = req.body || {};
+    const propertyId = String(req.params.propertyId);
+    const { data: prop, error: pErr } = await supabase.from('properties').select('id, community_id').eq('id', propertyId).maybeSingle();
+    if (pErr) throw pErr;
+    if (!prop) return res.status(404).json({ error: 'no_property' });
+    try {
+      await recordAuditEvent(supabase, {
+        community_id: prop.community_id, actor_user_id: actor.id, actor_name: actor.name,
+        entity_type: 'property', entity_id: propertyId, action: 'autopay.cancellation_recorded',
+        previous_value: null, new_value: { received_at: b.received_at || null, channel: b.channel || null },
+        reason: String(b.note || `AutoPay cancellation request by ${b.channel || 'unknown channel'}`).slice(0, 1000), route: routeOf(req),
+      });
+    } catch (auditErr) {
+      console.error('[homeowner360] autopay cancellation audit failed, nothing changed:', auditErr.message);
+      return auditFailed(res);
+    }
+    const { recordStaffCancellation } = require('../lib/payments/autopay');
+    const r = await recordStaffCancellation({ propertyId, receivedAt: b.received_at, channel: String(b.channel || ''), recordedBy: actor.email || actor.name, note: b.note || null },
+      { supabase, stripeLib: require('../lib/payments/stripe') });
+    if (!r.ok) return res.status(r.status || 500).json({ error: r.error, detail: r.hint });
+    res.json(r);
+  } catch (err) {
+    console.error('[homeowner360] autopay cancellation failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 module.exports = { router, requireStaffWrite, assembleHomeowner, assembleLot, contactLots, searchHomeowners, ownedProperties, lotRecapFacts, _test: { assembleHomeowner, assembleLot, requireStaffWrite, h360AuthMode, lotRecapFacts, LOT_RECAP_SYSTEM } };

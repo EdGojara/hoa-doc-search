@@ -4538,7 +4538,7 @@ router.get('/autopay', async (req, res) => {
     if (!roleCheck) return;
     const scoped = await resolveScopedProperty(req, supabase, roleCheck.user);
     if (!scoped.property) return res.json({ autopay: null });
-    const { statusForProperty } = require('../lib/payments/autopay');
+    const { statusForProperty, scheduleOptions } = require('../lib/payments/autopay');
     const AI = require('../lib/payments/assessment_intent');
     const autopay = await statusForProperty(scoped.property.id);
     // Account at legal (Ed 2026-11-22): no enrollment, and an existing
@@ -4554,17 +4554,34 @@ router.get('/autopay', async (req, res) => {
     // What the enrollment screen shows BEFORE the homeowner authorises: the fee
     // schedule and the recurring-payment disclosure, decided by the server.
     let enrollment = { available: false, reason: 'Automatic payments are not available yet. Please use Pay now.' };
-    if (!autopay || autopay.status === 'pending_setup') {
+    let manage = null;
+    const property = { id: scoped.property.id, street_address: scoped.property.street_address || null };
+    // Enrollment is offered when there is none, an unfinished one, or one that
+    // stopped (status failed: a new authorization with a working method).
+    if (!autopay || autopay.status === 'pending_setup' || autopay.status === 'failed') {
       const t = await AI.autopayEnrollmentTerms(intentDeps(), { propertyId: scoped.property.id });
       if (t.ok && AI.autopayAllowedFor(t.pr.community)) {
-        enrollment = { available: true, terms: t.terms, association_name: t.pr.community.hoa_legal_name || t.pr.community.name };
+        const options = await scheduleOptions(intentDeps(), { communityId: t.pr.community.id, propertyId: scoped.property.id });
+        enrollment = options.available
+          ? { available: true, terms: t.terms, options, association_name: t.pr.community.hoa_legal_name || t.pr.community.name }
+          : { available: false, reason: options.reason };
       } else if (!t.ok && AI.autopayChargesEnabled()) {
         enrollment = { available: false, reason: t.hint || 'Automatic payments are not available for this account.' };
       }
-    } else if (autopay && autopay.status !== 'pending_setup') {
+    } else {
       enrollment = { available: false, reason: 'Automatic payments are already set up.' };
+      // Active or paused: the current terms and schedule choices, to change the
+      // schedule or maximum, or accept updated terms (renewed authorization).
+      if (autopay.status === 'active' || autopay.status === 'paused') {
+        const t = await AI.autopayEnrollmentTerms(intentDeps(), { propertyId: scoped.property.id });
+        if (t.ok && AI.autopayAllowedFor(t.pr.community)) {
+          const options = await scheduleOptions(intentDeps(), { communityId: t.pr.community.id, propertyId: scoped.property.id });
+          manage = { terms: t.terms, options, association_name: t.pr.community.hoa_legal_name || t.pr.community.name,
+            terms_current: autopay.authorized_terms_version === t.terms.version };
+        }
+      }
     }
-    res.json({ ok: true, autopay, enrollment });
+    res.json({ ok: true, autopay, enrollment, manage, property });
   } catch (err) {
     console.error('[portal] autopay status failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
@@ -4690,7 +4707,10 @@ router.post('/autopay/begin', express.json({ limit: '16kb' }), async (req, res) 
       propertyId: scoped.property.id,
       payer: { name: roleCheck.user.full_name, email: roleCheck.user.email },
       maxAmountCents: Number(b.max_amount_cents) > 0 ? Math.round(Number(b.max_amount_cents)) : null,
-      frequency: ['on_due_date', 'monthly', 'quarterly', 'annually'].includes(b.frequency) ? b.frequency : 'on_due_date',
+      frequency: String(b.frequency || ''),
+      chargeDay: b.charge_day === 'due_date' ? 'due_date' : Number(b.charge_day),
+      // The SEPARATE recurring authorization checkbox (terms: Payment Consent).
+      recurringAuthorized: b.recurring_authorized === true,
       acceptedTermsVersion: String(b.accepted_terms_version || ''),
       // Never from the client: where Stripe sends the homeowner back.
       successUrl: `${origin}/portal?autopay=1&session_id={CHECKOUT_SESSION_ID}`,
@@ -4737,6 +4757,41 @@ router.post('/autopay/complete', express.json({ limit: '8kb' }), async (req, res
   }
 });
 
+// Renewed authorization / change of schedule or maximum (terms 11.2). Same
+// paying-homeowner gates as enrollment; the property comes from the cookie.
+router.post('/autopay/reauthorize', express.json({ limit: '8kb' }), async (req, res) => {
+  try {
+    const roleCheck = await assertOwnerLikeRole(req, res);
+    if (!roleCheck) return;
+    const scoped = await resolveScopedProperty(req, supabase, roleCheck.user);
+    if (!scoped.property) return res.status(404).json({ error: 'no_property' });
+    const { authorizeHomeownerPayment } = require('../lib/payments/homeowner_checkout');
+    const auth = authorizeHomeownerPayment({ user: roleCheck.user, mimic: roleCheck.mimic, scoped, requestedPropertyId: scoped.property.id });
+    if (!auth.ok) return res.status(auth.status).json({ error: auth.error, detail: auth.detail });
+    const LH = require('../lib/payments/legal_hold');
+    const lh = await LH.legalHoldFor(supabase, scoped.property.id);
+    if (!lh.ok) return res.status(503).json({ error: 'legal_status_unavailable' });
+    if (lh.hold) { const rf = LH.legalHoldRefusal(lh.hold); return res.status(rf.status).json({ error: rf.error, hint: rf.hint, legal_hold: rf.legal_hold }); }
+    const b = req.body || {};
+    const { reauthorize } = require('../lib/payments/autopay');
+    const r = await reauthorize({
+      propertyId: scoped.property.id,
+      acceptedTermsVersion: String(b.accepted_terms_version || ''),
+      recurringAuthorized: b.recurring_authorized === true,
+      frequency: String(b.frequency || ''),
+      chargeDay: b.charge_day === 'due_date' ? 'due_date' : Number(b.charge_day),
+      maxAmountCents: Number(b.max_amount_cents) > 0 ? Math.round(Number(b.max_amount_cents)) : null,
+      authorizedIp: String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim() || null,
+    }, intentDeps());
+    if (!r.ok) return res.status(r.status || 500).json({ error: r.error, hint: r.hint, terms: r.terms });
+    const { statusForProperty } = require('../lib/payments/autopay');
+    res.json({ ok: true, autopay: await statusForProperty(scoped.property.id) });
+  } catch (err) {
+    console.error('[portal] autopay reauthorize failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 router.post('/autopay/cancel', express.json({ limit: '8kb' }), async (req, res) => {
   try {
     const roleCheck = await assertOwnerLikeRole(req, res);
@@ -4744,13 +4799,20 @@ router.post('/autopay/cancel', express.json({ limit: '8kb' }), async (req, res) 
     const scoped = await resolveScopedProperty(req, supabase, roleCheck.user);
     if (!scoped.property) return res.status(404).json({ error: 'no_property' });
 
+    // The page names the property it is cancelling; refuse if that is not the
+    // caller's scoped property (an owner of two lots must cancel the one shown).
+    const b = req.body || {};
+    if (b.property_id && String(b.property_id) !== String(scoped.property.id)) {
+      return res.status(409).json({ error: 'property_mismatch', hint: 'Please reload the page and try again.' });
+    }
     const { statusForProperty, cancel } = require('../lib/payments/autopay');
     const existing = await statusForProperty(scoped.property.id);
     if (!existing) return res.json({ ok: true, already: true });
 
-    const r = await cancel({ autopayId: existing.id, by: 'homeowner', reason: (req.body || {}).reason || null });
+    const r = await cancel({ autopayId: existing.id, by: 'homeowner', channel: 'portal', reason: b.reason ? String(b.reason).slice(0, 500) : null }, intentDeps());
     if (!r.ok) return res.status(500).json({ error: r.error });
-    res.json({ ok: true });
+    res.json({ ok: true, property: { id: scoped.property.id, street_address: scoped.property.street_address || null },
+      in_flight: r.in_flight || null, confirmation: r.confirmation || null });
   } catch (err) {
     console.error('[portal] autopay cancel failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });

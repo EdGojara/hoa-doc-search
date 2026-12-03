@@ -443,6 +443,7 @@ const CHECKS = [
   'tests/test_voices_routes.js',          // /api/voices/tts-sample is not captured by the /:persona picker route   // the Canon governs renders: one approved look, approved ElevenLabs voice, no fallbacks
   'tests/test_payment_foundation.js',
   'tests/test_autopay_intent.js',         // autopay on the one-time path: platform enrollment, off-session destination charge, notice fee+total, switch, in-flight
+  'tests/test_autopay_compliance.js',     // AutoPay terms: schedule, 10-day notice, 3 business days, Nacha retries, 21-day changed terms, staff cancellation, ownership, emails
   'tests/test_payment_fees_v2.js',       // per-method fee schedule: percent + fixed, min/max, debit vs credit, legacy read, disclosure, owner preview
   'tests/test_payment_method_switch.js', // per-method on/off (cards fail-closed), disclosures, apply-to-all associations
   'tests/test_payment_quote.js',          // funding-aware fees: credit-only surcharge cap, server-side confirm, PI webhook settlement
