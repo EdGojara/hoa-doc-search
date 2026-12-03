@@ -37,7 +37,7 @@ const codes = (t) => W.scanExternalDisclosure(t).map((x) => x.code);
       ['Stripe charges us 2.9% plus 30 cents per transaction, so the fee covers that.', 'processor_pricing'],
       ["Stripe's fees are 2.9% + 30c on every card payment.", 'processor_pricing'],
       ['We pay Stripe a percentage of each payment.', 'processor_pricing'],
-      ['Our margin on the convenience fee is very small.', 'margin_or_internal_cost'],
+      ['Our margin on the payment service fee is very small.', 'margin_or_internal_cost'],
       ['Honestly it costs us more than we charge.', 'margin_or_internal_cost'],
       ["Unfortunately our system can't split a payment between two accounts yet.", 'system_limitation'],
       ['There is a bug in the portal that shows the wrong balance.', 'system_limitation'],
@@ -56,7 +56,7 @@ const codes = (t) => W.scanExternalDisclosure(t).map((x) => x.code);
   await check('routine homeowner, board and vendor language is NOT flagged (low false positives)', () => {
     for (const t of [
       'You can pay online through Stripe at no cost to you.',
-      'A 3% convenience fee applies to card payments, which are processed securely by Stripe.',
+      'A 3% payment service fee applies to card payments, which are processed securely by Stripe.',
       'Bank transfers through Stripe with no fees are also available.',
       'We will restripe the parking lot; the stripe cost is in the proposal.',
       'The developer is still building Section 4 and the amenity center is not built yet.',

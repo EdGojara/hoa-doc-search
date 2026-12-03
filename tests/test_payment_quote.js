@@ -110,11 +110,11 @@ const base = { propertyId: P1, initiatedBy: 'homeowner_portal', acceptedTermsVer
 // ---------------------------------------------------------------- fee rules
 const cfg = (o = {}) => ({ ...FEES, ...o });
 const cardsAt = (bps) => ({ ...FEES_ON, credit_card: { ...FEES_ON.credit_card, percent_bps: bps }, debit_card: { ...FEES_ON.debit_card, percent_bps: bps } });
-t('card: processing fee = round(amount * card_fee_bps / 10000), same for credit, debit, prepaid, unknown', () => {
+t('card: payment service fee = round(amount * card_fee_bps / 10000), same for credit, debit, prepaid, unknown', () => {
   for (const funding of ['credit', 'debit', 'prepaid', 'unknown']) {
     const f = FQ.computeFee({ assessmentCents: 25000, config: cfg(), methodKind: 'card', funding });
     assert.strictEqual(f.fee_cents, 875, funding); assert.strictEqual(f.fee_kind, 'card_fee');
-    assert.match(f.fee_label, /^Processing fee \((credit|debit or prepaid) card\)$/); assert.match(f.disclosure, /A \$8\.75 processing fee is added to this (credit|debit or prepaid) card payment\./);
+    assert.match(f.fee_label, /^Payment service fee \((credit|debit or prepaid) card\)$/); assert.match(f.disclosure, /A \$8\.75 payment service fee is added to this (credit|debit or prepaid) card payment\./);
   }
   assert.strictEqual(FQ.computeFee({ assessmentCents: 71900, config: cfg(), methodKind: 'card', funding: 'credit' }).fee_cents, 2517);
   assert.strictEqual(FQ.computeFee({ assessmentCents: 150000, config: cfg(), methodKind: 'card', funding: 'debit' }).fee_cents, 5250);
@@ -133,8 +133,8 @@ t('bank account (ACH): $2.95 up to and including $350, $5.95 above, on the payme
     const f = FQ.computeFee({ assessmentCents: amt, config: cfg(), methodKind: 'us_bank_account' });
     assert.strictEqual(f.fee_cents, fee, `ACH fee on ${amt}`); assert.strictEqual(f.fee_kind, 'ach_fee');
   }
-  assert.match(FQ.computeFee({ assessmentCents: 2500, config: cfg(), methodKind: 'us_bank_account' }).disclosure, /\$2\.95 processing fee/);
-  assert.match(FQ.computeFee({ assessmentCents: 150000, config: cfg(), methodKind: 'us_bank_account' }).disclosure, /\$5\.95 processing fee/);
+  assert.match(FQ.computeFee({ assessmentCents: 2500, config: cfg(), methodKind: 'us_bank_account' }).disclosure, /\$2\.95 payment service fee/);
+  assert.match(FQ.computeFee({ assessmentCents: 150000, config: cfg(), methodKind: 'us_bank_account' }).disclosure, /\$5\.95 payment service fee/);
   assert.strictEqual(FQ.feeScheduleLines(cfg()).ach, 'Bank account: $2.95 up to and including $350.00; $5.95 above $350.00');
   // One flat fee when no tier is set; threshold and above must come together.
   assert.strictEqual(FQ.computeFee({ assessmentCents: 150000, config: { ...cfg(), ach_tier_threshold_cents: null, ach_fee_above_cents: null }, methodKind: 'us_bank_account' }).fee_cents, 295);
@@ -154,9 +154,13 @@ t('missing or malformed fee config refuses (never a default fee)', async () => {
   }
   const sb = world({ fees: null }); const st = fakeStripe();
   const q = await AI.quoteAssessmentPayment(deps(sb, st), { ...base, paymentMethodId: 'pm_credit_visa' });
-  assert.strictEqual(q.error, 'payment_fees_not_configured'); assert.match(q.hint, /not available/);
+  assert.strictEqual(q.error, 'online_payments_not_enabled'); assert.match(q.hint, /not available/);
+  const vq = await AI.quoteAssessmentPayment(deps(sb, st), { ...base, initiatedBy: 'live_verification', paymentMethodId: 'pm_credit_visa' });
+  assert.strictEqual(vq.error, 'payment_fees_not_configured'); assert.match(vq.hint, /not available/);
   const s = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
-  assert.strictEqual(s.error, 'payment_fees_not_configured');
+  assert.strictEqual(s.error, 'online_payments_not_enabled'); // association gate first (financial_access)
+  const v = await AI.setupAssessmentPayment(deps(sb, st), { ...base, initiatedBy: 'live_verification', env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
+  assert.strictEqual(v.error, 'payment_fees_not_configured'); assert.match(v.hint, /not available/);
   assert.strictEqual(sb._db.payments.length + st.created.length, 0);
 });
 
@@ -224,7 +228,7 @@ t('confirm: writes assessment + fee rows, then a destination-charge PI for the s
   assert.strictEqual(pi.metadata.payment_group_id, r.group_id); assert.strictEqual(pi.metadata.product_type, 'assessment_payment');
   assert.strictEqual(pi.metadata.payment_flow, 'payment_element'); assert.strictEqual(pi.metadata.tenure_id, TEN);
   assert.strictEqual(pi.metadata.trusted_account_number, 'T-TEST-1'); assert.strictEqual(pi.metadata.initiated_by, 'homeowner_portal');
-  assert.match(pi.description, /Processing fee \(credit card\) \$8\.75/);
+  assert.match(pi.description, /Payment service fee \(credit card\) \$8\.75/);
 });
 t('confirm: no fee row when the fee is zero', async () => {
   const sb = world({ fees: cardsAt(0) }); const st = fakeStripe();
@@ -448,7 +452,7 @@ t('legal hold: status lookup failure refuses payment (fail closed)', async () =>
 const ED = { version: 2, ach: { enabled: true, percent_bps: 100, fixed_cents: 195, min_cents: 299, max_cents: 1195 },
   credit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null },
   debit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null } };
-const CARDS_OFF = 'Card payments are not available yet. Please pay by bank account.';
+const CARDS_OFF = 'Card payments are not accepted. Please pay by bank account.';
 t('cards off: setup offers only the bank account and discloses only its fee', async () => {
   const sb = world({ fees: ED }); const st = fakeStripe();
   const s = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
@@ -506,8 +510,14 @@ t('legacy config (no enabled field: v1, and v2 saved before the switch): ACH wor
 });
 t('every method off: setup refuses (nothing to offer)', async () => {
   const sb = world({ fees: { ...ED, ach: { ...ED.ach, enabled: false } } }); const st = fakeStripe();
+  // A homeowner is stopped at the association gate (no Pay button, no Pay page; financial_access).
   const s = await AI.setupAssessmentPayment(deps(sb, st), { ...base, env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
-  assert.strictEqual(s.error, 'no_payment_methods_enabled'); assert.strictEqual(s.status, 409);
+  assert.strictEqual(s.error, 'online_payments_not_enabled'); assert.strictEqual(s.status, 403);
+  assert.ok(!/yet/.test(s.hint));
+  // The owner's live verification skips that gate and still meets the fee-layer refusal.
+  const v = await AI.setupAssessmentPayment(deps(sb, st), { ...base, initiatedBy: 'live_verification', env: { STRIPE_PUBLISHABLE_KEY: 'pk_live_x' } });
+  assert.strictEqual(v.error, 'no_payment_methods_enabled'); assert.strictEqual(v.status, 409);
+  assert.strictEqual(sb._db.payments.length + st.created.length, 0);
 });
 t('staff test Checkout: card refused while cards are off; ACH still allowed', async () => {
   const core = require('../lib/payments/assessment_checkout');

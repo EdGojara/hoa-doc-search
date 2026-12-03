@@ -24,7 +24,16 @@ check('a half stamp (no verified_by) is not verification', !d({ balance: { statu
 check('verified balances, payments not switched on: balance yes, Pay no', (() => { const r = d({ balance: { status: 'live' }, homeowner_financials: verified }); return r.balance && !r.payments; })());
 check('payments switched on but Stripe onboarding not enabled: no Pay', !d({ balance: { status: 'live' }, homeowner_financials: { ...verified, payments: true } }, { stripe_onboarding_status: 'in_progress' }).payments);
 check('payments switched on, no connected account: no Pay', !d({ balance: { status: 'live' }, homeowner_financials: { ...verified, payments: true } }, { stripe_connected_account_id: null }).payments);
-check('everything explicit: balance and Pay', (() => { const r = d({ balance: { status: 'live' }, homeowner_financials: { ...verified, payments: true } }); return r.balance && r.payments; })());
+// Ed's schedule (v2): bank account on, cards off.
+const FEES_ACH_ONLY = { version: 2, ach: { enabled: true, percent_bps: 100, fixed_cents: 195, min_cents: 299, max_cents: 1195 }, credit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null }, debit_card: { enabled: false, percent_bps: 375, fixed_cents: 0, min_cents: null, max_cents: null } };
+const ALL_OFF = { ...FEES_ACH_ONLY, ach: { ...FEES_ACH_ONLY.ach, enabled: false } };
+const ON = { balance: { status: 'live' }, homeowner_financials: { ...verified, payments: true } };
+check('everything explicit: balance and Pay', (() => { const r = d({ ...ON, payment_fees: FEES_ACH_ONLY }); return r.balance && r.payments; })());
+check('bank account on, cards off: Pay (online payment is available)', (() => { const r = d({ ...ON, payment_fees: FEES_ACH_ONLY }); return r.payments === true && r.reason === 'enabled'; })());
+check('every method off: no Pay, balance still shown', (() => { const r = d({ ...ON, payment_fees: ALL_OFF }); return r.balance && !r.payments && r.reason === 'no_payment_methods'; })());
+check('no valid fee schedule: no Pay', (() => { const r = d(ON); return r.balance && !r.payments && r.reason === 'payment_fees_not_configured'; })());
+check('homeowner "not available" copy never promises a future launch (no "yet")', ['public/portal-account.html', 'public/portal-balance.html', 'lib/portal/financial_access.js', 'lib/payments/fee_quote.js', 'lib/payments/terms.js', 'lib/payments/assessment_checkout.js', 'lib/payments/autopay.js', 'api/portal.js']
+  .every((f) => !/payments?[^'"`<]{0,30}not available[^'"`<]{0,40}yet/i.test(src(f))));
 check('payments must be literally true (a string is not a switch)', !d({ balance: { status: 'live' }, homeowner_financials: { ...verified, payments: 'yes' } }).payments);
 check('the demo community keeps its sample balance', FA.decideFinancialAccess({ is_demo: true, stripe_connected_account_id: 'acct_demo' }).balance);
 
@@ -93,7 +102,7 @@ console.log('lookup');
     && portal.lastIndexOf("error: 'balance_not_available'") > portal.indexOf("router.get('/transactions'"));
   const ck = src('lib/payments/assessment_checkout.js');
   check('every assessment payment (portal Pay, autopay, checkout) is refused server-side unless payments are allowed', ck.includes("return { ok: false, status: 403, error: 'online_payments_not_enabled'")
-    && ck.indexOf("error: 'online_payments_not_enabled'") < ck.indexOf('const amount = liveVerification'));
+    && ck.indexOf("error: 'online_payments_not_enabled'") < ck.indexOf('let amount = liveVerification'));
   // Only the demo payment-sandbox lot and the owner's live $1 verification
   // (owner-only route, fixed $1.00, refunded automatically; Ed 2026-11-27) skip
   // the association switch. The verification is keyed on the server-set initiator only.

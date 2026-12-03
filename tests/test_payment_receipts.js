@@ -118,7 +118,7 @@ const sample = (kind, over = {}) => renderPaymentNotice({ kind, confirmationNumb
 t('receipt: every required fact, fee on its own line, total = applied + fee', () => {
   const m = sample('receipt');
   for (const part of ['BP-7K3M-9QXA', 'Waterview Estates Owners Association, Inc.', '5127 Waterview Meadow Dr', 'Amount applied to your account: $1,425.00',
-    'Processing fee (not applied to your account): $42.86', 'Total charged: $1,467.86', 'Payment method: Visa ending 4242', 'Date paid: December 1, 2026']) {
+    'Payment service fee (not applied to your account): $42.86', 'Total charged: $1,467.86', 'Payment method: Visa ending 4242', 'Date paid: December 1, 2026']) {
     assert.ok(m.text.includes(part), `missing "${part}"`);
   }
   assert.strictEqual(m.total_cents, 146786);
@@ -135,7 +135,7 @@ t('receipt: shows the submission date next to the date paid (ACH submitted Frida
 });
 t('receipt: no fee shows $0.00, never hides the line', () => {
   const m = sample('receipt', { feeCents: 0, methodType: 'us_bank_account', methodDisplay: 'STRIPE TEST BANK ending 6789' });
-  assert.ok(m.text.includes('Processing fee (not applied to your account): $0.00'));
+  assert.ok(m.text.includes('Payment service fee (not applied to your account): $0.00'));
   assert.ok(m.text.includes('Total charged: $1,425.00'));
   assert.ok(m.text.includes('Payment method: Bank account ending 6789'));
 });

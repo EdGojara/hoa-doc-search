@@ -25,7 +25,7 @@ const t = (name, fn) => results.push((async () => {
 const R = (percent_bps, fixed_cents = 0, min_cents = null, max_cents = null, extra = {}) => ({ percent_bps, fixed_cents, min_cents, max_cents, ...extra });
 // Ed's approved schedule (2026-12-03), as the owner screen sends it.
 const ED = { version: 2, ach: R(100, 195, 299, 1195, { enabled: true }), credit_card: R(375, 0, null, null, { enabled: false }), debit_card: R(375, 0, null, null, { enabled: false }) };
-const CARDS_OFF = 'Card payments are not available yet. Please pay by bank account.';
+const CARDS_OFF = 'Card payments are not accepted. Please pay by bank account.';
 
 // ---------------------------------------------------------------- defaults + validation
 t('enabled absent: ACH on, cards off (a config saved before the switch keeps ACH working)', () => {
@@ -96,7 +96,7 @@ t('autopay terms list only enabled methods (same lines as the Pay page)', () => 
   const AI = require('../lib/payments/assessment_intent');
   const terms = AI.autopayTerms(FQ.validateFeeConfig(ED).config, { associationName: 'Test Association' });
   assert.deepStrictEqual(terms.fee_schedule.list, ['Bank account: 1% + $1.95 (minimum $2.99, maximum $11.95)']);
-  assert.ok(terms.disclosure.some((l) => /Today's schedule: Bank account: 1% \+ \$1\.95 \(minimum \$2\.99, maximum \$11\.95\)\./.test(l)));
+  assert.ok(terms.disclosure.some((l) => /Current fee schedule: Bank account: 1% \+ \$1\.95 \(minimum \$2\.99, maximum \$11\.95\)\./.test(l)));
   assert.ok(!terms.disclosure.join(' ').includes('Credit card'));
 });
 t('owner preview: rows carry enabled; card warnings only for methods that are on', () => {

@@ -153,7 +153,7 @@ t('no published version: homeowner setup and confirm refuse; nothing written, no
     const st = fakeStripe(w);
     const s = await AI.setupAssessmentPayment(deps(w, st), { ...HOME, env: PK_LIVE });
     assert.strictEqual(s.ok, false); assert.strictEqual(s.error, 'payment_terms_not_published'); assert.strictEqual(s.status, 409);
-    assert.match(s.hint, /not available yet/);
+    assert.match(s.hint, /not available/); assert.ok(!/yet/.test(s.hint), 'never suggests a future launch');
     const q = await AI.quoteAssessmentPayment(deps(w, st), { ...HOME, paymentMethodId: 'pm_bank_ach' });
     const c = await AI.confirmAssessmentPayment(deps(w, st), { ...HOME, paymentMethodId: 'pm_bank_ach', quoteToken: q.quote_token, acceptedTermsVersionId: FX.TERMS_ID });
     assert.strictEqual(c.error, 'payment_terms_not_published');

@@ -577,11 +577,11 @@ function renderPay(d) {
   if (p.online) {
     html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2>'
       + (p.pay_url
-        ? '<p>Pay securely online. You see the amount, any processing fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>'
+        ? '<p>Pay securely online. You see the amount, any payment service fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>'
         : '<p>There is nothing due right now.</p>')
       + '</div>' + instructionsCard(p.instructions, 'Or pay by mail');
   } else {
-    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2><p id="noOnlinePay">Online payment is not available for this association yet. You can pay by check as shown below.</p></div>'
+    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2><p id="noOnlinePay">Online payment is not available for this association. You can pay by check as shown below.</p></div>'
       + instructionsCard(p.instructions, 'Pay by mail');
   }
   $('paySlot').innerHTML = html;
