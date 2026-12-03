@@ -1312,6 +1312,41 @@ When a request touches both layers (e.g., "build a violation letter
 generator") — the engineering rules in this file govern the code; the
 memory + GLOBAL_RULES govern the artifact's content.
 
+## Disclosure discipline (Ed 2026-12-03, permanent, platform-wide)
+
+Ed: "Accuracy and transparency do not require us to disclose every internal operational detail."
+For anything that reaches someone OUTSIDE Bedrock (homeowners, boards, vendors, banks, title
+companies, partners), AI-drafted or static:
+
+- Include legally required disclosures and information material to the recipient's rights,
+  obligations and decisions.
+- Keep internal findings, control weaknesses, development issues, accounting investigations and
+  operational procedures in internal records unless disclosure is required or materially relevant.
+- No unnecessary disclaimers, speculative risks or descriptions of internal system limitations
+  ("our system can't", "not built yet", "apply migration N", "prior system").
+- Never disclose Bedrock's margins, Stripe pricing, internal cost structure or proprietary processes
+  unless required.
+- No new contractual obligations or guarantees beyond what the law requires or Ed approved.
+- Questionable disclosure decisions go to Ed; never expand external disclosures on your own.
+- This never authorizes concealing material information, misstating facts or omitting a required
+  disclosure. Statutory wording (GLOBAL_RULES, §209) is unchanged.
+
+Internal mail to staff and teammates keeps full detail.
+
+**Where it lives (one definition):** `lib/ai/customer_writing_standard.js`
+`EXTERNAL_DISCLOSURE_STANDARD` (the drafter rule) and `scanExternalDisclosure()` (the deterministic
+flag). `CUSTOMER_WRITING_STANDARD` carries the rule (Claire voice, board portal, partner portal);
+server.js GLOBAL_RULES carries it (askEd, /draft, ACC review); every other external drafter includes
+the constant (draft_reply, persona_reply, emma_reply, compose_draft, community/amanda_reply,
+team/persona_configs, team/external_reply, enforcement/drv_reply, amanda/email_console). The flag holds,
+never rewrites: `screenCorrespondence(..., { external: true })` adds `disclosure_*` reasons (the
+standing-authority send gate holds the reply for a person), draft_reply raises a hard-flag warning,
+external_reply records the reasons on the Draft Queue row. Client reports keep their own scan
+(`lib/statements/status.js`, Ed 2026-12-02 content standard). **ENFORCED**:
+`tests/test_disclosure_discipline.js` (in `npm test`) fails if a drafter drops the standard or the
+flag over-fires on routine copy. A new external drafter must include `EXTERNAL_DISCLOSURE_STANDARD`
+and be added to that test's list.
+
 ---
 
 ## Execution and efficiency policy (Ed 2026-11-01, standing)
