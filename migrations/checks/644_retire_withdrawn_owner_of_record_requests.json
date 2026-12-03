@@ -1,0 +1,67 @@
+{
+  "migration": "644_retire_withdrawn_owner_of_record_requests.sql",
+  "summary": "Reconcile duplicate owner-of-record correction requests (Ed 2026-12-02: \"so I don't approve the same correction twice\"). Adds owner_authorization_retire_owner_of_record() (SECURITY DEFINER, service_role only): an open request whose correction or set is no longer proposed moves requested -> revoked through the 596 guard's own transition, with the reason in execution.retired and one authorization_events 'revoked' row. A trigger on owner_of_record_corrections and owner_of_record_correction_sets retires the open requests of a proposal when it is withdrawn or applied. Backfill: requests already open for a withdrawn or applied proposal are retired once (updated in place, no rows added).",
+  "requires": [
+    "596_delegated_authority.sql",
+    "597_channel_independent_authorization.sql",
+    "626_owner_of_record_corrections.sql",
+    "630_owner_of_record_correction_sets.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the owner-of-record correction and set tables exist (626, 630)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('owner_of_record_corrections', 'owner_of_record_correction_sets', 'owner_authorizations', 'authorization_events')",
+      "expect": 4
+    },
+    {
+      "name": "the owner authorization guard allows requested -> revoked (596)",
+      "sql": "SELECT (position('''revoked''' IN pg_get_functiondef('owner_authorizations_guard()'::regprocedure)) > 0)::int",
+      "expect": 1
+    },
+    {
+      "name": "the retire function does not exist yet",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname IN ('owner_authorization_retire_owner_of_record', 'owner_of_record_retire_open_requests')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "New function owner_authorization_retire_owner_of_record(uuid, text, boolean), service_role only.",
+    "New trigger function owner_of_record_retire_open_requests() and its AFTER UPDATE OF status triggers on owner_of_record_corrections and owner_of_record_correction_sets.",
+    "Backfill: open owner_of_record_corrections requests whose correction or set is withdrawn or applied (or whose set has a member that is) move to revoked with execution.retired; no rows are added or deleted."
+  ],
+  "objects": {
+    "added": [
+      "function:owner_authorization_retire_owner_of_record",
+      "function:owner_of_record_retire_open_requests",
+      "trigger:owner_of_record_correction_sets.trg_oor_sets_retire_requests",
+      "trigger:owner_of_record_corrections.trg_oor_corrections_retire_requests"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": { "owner_authorizations": 0, "authorization_events": 0 },
+  "protected": [
+    { "table": "owner_of_record_corrections", "order_by": "id" },
+    { "table": "owner_of_record_correction_sets", "order_by": "id" },
+    { "table": "authorization_events", "order_by": "id" }
+  ],
+  "verify": [
+    {
+      "name": "no open owner-of-record request names a proposal that is no longer proposed",
+      "sql": "SELECT count(*)::int FROM owner_authorizations a WHERE a.scope = 'owner_of_record_corrections' AND a.status = 'requested' AND jsonb_typeof(a.items) = 'array' AND ((a.items->0 ? 'correction_id' AND EXISTS (SELECT 1 FROM owner_of_record_corrections c WHERE c.id::text = a.items->0->>'correction_id' AND c.status <> 'proposed')) OR (a.items->0 ? 'set_id' AND (EXISTS (SELECT 1 FROM owner_of_record_correction_sets s WHERE s.id::text = a.items->0->>'set_id' AND s.status <> 'proposed') OR EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(a.items->0->'members', '[]'::jsonb)) m JOIN owner_of_record_corrections c ON c.id::text = m->>'correction_id' WHERE c.status <> 'proposed'))))",
+      "expect": 0
+    },
+    {
+      "name": "every request this migration retired records why",
+      "sql": "SELECT count(*)::int FROM owner_authorizations WHERE scope = 'owner_of_record_corrections' AND status = 'revoked' AND execution ? 'retired' AND length(coalesce(execution->'retired'->>'reason', '')) < 20",
+      "expect": 0
+    },
+    {
+      "name": "only the server can call the retire function",
+      "sql": "SELECT (has_function_privilege('service_role', 'public.owner_authorization_retire_owner_of_record(uuid, text, boolean)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'public.owner_authorization_retire_owner_of_record(uuid, text, boolean)', 'EXECUTE') AND NOT has_function_privilege('anon', 'public.owner_authorization_retire_owner_of_record(uuid, text, boolean)', 'EXECUTE'))::int",
+      "expect": 1
+    }
+  ],
+  "api_checks": [],
+  "reload_schema": true
+}
