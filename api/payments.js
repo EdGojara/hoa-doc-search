@@ -1216,6 +1216,9 @@ router.get('/by-session/:session_id', async (req, res) => {
 // ============================================================================
 // POST /api/payments/:id/refund
 // Admin action. Body: { amount_cents?, reason, reverse_transfer? }
+// Online ASSESSMENT payments (Ed 2026-12-03): { refund_reason: 'homeowner_request'
+//   (Bedrock keeps its fee) | 'our_error' | 'duplicate' (fee refunded too), note }
+//   both required; recorded on the payment and in the audit log.
 // Default refunds the full amount. amount_cents=N for partial.
 // For HOA-side payments, the refund debits the HOA's Stripe Connect balance.
 // For Bedrock-side payments (management fees), refund debits Bedrock's platform.
@@ -1235,17 +1238,32 @@ router.post('/:id/refund', express.json({ limit: '32kb' }), async (req, res) => 
     // One refund path (lib/payments/refund_payment.js), shared with the live
     // $1 verification so the two can never behave differently.
     const { refundPaymentRow } = require('../lib/payments/refund_payment');
+    const actor = await require('./_require_admin').getAuthedUser(req).catch(() => null);
+    const category = String(req.body.refund_reason || '').trim() || null;
+    const note = String(req.body.note || reason || '').trim().slice(0, 400);
     const refund = await refundPaymentRow({ supabase, stripeLib }, payment, {
       amountCents: amount_cents, reason, reverseTransfer: reverse_transfer,
       refundApplicationFee: req.body.refund_application_fee === true,
+      category, note,
     });
-    if (!refund.ok) return res.status(refund.status || 500).json({ error: refund.error, ...(refund.hint ? { hint: refund.hint } : {}) });
+    if (refund.refund_id || refund.ok) {
+      // Money moved: audit who, why and whether the fee was kept.
+      const { error: aErr } = await supabase.from('portal_audit_log').insert({
+        action: 'payment_refund', resource_type: 'property', resource_id: payment.property_id || null,
+        performed_by: (actor && actor.email) || 'staff',
+        notes: `payment ${payment.id} refund ${refund.refund_id || '?'} reason=${category || reason || 'none'}`
+          + `${refund.ok ? ` fee_retained_cents=${refund.fee_retained_cents || 0}` : ` FAILED AFTER REFUND: ${refund.error}`}${note ? ` note: ${note}` : ''}`.slice(0, 1000),
+      });
+      if (aErr) console.error(`[payments] refund ${refund.refund_id} issued; audit entry failed: ${aErr.message}`);
+    }
+    if (!refund.ok) return res.status(refund.status || 500).json({ error: refund.error, ...(refund.hint ? { hint: refund.hint } : {}), ...(refund.refund_id ? { refund_id: refund.refund_id } : {}) });
 
     res.json({
       ok: true,
       refund_id: refund.refund_id,
       amount_cents: refund.amount_cents,
       status: refund.status,
+      fee_retained_cents: refund.fee_retained_cents || 0,
     });
   } catch (err) {
     console.error('[payments] refund failed:', err.message);
