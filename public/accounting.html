@@ -3236,8 +3236,8 @@
   async function renderOnlinePay() {
     $('body').innerHTML = '<div class="muted" style="padding:30px; text-align:center;">Loading…</div>';
     const [j, pf] = await Promise.all([
-      fetch(`/api/payments/connect/status?community_id=${CID}`).then((r)=>r.json()).catch((e)=>({error:e.message})),
-      fetch(`/api/payments/connect/portfolio-status`).then((r)=>r.json()).catch(()=>({})),
+      chkAuthHeader().then((h) => fetch(`/api/payments/connect/status?community_id=${CID}`, { headers: h })).then((r)=>r.json()).catch((e)=>({error:e.message})),
+      chkAuthHeader().then((h) => fetch(`/api/payments/connect/portfolio-status`, { headers: h })).then((r)=>r.json()).catch(()=>({})),
     ]);
     if (j.error) { $('body').innerHTML = `<div class="card" style="color:var(--err)">${esc(j.error)}</div>`; return; }
     const badge = !j.has_account ? '<span class="badge err">Not set up</span>'
@@ -3344,7 +3344,7 @@
   }
   window.opConnect = async function() {
     const st = $('opStatus'); st.textContent = 'Creating onboarding link…';
-    const j = await fetch('/api/payments/connect/onboard', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({community_id:CID, return_url:location.href})}).then((r)=>r.json()).catch((e)=>({error:e.message}));
+    const j = await fetch('/api/payments/connect/onboard', {method:'POST', headers:{'Content-Type':'application/json', ...(await chkAuthHeader())}, body:JSON.stringify({community_id:CID, return_url:location.href})}).then((r)=>r.json()).catch((e)=>({error:e.message}));
     if (j.error) { st.innerHTML = '<span style="color:var(--err)">'+esc(j.error)+'</span>'; return; }
     st.textContent = 'Opening Stripe onboarding in a new tab…';
     window.open(j.onboarding_url, '_blank');
@@ -3352,7 +3352,7 @@
   // Onboard ANY community from the portfolio table (not just the selected one).
   window.opConnectFor = async function(communityId, name) {
     if (!communityId) return;
-    const j = await fetch('/api/payments/connect/onboard', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({community_id:communityId, return_url:location.href})}).then((r)=>r.json()).catch((e)=>({error:e.message}));
+    const j = await fetch('/api/payments/connect/onboard', {method:'POST', headers:{'Content-Type':'application/json', ...(await chkAuthHeader())}, body:JSON.stringify({community_id:communityId, return_url:location.href})}).then((r)=>r.json()).catch((e)=>({error:e.message}));
     if (j.error) { alert('Could not start onboarding for '+(name||'this community')+': '+j.error); return; }
     window.open(j.onboarding_url, '_blank');
     // Give Stripe a moment, then refresh the portfolio so the status updates.
@@ -3360,7 +3360,7 @@
   };
   window.opTestOnboard = async function() {
     const st = $('opStatus'); st.textContent = 'Completing test onboarding via the API (no form)…';
-    const j = await fetch('/api/payments/connect/test-onboard', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({community_id:CID})}).then((r)=>r.json()).catch((e)=>({error:e.message}));
+    const j = await fetch('/api/payments/connect/test-onboard', {method:'POST', headers:{'Content-Type':'application/json', ...(await chkAuthHeader())}, body:JSON.stringify({community_id:CID})}).then((r)=>r.json()).catch((e)=>({error:e.message}));
     if (j.error) { st.innerHTML = '<span style="color:var(--err)">'+esc(j.error)+(j.detail?(' — '+esc(j.detail)):'')+'</span>'; return; }
     if (j.charges_enabled) { st.innerHTML = '<span style="color:var(--ok)">✓ Account enabled — refreshing…</span>'; setTimeout(renderOnlinePay, 900); }
     else { st.innerHTML = 'Prefilled, but Stripe still needs: <b>'+esc((j.still_needed||[]).join(', ')||'(nothing listed)')+'</b>'+(j.disabled_reason?(' · '+esc(j.disabled_reason)):''); }
@@ -3383,7 +3383,7 @@
     // Test-mode-only route: the server refuses unless Stripe is in test mode and
     // fixes the amount at $1.00. (Ed 2026-09-27.)
     const body = { property_id:propertyId, payment_method:'card' };
-    const j = await fetch('/api/payments/test/assessment-checkout', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)}).then((r)=>r.json()).catch((e)=>({error:e.message}));
+    const j = await fetch('/api/payments/test/assessment-checkout', {method:'POST', headers:{'Content-Type':'application/json', ...(await chkAuthHeader())}, body:JSON.stringify(body)}).then((r)=>r.json()).catch((e)=>({error:e.message}));
     if (j.error) { alert('Couldn\'t start test payment: '+(j.hint||j.error)); return; }
     window.open(j.checkout_url, '_blank');
   };
