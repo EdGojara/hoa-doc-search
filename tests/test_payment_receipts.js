@@ -124,6 +124,15 @@ t('receipt: every required fact, fee on its own line, total = applied + fee', ()
   assert.strictEqual(m.total_cents, 146786);
   assert.ok(m.subject.includes('BP-7K3M-9QXA') && /receipt/i.test(m.subject));
 });
+t('receipt: shows the submission date next to the date paid (ACH submitted Friday, cleared Tuesday)', () => {
+  const m = sample('receipt', { methodType: 'us_bank_account', methodDisplay: 'Chase ending 6789', submittedIso: '2026-12-04T15:00:00Z', dateIso: '2026-12-08T15:00:00Z' });
+  assert.ok(m.text.includes('Date submitted: December 4, 2026'), m.text);
+  assert.ok(m.text.includes('Date paid: December 8, 2026'));
+  assert.ok(m.text.indexOf('Date submitted') < m.text.indexOf('Date paid'));
+  assert.ok(!sample('receipt').text.includes('Date submitted'), 'no submission date given: no empty line');
+  const sub = sample('submitted', { methodType: 'us_bank_account', methodDisplay: 'Chase ending 6789', submittedIso: '2026-12-04T15:00:00Z', dateIso: '2026-12-04T15:00:00Z' });
+  assert.strictEqual((sub.text.match(/Date submitted/g) || []).length, 1, 'the submitted email shows the date once');
+});
 t('receipt: no fee shows $0.00, never hides the line', () => {
   const m = sample('receipt', { feeCents: 0, methodType: 'us_bank_account', methodDisplay: 'STRIPE TEST BANK ending 6789' });
   assert.ok(m.text.includes('Processing fee (not applied to your account): $0.00'));
