@@ -72,6 +72,15 @@ router.get('/standing/policy', async (req, res) => {
 router.get('/standing/report', async (req, res) => {
   try { const u = await requireOwner(req, res); if (!u) return; res.json(await SA.managementReport(supabase)); } catch (err) { fail(res, 'standing report', err); }
 });
+// The daily record of Kat's postings under standing authority (Ed 2026-12-03, lib/accounting/standing_daily): owner, read only.
+router.get('/standing/daily', async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    const date = String(req.query.date || '');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({ error: 'date_required', detail: 'date=YYYY-MM-DD' });
+    res.json(await require('../lib/accounting/standing_daily').dailyRecord(supabase, { date }));
+  } catch (err) { fail(res, 'standing daily record', err); }
+});
 router.get('/standing/reviews', async (req, res) => {
   try { const u = await requireOwner(req, res); if (!u) return; res.json({ reviews: await SA.listReviews(supabase) }); } catch (err) { fail(res, 'standing reviews', err); }
 });

@@ -199,7 +199,7 @@ router.get('/:communityId/journal-entries', async (req, res) => {
 // accounts, amounts, explanation, supporting documents, the responsible AI employee, the authority used
 // (standing authority, owner authorization by email or chat, in-app, module) and its correction links.
 // Read only; staff-scoped like every /api/gl path. The page: /admin/journal-register.
-//   GET /:communityId/journal-register?from=YYYY-MM-DD&to=YYYY-MM-DD[&authority=..][&persona=kat][&format=csv]
+//   GET /:communityId/journal-register?from=YYYY-MM-DD&to=YYYY-MM-DD[&posted_on=YYYY-MM-DD][&authority=..][&persona=kat][&format=csv]
 // ----------------------------------------------------------------------------
 router.get('/:communityId/journal-register', async (req, res) => {
   try {
@@ -208,7 +208,8 @@ router.get('/:communityId/journal-register', async (req, res) => {
     if ((req.query.from && !iso(req.query.from)) || (req.query.to && !iso(req.query.to))) return res.status(400).json({ error: 'dates_must_be_YYYY-MM-DD' });
     const authority = ['standing', 'owner_chat', 'owner_email', 'owner_grant', 'in_app', 'module', 'run'].includes(String(req.query.authority || '')) ? String(req.query.authority) : null;
     const persona = /^[a-z]{2,20}$/i.test(String(req.query.persona || '')) ? String(req.query.persona) : null;
-    const rows = await JR.register(supabase, { community_id: req.params.communityId, from: iso(req.query.from), to: iso(req.query.to), authority, persona });
+    if (req.query.posted_on && !iso(req.query.posted_on)) return res.status(400).json({ error: 'dates_must_be_YYYY-MM-DD' });
+    const rows = await JR.register(supabase, { community_id: req.params.communityId, from: iso(req.query.from), to: iso(req.query.to), authority, persona, posted_on: iso(req.query.posted_on) });
     if (String(req.query.format || '') === 'csv') {
       res.set('Content-Type', 'text/csv; charset=utf-8');
       res.set('Content-Disposition', `attachment; filename="journal-register-${String(req.params.communityId).slice(0, 8)}-${iso(req.query.from) || 'all'}-${iso(req.query.to) || 'all'}.csv"`);

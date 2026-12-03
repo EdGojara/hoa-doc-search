@@ -204,6 +204,7 @@ check('authorize (dry run, journal-entry run): routine executes; over the limit 
     preview: { items: [{ id: 'i1', label: 'Accrue the landscaping invoice', amount_cents: amount, evidence: { basis: 'Accrue the October landscaping invoice', source: 'invoice:abc', invoice_id: 'abc' }, entries: [{ posting_date: pd, source_reference: `KATJE:${amount}:${pd}`, lines: [{ account_number: acct, debit_cents: amount }, { account_number: '2100', credit_cents: amount }] }] }] } });
   const runs = [mk(50000), mk(3000000), mk(50000, '2026-08-15'), mk(1500000)];
   const db = fakeDb({ delegated_authorities: policyRows(), accounting_runs: runs, journal_entries: [], journal_entry_lines: [{ account_id: 'a6100' }, { account_id: 'a2100' }], authorization_events: [],
+    communities: [{ id: CID, name: 'Test Estates' }], objectives: [], gl_control_accounts: [],
     accounting_periods: [{ community_id: CID, period_start: '2026-08-01', period_end: '2026-08-31', status: 'closed' }, { community_id: CID, period_start: '2026-11-01', period_end: '2026-11-30', status: 'open' }],
     chart_of_accounts: [{ id: 'a6100', community_id: CID, account_number: '6100', account_type: 'expense' }, { id: 'a2100', community_id: CID, account_number: '2100', account_type: 'liability' }] },
   { rpc: { close_closed_through: () => ({ data: null, error: null }) } });

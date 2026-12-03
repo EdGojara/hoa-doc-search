@@ -83,7 +83,7 @@ function seed({ columns622 = true } = {}) {
       bill('unapproved', { status: 'awaiting_approval', approved_at: null, approved_by_user_id: null }),
       bill('flipped', { status: 'approved', approved_at: null, approved_by_user_id: null }),
       bill('draft', { is_ach_autopay: true, status: 'awaiting_approval', approved_at: null, approved_by_user_id: null, autodraft_scheduled_date: null })],
-    ap_invoice_approvals: [], ap_payments: [], ap_payment_applications: [], journal_entries: [], onboarding_execution_writes: [], check_register: [],
+    ap_invoice_approvals: [{ invoice_id: 'released', action: 'released_for_payment' }, { invoice_id: 'released2', action: 'released_for_payment' }], ap_payments: [], ap_payment_applications: [], journal_entries: [], onboarding_execution_writes: [], check_register: [],
   } };
   return memDb();
 }
@@ -147,7 +147,11 @@ check('three activities: initiating needs a released bill; recording an unapprov
   assert.throws(() => PC.checkPayment({ ...base, activity: 'initiated', invoices: [unapproved] }), /bill_not_released/);
   assert.throws(() => PC.checkPayment({ ...base, activity: 'initiated', invoices: [flipped] }), /bill_not_released/, 'a status alone is not an approval');
   assert.ok(PC.checkPayment({ ...base, activity: 'initiated', invoices: [flipped], approvals: [{ invoice_id: 'f', action: 'released_for_payment' }] }), 'a release record is an approval');
-  assert.deepStrictEqual(PC.checkPayment({ ...base, activity: 'initiated', invoices: [released] }).unapproved, []);
+  // Ed 2026-12-03: approved and released are separate states. approved_at alone (a manager's approval, Emma approving a
+  // bill whose draft already cleared) never releases funds; only a release record does.
+  assert.throws(() => PC.checkPayment({ ...base, activity: 'initiated', invoices: [released] }), /bill_not_released/, 'approved_at alone is not a release');
+  assert.deepStrictEqual(PC.checkPayment({ ...base, activity: 'initiated', invoices: [released], approvals: [{ invoice_id: 'r', action: 'released_for_payment' }] }).unapproved, []);
+  assert.ok(!PC.billReleased(released, [{ invoice_id: 'r', action: 'approved' }]), 'a manager approval record is not a release');
   assert.deepStrictEqual(PC.checkPayment({ ...base, activity: 'recorded', invoices: [unapproved, released] }).unapproved, ['u']);
   assert.throws(() => PC.checkPayment({ ...base, activity: undefined, invoices: [] }), /payment_activity_required/);
   // conversion opening AP is released by its clearance (migration 504), not the two-key approval
@@ -213,7 +217,7 @@ check('recording on an unapproved bill: allowed, flagged, approval fields untouc
   assert.deepStrictEqual(out.escalation, { needs_approval_after_payment: ['unapproved'] });
   const inv = db.tables.ap_invoices.find((i) => i.id === 'unapproved');
   assert.strictEqual(inv.approved_at, null); assert.strictEqual(inv.approved_by_user_id, null);
-  assert.strictEqual(db.tables.ap_invoice_approvals.length, 0, 'no approval row written');
+  assert.strictEqual(db.tables.ap_invoice_approvals.filter((a) => a.invoice_id === 'unapproved').length, 0, 'no approval row written');
   assert.ok(/BILL NOT APPROVED/.test(out.payment.notes));
   const after = JSON.parse(before); const now = db.tables.ap_invoices.find((i) => i.id === 'unapproved');
   for (const k of ['approved_at', 'approved_by_user_id']) assert.strictEqual(now[k], after[k]);
@@ -223,7 +227,7 @@ check('an approver can approve after payment; it is recorded as approved AFTER p
   const inv = db.tables.ap_invoices.find((i) => i.id === 'unapproved'); Object.assign(inv, { status: 'paid', amount_paid_cents: 5000 });
   const r = await AE.approveInvoice({ invoice_id: 'unapproved', user_id: STAFF_ID, user_name: 'Example Approver', action: 'released_for_payment' });
   assert.strictEqual(r.approved_after_payment, true); assert.strictEqual(inv.status, 'paid'); assert.ok(inv.approved_at);
-  assert.ok(/Approved AFTER payment/.test(db.tables.ap_invoice_approvals[0].notes));
+  assert.ok(/Approved AFTER payment/.test((db.tables.ap_invoice_approvals.find((a) => a.invoice_id === 'unapproved') || {}).notes));
 });
 check('manual /payments API without an actor or activity is refused before anything posts', async () => {
   reset();
