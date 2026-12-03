@@ -1,0 +1,249 @@
+// Kat's bank-statement intake (Ed 2026-12-03, lib/banking/statement_intake). Synthetic fixtures only.
+//   PURE: the activity export (parse, complete months, continuity), account identity (checking vs its ICS sweep by the
+//         full number on earlier statements), the import plan (duplicate, corrected, contained, overlapping), the
+//         delivery check, and Kat's reply (no system ids; every completion claim has a record).
+//   THROUGH processEmail on an in-memory database: a statement is filed + imported once; the same message again imports
+//         nothing (idempotent); a copy of the same PDF in a later message is a duplicate; an unknown account is an
+//         exception for account setup, never a guess; a statement overlapping lines already imported adds only the new
+//         lines; the work request is opened for Kat (accountable Amanda) and Kat replies through the internal gate.
+const assert = require('assert');
+const path = require('path');
+const crypto = require('crypto');
+
+// ---- in-memory database -----------------------------------------------------------------------------------------
+let tables = {}; let leases = {}; let storage = {};
+const getPath = (row, key) => {
+  if (!key.includes('->')) return row[key];
+  const parts = key.split(/->>?/); let v = row[parts[0]];
+  for (const p of parts.slice(1)) v = v == null ? undefined : v[p];
+  return v == null ? v : (key.includes('->>') ? String(v) : v);
+};
+function fakeClient() {
+  return {
+    rpc: async (name, args) => {
+      if (name === 'scheduler_try_lease') { if (leases[args.p_job] && leases[args.p_job] !== args.p_holder) return { data: false, error: null }; leases[args.p_job] = args.p_holder; return { data: true, error: null }; }
+      if (name === 'scheduler_release_lease') { if (leases[args.p_job] === args.p_holder) delete leases[args.p_job]; return { data: true, error: null }; }
+      return { data: null, error: { message: `no rpc ${name}` } };
+    },
+    storage: { from: () => ({
+      upload: async (p, buf) => { if (storage[p]) return { data: null, error: { message: 'The resource already exists' } }; storage[p] = buf; return { data: {}, error: null }; },
+      download: async (p) => (storage[p] ? { data: { arrayBuffer: async () => storage[p] }, error: null } : { data: null, error: { message: 'not found' } }),
+    }) },
+    from(table) {
+      const st = { op: 'select', f: [], from: 0, to: Infinity, payload: null, head: false, order: null };
+      const match = (x) => st.f.every((fn) => fn(x));
+      const run = () => {
+        const all = tables[table] || (tables[table] = []);
+        if (st.op === 'insert') {
+          const list = (Array.isArray(st.payload) ? st.payload : [st.payload]).map((p) => ({ id: p.id || crypto.randomUUID(), created_at: new Date().toISOString(), ...JSON.parse(JSON.stringify(p)) }));
+          all.push(...list);
+          return { data: Array.isArray(st.payload) ? list : list[0], error: null };
+        }
+        if (st.op === 'update') { const hit = all.filter(match); hit.forEach((r) => Object.assign(r, JSON.parse(JSON.stringify(st.payload)))); return { data: hit, error: null }; }
+        let rows = all.filter(match);
+        if (st.order) rows = rows.slice().sort((a, b) => (String(a[st.order.k]) < String(b[st.order.k]) ? -1 : String(a[st.order.k]) > String(b[st.order.k]) ? 1 : 0) * (st.order.asc ? 1 : -1));
+        if (st.head) return { data: null, count: rows.length, error: null };
+        return { data: rows.slice(st.from, st.to + 1), error: null };
+      };
+      const q = {
+        select(_c, o) { if (o && o.head) st.head = true; return q; },
+        insert(p) { st.op = 'insert'; st.payload = p; return q; }, update(p) { st.op = 'update'; st.payload = p; return q; }, delete() { st.op = 'delete'; return q; },
+        eq(k, v) { st.f.push((x) => getPath(x, k) === v); return q; }, neq(k, v) { st.f.push((x) => getPath(x, k) !== v); return q; },
+        in(k, vs) { st.f.push((x) => vs.includes(getPath(x, k))); return q; }, is(k, v) { st.f.push((x) => (getPath(x, k) ?? null) === v); return q; },
+        not(k, _op, v) { st.f.push((x) => (getPath(x, k) ?? null) !== v); return q; }, like(k, pat) { const re = new RegExp('^' + pat.replace(/%/g, '.*') + '$'); st.f.push((x) => re.test(String(getPath(x, k) || ''))); return q; },
+        lte(k, v) { st.f.push((x) => getPath(x, k) != null && String(getPath(x, k)) <= String(v)); return q; }, gte(k, v) { st.f.push((x) => getPath(x, k) != null && String(getPath(x, k)) >= String(v)); return q; },
+        lt(k, v) { st.f.push((x) => String(getPath(x, k)) < String(v)); return q; }, gt(k, v) { st.f.push((x) => String(getPath(x, k)) > String(v)); return q; },
+        order(k, o) { if (!st.order) st.order = { k, asc: !(o && o.ascending === false) }; return q; }, limit(n) { st.to = st.from + n - 1; return q; }, range(a, b) { st.from = a; st.to = b; return q; },
+        single() { const r = run(); const d = Array.isArray(r.data) ? r.data[0] : r.data; return Promise.resolve({ data: d || null, error: r.error || (d ? null : { message: 'no rows' }) }); },
+        maybeSingle() { const r = run(); return Promise.resolve({ data: (Array.isArray(r.data) ? r.data[0] : r.data) || null, error: r.error }); },
+        then(res, rej) { return Promise.resolve(run()).then(res, rej); },
+      };
+      return q;
+    },
+  };
+}
+const stub = (rel, exports) => { const f = require.resolve(path.join(__dirname, '..', rel)); require.cache[f] = { id: f, filename: f, loaded: true, exports }; };
+stub('lib/community/lifecycle.js', { canDo: async (_s, cid) => (cid === 'c-eagle' ? { allowed: false, reason: 'former client' } : { allowed: true }) });
+
+const AE = require('../lib/banking/extractors/activity_export');
+const SI = require('../lib/banking/statement_intake');
+const CC = require('../lib/team/completion_claims');
+const SR = require('../lib/email/staff_send_rules');
+
+let failures = 0;
+async function test(name, fn) { try { await fn(); console.log('  ok  ', name); } catch (e) { failures++; console.log('  FAIL', name, '\n      ', e.stack.split('\n').slice(0, 3).join('\n       ')); } }
+
+// ---- synthetic files ----------------------------------------------------------------------------------------------
+// A NewFirst-shaped activity export (newest first, running balance): ICS sweep 99000111.
+const CSV = ['Account,ChkRef,Debit,Credit,Balance,Date,Description',
+  '99000111,,500.00,,10512.34,12/1/2026,TRANSFER TO HOA BUS. ANALYSIS CK ACCOUNT 000111',
+  '99000111,,,12.34,11012.34,11/30/2026,INTEREST POSTING FOR DDA 99000111',
+  '99000111,,,1000.00,11000.00,11/12/2026,TRANSFER FROM HOA BUS. ANALYSIS CK ACCOUNT 000111',
+  '99000111,,,500.00,10000.00,10/31/2026,TRANSFER FROM HOA BUS. ANALYSIS CK ACCOUNT 000111'].join('\n');
+
+(async () => {
+  console.log('PURE');
+  await test('activity export: parsed oldest first with the running balance checked', () => {
+    const p = AE.parse(Buffer.from(CSV));
+    assert.strictEqual(p.account_number, '99000111');
+    assert.deepStrictEqual(p.lines.map((l) => l.posting_date), ['2026-10-31', '2026-11-12', '2026-11-30', '2026-12-01']);
+    assert.strictEqual(p.lines[2].transaction_type, 'interest');
+    const broken = CSV.replace('11000.00,11/12', '11000.01,11/12');
+    assert.ok(/running balance/.test(AE.parse(Buffer.from(broken)).error));
+    assert.ok(/missing columns/.test(AE.parse(Buffer.from('a,b\n1,2')).error));
+    assert.ok(AE.parse(Buffer.from('')).error);
+  });
+  await test('activity export: complete months only, after the prior statement, continuity enforced', () => {
+    const p = AE.parse(Buffer.from(CSV));
+    const m = AE.months(p, { after: '2026-10-30', priorEnding: 950000, today: '2026-12-03', cycleEnd: (ym) => (ym === '2026-11' ? '2026-11-30' : null) });
+    assert.strictEqual(m.statements.length, 1);
+    const s = m.statements[0];
+    assert.deepStrictEqual([s.period_start, s.period_end, s.beginning_balance_cents, s.ending_balance_cents, s.lines.length], ['2026-10-31', '2026-11-30', 950000, 1101234, 3]);
+    assert.strictEqual(s.total_interest_cents, 1234);
+    assert.ok(m.notes.some((n) => /not ended/.test(n)), 'December activity waits for its month');
+    const gap = AE.months(p, { after: '2026-10-30', priorEnding: 900000, today: '2026-12-03' });
+    assert.strictEqual(gap.statements.length, 0); assert.ok(/activity is missing/.test(gap.problems[0]));
+  });
+  await test('file names carry the full account number', () => {
+    assert.strictEqual(SI.fileAccountNumber('11_30_2026 - SAMPLE OWNERS ASSOCIATION INC - 000111.pdf'), '000111');
+    assert.strictEqual(SI.fileAccountNumber('Transactions-99000111-2026-12-03 (1).csv'), '99000111');
+    assert.strictEqual(SI.fileAccountNumber('statement (2).pdf'), null);
+  });
+  const accts = [
+    { id: 'chk', community_id: 'c1', account_last4: '0111', account_nickname: 'Sample Operating Checking', community: { name: 'Sample Creek' }, prior_numbers: ['000111'] },
+    { id: 'ics', community_id: 'c1', account_last4: '0111', account_nickname: 'Sample ICS Operating (sweep)', community: { name: 'Sample Creek' }, prior_numbers: ['99000111'] },
+    { id: 'sav', community_id: 'c1', account_last4: '0222', account_nickname: 'Sample Savings', community: { name: 'Sample Creek' }, prior_numbers: ['000222'] },
+  ];
+  await test('account identity: checking and its ICS sweep share the last four; the full number decides', () => {
+    assert.strictEqual(SI.resolveAccount({ last4: '0111', fullNumber: '000111', kind: 'pdf' }, accts).account.id, 'chk');
+    assert.strictEqual(SI.resolveAccount({ last4: '0111', fullNumber: '99000111', kind: 'csv' }, accts).account.id, 'ics');
+    // an export for a number none of the matching accounts has ever used is NOT put in the savings account
+    assert.ok(/matches no account/.test(SI.resolveAccount({ last4: '0222', fullNumber: '99000222', kind: 'csv' }, accts).error));
+    assert.ok(/no bank account ending 9999/.test(SI.resolveAccount({ last4: '9999', fullNumber: '009999' }, accts).error));
+    assert.ok(/no account number/.test(SI.resolveAccount({ last4: null }, accts).error));
+    const two = accts.slice(0, 2).map((a) => ({ ...a, prior_numbers: [] }));
+    assert.strictEqual(SI.resolveAccount({ last4: '0111', kind: 'pdf' }, two).account.id, 'chk');
+  });
+  const L = (d, a, desc = 'DEPOSIT') => ({ posting_date: d, amount_cents: a, description: desc });
+  await test('import plan: same statement is a duplicate; corrected supersedes; contained supersedes; overlap skips lines', () => {
+    const stmt = { period_start: '2026-11-01', period_end: '2026-11-30', ending_balance_cents: 300, lines: [L('2026-11-02', 100), L('2026-11-20', 200)] };
+    assert.deepStrictEqual(SI.planImport(stmt, [{ id: 'a', period_start: '2026-11-01', period_end: '2026-11-30', ending_balance_cents: 300, lines: [L('2026-11-20', 200), L('2026-11-02', 100)] }]), { action: 'duplicate', of: 'a' });
+    const corr = SI.planImport(stmt, [{ id: 'a', period_start: '2026-11-01', period_end: '2026-11-30', ending_balance_cents: 250, lines: [L('2026-11-02', 100)] }]);
+    assert.deepStrictEqual([corr.action, corr.supersede, corr.lines.length, corr.skipped], ['import', ['a'], 2, 0]);
+    const inside = SI.planImport(stmt, [{ id: 'p', period_start: '2026-11-01', period_end: '2026-11-15', ending_balance_cents: 100, lines: [L('2026-11-02', 100)] }]);
+    assert.deepStrictEqual([inside.supersede, inside.lines.length, inside.skipped], [['p'], 2, 0]);
+    const overlap = SI.planImport(stmt, [{ id: 'o', period_start: '2026-10-15', period_end: '2026-11-10', ending_balance_cents: 1, lines: [L('2026-10-20', 5), L('2026-11-02', 100)] }]);
+    assert.deepStrictEqual([overlap.supersede, overlap.partial, overlap.lines.length, overlap.skipped], [[], ['o'], 1, 1]);
+    // two identical real lines on one statement are both kept when only one is already on file (multiset)
+    const twin = SI.planImport({ ...stmt, lines: [L('2026-11-02', 100), L('2026-11-02', 100)] }, [{ id: 'o', period_start: '2026-10-15', period_end: '2026-11-05', ending_balance_cents: 1, lines: [L('2026-11-02', 100)] }]);
+    assert.deepStrictEqual([twin.lines.length, twin.skipped], [1, 1]);
+  });
+  await test('delivery check: internal sender + account-named file or "statements" with a PDF', () => {
+    const base = { direction: 'inbound', sender_email: 'staff@bedrocktx.com', subject: 'Here you go', body_preview: '' };
+    const o = { mailbox: 'kat@bedrocktx.com', katMailbox: 'kat@bedrocktx.com', last4s: new Set(['0111']) };
+    assert.ok(SI.looksLikeStatementDelivery(base, { ...o, names: ['11_30_2026 - SAMPLE - 000111.pdf'] }));
+    assert.ok(SI.looksLikeStatementDelivery({ ...base, subject: 'Bank Statements' }, { ...o, names: ['scan.pdf'] }));
+    assert.ok(!SI.looksLikeStatementDelivery(base, { ...o, names: ['Invoice 123456.pdf'] }), 'an invoice number is not an account');
+    assert.ok(!SI.looksLikeStatementDelivery({ ...base, sender_email: 'x@lookalike-bedrock.com', subject: 'Bank Statements' }, { ...o, names: ['s.pdf'] }), 'outside senders are not imported');
+    assert.ok(!SI.looksLikeStatementDelivery({ ...base, subject: 'Bank Statements' }, { ...o, mailbox: 'amanda@bedrocktx.com', names: ['s.pdf'] }));
+  });
+
+  console.log('THROUGH processEmail');
+  const KAT = require('../lib/email/mailboxes').KAT_MAILBOX;
+  const mk = (buf) => ({ buf, sha: crypto.createHash('sha256').update(buf).digest('hex') });
+  const PDF1 = mk(Buffer.from('%PDF synthetic november operating'));
+  const PDFX = mk(Buffer.from('%PDF synthetic unknown account'));
+  const extractions = {
+    [PDF1.sha]: { account_last4: '0111', account_holder_name: 'Sample Creek Owners Association', period_start: '2026-11-01', period_end: '2026-11-30', beginning_balance_cents: 1000, ending_balance_cents: 1350, transactions: [{ posting_date: '2026-11-03', amount_cents: 200, description: 'DEPOSIT' }, { posting_date: '2026-11-18', amount_cents: 150, description: 'ACH VANTACA PAY' }] },
+    [PDFX.sha]: { account_last4: '5345', period_start: '2026-11-01', period_end: '2026-11-30', beginning_balance_cents: 0, ending_balance_cents: 0, transactions: [] },
+  };
+  const calls = { after: [], reply: [], prepared: [] };
+  const deps = {
+    extract: async (buf) => extractions[crypto.createHash('sha256').update(buf).digest('hex')],
+    afterStatementImported: async (_s, a) => { calls.after.push(a); return { reconciliation: { status: 'checked' } }; },
+    onBankReconciled: async () => ({ refreshed: [] }), afterPrepared: async (_s, run) => { calls.prepared.push(run.id); return { decision: 'execute' }; },
+    unidentified: async () => [], handleInternal: async (a) => { calls.reply.push(a); return { action: 'sent', reasons: [] }; }, today: '2026-12-03',
+  };
+  function seed() {
+    tables = { bank_accounts: accts.map(({ prior_numbers, community, ...a }) => ({ ...a, management_company_id: 'mc' })).concat([{ id: 'eag', community_id: 'c-eagle', account_last4: '7777', account_nickname: 'Former', management_company_id: 'mc' }]),
+      communities: [{ id: 'c1', name: 'Sample Creek', account_code: '9001' }],
+      bank_statement_imports: [
+        { id: 'oct-chk', bank_account_id: 'chk', community_id: 'c1', status: 'completed', statement_period_start: '2026-10-01', statement_period_end: '2026-10-30', ending_balance_cents: 1000, source_filename: '10_30_2026 - SAMPLE - 000111.pdf', source_sha256: 'x1' },
+        { id: 'oct-ics', bank_account_id: 'ics', community_id: 'c1', status: 'completed', statement_period_start: '2026-10-01', statement_period_end: '2026-10-30', ending_balance_cents: 950000, source_filename: 'Transactions-99000111-2026-11-26.csv', source_sha256: 'x2' },
+        { id: 'oct-sav', bank_account_id: 'sav', community_id: 'c1', status: 'completed', statement_period_start: '2026-10-01', statement_period_end: '2026-10-30', ending_balance_cents: 5, source_filename: '10_30_2026 - SAMPLE - 000222.pdf', source_sha256: 'x3' },
+        // a mid-month partial already imported for the checking account (overlaps the November statement)
+        { id: 'nov-part', bank_account_id: 'chk', community_id: 'c1', status: 'completed', statement_period_start: '2026-10-31', statement_period_end: '2026-11-10', ending_balance_cents: 1200, source_filename: 'manual.pdf', source_sha256: 'x4' },
+      ],
+      bank_statement_transactions: [{ id: 't-part', bank_statement_import_id: 'nov-part', posting_date: '2026-11-03', amount_cents: 200, description: 'DEPOSIT' }, { id: 't-part2', bank_statement_import_id: 'nov-part', posting_date: '2026-10-31', amount_cents: 0, description: 'NOTE' }],
+      community_accounting_automation: [{ community_id: 'c1', process: 'bank_reconciliation', enabled: true, settings: { bank_account_ids: ['chk', 'ics'] } }],
+      accounting_runs: [{ id: 'run-chk', community_id: 'c1', process: 'bank_reconciliation', subject_id: 'chk', period_month: '2026-11-01', status: 'posted', exceptions: [] },
+        { id: 'run-int', community_id: 'c1', process: 'interest', run_date: '2026-12-01', status: 'prepared', exceptions: [] }],
+      bank_reconciliations: [{ id: 'rec-chk', bank_account_id: 'chk', period_end: '2026-11-30', status: 'reconciled', difference_cents: 0 }],
+      library_documents: [], email_attachments: [], email_messages: [], objectives: [], objective_events: [],
+    };
+    leases = {}; storage = {};
+  }
+  function message(id, files, extra = {}) {
+    tables.email_messages.push({ id, mailbox: KAT, direction: 'inbound', classification: 'internal', sender_email: 'staff@bedrocktx.com', sender_name: 'Pat Staff', subject: 'Bank Statements', body_preview: 'per Ed', has_attachments: true,
+      internet_message_id: `<${id}@test>`, conversation_id: `conv-${id}`, received_at: '2026-12-03T16:30:00Z', recipients: [KAT], extracted: { attachment_names: files.map((f) => f.name) }, ...extra });
+    for (const f of files) { const p = `email_attachments/${id}/${f.name}`; storage[p] = f.buf; tables.email_attachments.push({ id: crypto.randomUUID(), email_message_id: id, filename: f.name, mime: f.name.endsWith('.csv') ? 'text/csv' : 'application/pdf', storage_path: p }); }
+  }
+  seed();
+  message('m1', [{ name: '11_30_2026 - SAMPLE CREEK OWNERS ASSOCIATION - 000111.pdf', buf: PDF1.buf }, { name: 'Transactions-99000111-2026-12-03.csv', buf: Buffer.from(CSV) }, { name: '11_30_2026 - SAMPLE CREEK - 805345.pdf', buf: PDFX.buf }]);
+  let r1;
+  await test('a statement message is filed, imported, reconciled, tracked and answered', async () => {
+    r1 = await SI.processEmail(fakeClient(), 'm1', { deps });
+    assert.strictEqual(r1.status, 'exceptions', JSON.stringify(r1.exceptions));
+    const chk = r1.statements.find((s) => s.account_id === 'chk');
+    assert.ok(chk && chk.library_document_id && chk.import_id && !chk.duplicate);
+    assert.deepStrictEqual([chk.imported, chk.skipped], [1, 1], 'the deposit already on the partial statement is not imported again');
+    const ics = r1.statements.find((s) => s.account_id === 'ics');
+    assert.deepStrictEqual([ics.period_start, ics.period_end, ics.imported, ics.ending_balance_cents], ['2026-10-31', '2026-11-30', 3, 1101234], 'the export month follows the PDF cycle date');
+    assert.strictEqual(tables.library_documents.filter((d) => d.category === 'bank_statement').length, 2);
+    assert.ok(tables.library_documents.every((d) => d.community_id === 'c1'));
+    assert.ok(r1.exceptions.some((e) => e.code === 'unknown_account' && /5345/.test(e.text) && /Ed/.test(e.owner)), 'unknown account goes to account setup');
+    assert.ok(r1.exceptions.some((e) => e.code === 'overlap_lines_skipped'));
+    assert.strictEqual(calls.after.length, 2, 'Kat\'s reconciliation event ran once per imported statement');
+    assert.deepStrictEqual(calls.prepared, ['run-int'], 'the clean interest run goes to Kat\'s standing authority (the gate decides)');
+    const req = tables.objectives.find((o) => o.subject_key === `request:kat:<m1@test>`);
+    assert.ok(req && req.owner_persona === 'kat' && req.accountable_persona === 'amanda' && req.subject_refs.request.state === 'blocked' && req.subject_refs.bank_statements.email_id === 'm1');
+    const rep = calls.reply[0];
+    assert.ok(rep && rep.claimSuffix === 'bank_statements' && rep.draft.persona === 'kat' && rep.draft.work_report);
+    assert.deepStrictEqual(SR.bodyIssues(rep.draft.body), [], rep.draft.body);
+    assert.deepStrictEqual(CC.unverifiedClaims(rep.draft.body, rep.draft.evidence), []);
+    assert.ok(/account ending 0111/.test(rep.draft.body) && /ending 5345/.test(rep.draft.body) && /Hi Pat/.test(rep.draft.body));
+    assert.strictEqual(tables.email_messages.find((m) => m.id === 'm1').extracted.bank_statement_intake.status, 'exceptions');
+  });
+  await test('idempotent: the same message again (forced) files and imports nothing new', async () => {
+    const before = [tables.library_documents.length, tables.bank_statement_imports.length, tables.bank_statement_transactions.length];
+    const skip = await SI.processEmail(fakeClient(), 'm1', { deps });
+    assert.strictEqual(skip.status, 'skipped');
+    const again = await SI.processEmail(fakeClient(), 'm1', { force: true, deps });
+    assert.ok(again.statements.filter((s) => s.import_id).every((s) => s.duplicate), JSON.stringify(again.statements));
+    assert.deepStrictEqual([tables.library_documents.length, tables.bank_statement_imports.length, tables.bank_statement_transactions.length], before);
+  });
+  await test('a copy of the same PDF in a later message is a duplicate (and a second copy in one message is used once)', async () => {
+    message('m2', [{ name: '11_30_2026 - SAMPLE CREEK - 000111.pdf', buf: PDF1.buf }, { name: '11_30_2026 - SAMPLE CREEK - 000111 (1).pdf', buf: PDF1.buf }]);
+    const n = tables.bank_statement_transactions.length;
+    const r = await SI.processEmail(fakeClient(), 'm2', { deps });
+    assert.strictEqual(r.statements.filter((s) => s.copy_in_message).length, 1);
+    assert.ok(r.statements.find((s) => s.account_id === 'chk').duplicate);
+    assert.strictEqual(tables.bank_statement_transactions.length, n);
+    assert.strictEqual(tables.library_documents.length, 2, 'filed once by hash');
+  });
+  await test('an unknown account alone imports nothing and leaves Kat an exception', async () => {
+    message('m3', [{ name: '11_30_2026 - SAMPLE CREEK - 805345.pdf', buf: PDFX.buf }]);
+    const n = tables.bank_statement_imports.length;
+    const r = await SI.processEmail(fakeClient(), 'm3', { deps });
+    assert.strictEqual(tables.bank_statement_imports.length, n);
+    assert.deepStrictEqual(r.exceptions.map((e) => e.code), ['unknown_account']);
+  });
+  await test('a message held by another runner is skipped (one runner per message)', async () => {
+    message('m4', [{ name: '11_30_2026 - SAMPLE CREEK - 000111.pdf', buf: PDF1.buf }]);
+    leases['kat_statement_intake:m4'] = 'someone-else';
+    const r = await SI.processEmail(fakeClient(), 'm4', { deps });
+    assert.strictEqual(r.status, 'skipped');
+  });
+  console.log(failures ? `\n${failures} FAILED` : '\nall passed');
+  process.exit(failures ? 1 : 0);
+})();

@@ -12145,6 +12145,9 @@ httpServer.listen(3000, () => {
   // nothing runs when nothing is pending; single runner through its lease.
   try { require('./lib/team/owner_instructions').startPending(supabase); }
   catch (e) { console.error('[owner_instructions] failed to start:', e.message); }
+  // Ed 2026-12-03: Kat's bank-statement intake picks up any statement delivery that did not finish (lib/banking/statement_intake).
+  try { require('./lib/banking/statement_intake').startPending(supabase); }
+  catch (e) { console.error('[statement_intake] failed to start:', e.message); }
   // Ed 2026-11-26: re-arm teammate emails approved but still inside their delivery
   // window (lib/email/delivery_window) so a deploy never loses or skips one.
   require('./api/email_drafts').rearmScheduled().catch((e) => console.error('[delivery_window] re-arm failed:', e.message));

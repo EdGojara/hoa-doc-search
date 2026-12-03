@@ -259,6 +259,7 @@ const CHECKS = [
   'tests/test_bank_rec_payout_named_date.js',
   'tests/test_bank_rec_prior_copy.js',
   'tests/test_bank_statement_versions.js',
+  'tests/test_kat_statement_intake.js',
   'tests/test_bank_statement_tie.js',
   'tests/test_bank_rec_workpaper.js',
   'tests/test_bank_rec_suspense_transfer.js',
