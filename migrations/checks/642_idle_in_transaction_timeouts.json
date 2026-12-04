@@ -1,0 +1,34 @@
+{
+  "migration": "642_idle_in_transaction_timeouts.sql",
+  "summary": "Ed 2026-12-02 (prepared, not approved for application): idle_in_transaction_session_timeout 60s for authenticator, anon, authenticated and service_role, 5min for postgres. Ends sessions that hold a transaction open without sending statements; never cancels a running statement. No table, row or function changes.",
+  "requires": [],
+  "preflight": [
+    {
+      "name": "the five roles exist",
+      "sql": "SELECT count(*)::int FROM pg_roles WHERE rolname IN ('authenticator', 'anon', 'authenticated', 'service_role', 'postgres')",
+      "expect": 5
+    }
+  ],
+  "expected_changes": [
+    "Role-level setting idle_in_transaction_session_timeout on five roles (pg_db_role_setting). No schema object, table row or function changes."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {},
+  "protected": [],
+  "verify": [
+    {
+      "name": "API roles carry 60s",
+      "sql": "SELECT count(*)::int FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE s.setdatabase = 0 AND r.rolname IN ('authenticator', 'anon', 'authenticated', 'service_role') AND 'idle_in_transaction_session_timeout=60s' = ANY (s.setconfig)",
+      "expect": 4
+    },
+    {
+      "name": "postgres carries 5min",
+      "sql": "SELECT count(*)::int FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE s.setdatabase = 0 AND r.rolname = 'postgres' AND 'idle_in_transaction_session_timeout=5min' = ANY (s.setconfig)",
+      "expect": 1
+    }
+  ]
+}
