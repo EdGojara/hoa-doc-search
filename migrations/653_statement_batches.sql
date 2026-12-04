@@ -12,11 +12,15 @@
 --                                 amount billed. A lot is ISSUED in at most one live batch per association-year
 --                                 (unique index), so a later batch can never include it again. Rows are never deleted;
 --                                 a superseded, failed or blocked run's rows are retired (active = false), which frees
---                                 the lots for the next batch. The exact statement stays in the run's files (629).
+--                                 the lots for the next batch; an APPROVED batch's lots are never retired, even if
+--                                 it is later superseded, so they can never be issued again. The exact statement
+--                                 stays in the run's files (629).
 --   printed / mailed              recorded separately on the run, once each, in order: released (handed to print) ->
 --                                 printed -> mailed.
 -- Idempotent.
 -- ============================================================================
+
+BEGIN;
 
 ALTER TABLE statement_runs ADD COLUMN IF NOT EXISTS batch_number integer NOT NULL DEFAULT 1;
 ALTER TABLE statement_runs ADD COLUMN IF NOT EXISTS printed_at timestamptz;
@@ -172,6 +176,10 @@ BEGIN
   IF OLD.active AND NOT NEW.active THEN
     IF r.status NOT IN ('building', 'superseded', 'failed', 'blocked') THEN
       RAISE EXCEPTION 'statement_run_lots: lots of a % run are not retired', r.status USING ERRCODE = 'check_violation'; END IF;
+    -- Ed 2026-12-04: a lot in an APPROVED batch is never included in a later batch, mailed or not, even if that
+    -- batch is later superseded.
+    IF r.approved_at IS NOT NULL THEN
+      RAISE EXCEPTION 'statement_run_lots: lots of an approved batch stay issued' USING ERRCODE = 'check_violation'; END IF;
     NEW.retired_at := now();
   END IF;
   RETURN NEW;
@@ -183,7 +191,7 @@ CREATE TRIGGER trg_statement_run_lots_guard BEFORE INSERT OR UPDATE OR DELETE ON
 CREATE OR REPLACE FUNCTION statement_runs_retire_lots() RETURNS trigger
 LANGUAGE plpgsql AS $fn$
 BEGIN
-  IF NEW.status IN ('superseded', 'failed', 'blocked') AND OLD.status IS DISTINCT FROM NEW.status THEN
+  IF NEW.status IN ('superseded', 'failed', 'blocked') AND OLD.status IS DISTINCT FROM NEW.status AND OLD.approved_at IS NULL THEN
     UPDATE statement_run_lots SET active = false WHERE run_id = NEW.id AND active;
   END IF;
   RETURN NULL;
@@ -198,3 +206,5 @@ SELECT l.property_id, l.account_number, l.community_id, l.fiscal_year, l.batch_n
        r.id AS run_id, r.status AS run_status, r.balance_cutoff, r.manifest_sha256, r.built_at, r.approved_at, r.approved_by_email,
        r.released_at, r.printed_at, r.printed_by, r.mailed_at, r.mailed_by
 FROM statement_run_lots l JOIN statement_runs r ON r.id = l.run_id;
+
+COMMIT;

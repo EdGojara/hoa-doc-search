@@ -92,6 +92,17 @@ async function refused(db, q, params, re) { try { await db.query(q, params); ret
   await hold(P3);
   ok('a hold changed on a lot IN the batch after the build requires a rebuild', await refused(db, approve, [rc, OWNER, SHA], /changed after this run was built/));
 
+  // An approved batch that is later superseded keeps its lots issued: they can never be issued again.
+  const P4 = '00000000-0000-4000-8000-0000000000a4';
+  const rd = await batchRun(7); await building(rd); await lot(rd, P4, 7); await built(rd);
+  await db.query(approve, [rd, OWNER, SHA]);
+  await db.query(`UPDATE statement_runs SET status = 'superseded' WHERE id = $1`, [rd]);
+  const kept = (await db.query(`SELECT bool_and(active) AS a FROM statement_run_lots WHERE run_id = $1`, [rd])).rows[0].a;
+  ok('an approved batch keeps its lots issued even if it is later superseded', kept === true);
+  ok('lots of an approved batch cannot be retired by hand either', await refused(db, `UPDATE statement_run_lots SET active = false WHERE run_id = $1`, [rd], /approved batch stay issued/));
+  const re = await batchRun(8); await building(re);
+  ok('so a later batch can never issue that lot again', await refused(db, `INSERT INTO statement_run_lots (run_id, community_id, fiscal_year, batch_number, property_id, status, seq, pdf_first_page, pdf_last_page) VALUES ($1, $2, 2027, 8, $3, 'issued', 0, 1, 1)`, [re, C, P4], /uq_statement_run_lots_issued_once|duplicate key/));
+
   console.log(`\nstatement batches (db): ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
 })();
