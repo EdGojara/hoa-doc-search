@@ -36,7 +36,7 @@ t('report text: rates table first, one line per association, the list for Ed', (
 });
 t('owner instructions: nothing pending, nothing done (one read, no lease taken)', async () => {
   let leased = false;
-  const sb = { from: () => { const b = { select: () => b, like: () => b, in: () => b, order: () => b, limit: async () => ({ data: [], error: null }) }; return b; }, rpc: async () => { leased = true; return { data: true }; } };
+  const sb = { from: () => { const b = { select: () => b, like: () => b, or: () => b, in: () => b, order: () => b, limit: async () => ({ data: [], error: null }) }; return b; }, rpc: async () => { leased = true; return { data: true }; } };
   const r = await OI.runPending(sb);
   assert.deepStrictEqual(r, { pending: 0 }); assert.strictEqual(leased, false);
   assert.ok(OI.ACTIONS.charge_correction && OI.ACTIONS.portfolio_interest_review);

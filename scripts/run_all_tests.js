@@ -183,6 +183,8 @@ const CHECKS = [
   'tests/test_reese_draft_grounding.js',
   'tests/test_statement_hold_requirements_db.js', // release requirements, reclassify, evidence release in real Postgres (PGlite), migrations 629/636/637/638   // hold release needs evidence; owner approval for restricted holds; Amanda's review (Ed 2026-12-01)
   'tests/test_statement_runs.js',          // statement runs in trustEd: holds, cutoff, owner-only approval, release after approval (Ed 2026-12-01)
+  'tests/test_statement_batches.js',       // statement batches: lots selected per batch, issued once, batch-scoped cutoff gate, printed then mailed (Ed 2026-12-04)
+  'tests/test_statement_batches_db.js',    // statement batches in real Postgres (PGlite): migrations 629 + 653 (Ed 2026-12-04)
   'tests/test_statement_run_records.js',   // the permanent per-lot record + rules copy of a statement run (Ed 2026-12-04)
   'tests/test_community_archived.js',
   'tests/test_legal_review_suggest.js',

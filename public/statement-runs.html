@@ -68,10 +68,12 @@
       <div><label for="rComm">Association</label><select id="rComm"><option value="">Select...</option></select></div>
       <div><label for="rCut">Balance cutoff</label><input id="rCut" type="date"></div>
       <div><label for="rMode">Kind</label><select id="rMode"><option value="preview">Sample preview (a few lots)</option><option value="final">Final (owner only)</option></select></div>
+      <div><label for="rRule">Final batch</label><select id="rRule"><option value="zero_balance_clear">Zero balance, nothing pending</option><option value="all_remaining">All lots not yet issued</option></select></div>
+      <button class="btn ghost" id="rCountBtn" type="button">Count batch</button>
       <div><label for="rCount">Sample lots</label><input id="rCount" type="number" min="1" max="25" value="5" style="width:80px;"></div>
       <button class="btn" id="rGo">Build</button>
     </div>
-    <div class="k">Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A sample preview builds a few lots to validate the path and is never approved. A final run is initiated only by the owner, and only after Kat confirms the balance cutoff and the rate approval is verified; until the server has the licensed OCR-A font it is rendered locally through this same run, then appears here for approval.</div>
+    <div class="k">A final run is a numbered batch: it builds only the lots selected when it is requested, and a lot issued in one batch is never included in a later one. Builds use the association's recorded batch inputs (rate, due date, notice, insert) and the current mailing holds. A sample preview builds a few lots to validate the path and is never approved. A final run is initiated only by the owner, and only after Kat confirms the balance cutoff and the rate approval is verified; until the server has the licensed OCR-A font it is rendered locally through this same run, then appears here for approval.</div>
   </div>
 </div>
 
@@ -86,7 +88,7 @@ async function af(url,opts){ opts=opts||{}; const h=Object.assign({},opts.header
   return fetch(url,Object.assign({},opts,{headers:h,credentials:'same-origin'})); }
 async function jpost(url,body){ const r=await af(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})}); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||('HTTP '+r.status)); return d; }
 function say(t,bad){ $('msg').textContent=t||''; $('msg').style.color=bad?'#991b1b':'#166534'; }
-const STATUS={requested:['Requested','warn'],building:['Building','warn'],built:['Built, waiting for approval','warn'],blocked:['Blocked','bad'],failed:['Failed','bad'],approved:['Approved by the owner','ok'],released:['Released for mailing','ok']};
+const STATUS={requested:['Requested','warn'],building:['Building','warn'],built:['Built, waiting for approval','warn'],blocked:['Blocked','bad'],failed:['Failed','bad'],approved:['Approved by the owner','ok'],released:['Released to print','ok']};
 
 async function loadPackage(){
   const y=$('year').value;
@@ -98,14 +100,18 @@ async function loadPackage(){
       const st=STATUS[a.status]||[a.status,'']; const v=a.verification||{};
       const cats=Object.entries(a.held.holds_by_category||{}).map(([k,n])=>esc(k.replace(/_/g,' '))+' '+n).join(', ')||'none';
       const unposted=(v.unposted_interest_runs_not_included||[]).filter(x=>!x.error);
-      const approve=a.can_approve?'<button class="btn" onclick="approveRun(\''+a.run_id+'\',\''+esc(a.community)+'\')">Approve '+esc(a.community)+'</button>':'';
-      const release=a.status==='approved'?'<button class="btn ghost" onclick="releaseRun(\''+a.run_id+'\')">Record mailing release</button>':'';
+      const approve=a.can_approve?'<button class="btn" onclick="approveRun(\''+a.run_id+'\',\''+esc(a.community)+' batch '+esc((a.batch||{}).number||1)+'\')">Approve '+esc(a.community)+' batch '+esc((a.batch||{}).number||1)+'</button>':'';
+      const release=a.status==='approved'?'<button class="btn ghost" onclick="releaseRun(\''+a.run_id+'\')">Record mailing release</button>'
+        :a.status==='released'&&!a.printed?'<button class="btn ghost" onclick="markRun(\''+a.run_id+'\',\'printed\')">Record printed</button>'
+        :a.status==='released'&&!a.mailed?'<button class="btn ghost" onclick="markRun(\''+a.run_id+'\',\'mailed\')">Record mailed</button>':'';
+      const pm=a.status==='released'?'<div class="k" style="margin-top:6px;">Released '+esc(a.released&&a.released.at||'')+'. Printed: '+(a.printed?esc(a.printed.at)+' by '+esc(a.printed.by):'not yet')+'. Mailed: '+(a.mailed?esc(a.mailed.at)+' by '+esc(a.mailed.by):'not yet')+'.</div>':'';
+      const bt=a.batch||{}; const bl='Batch '+esc(bt.number||1)+(bt.rule?' ('+esc(String(bt.rule).replace(/_/g,' '))+(bt.lots?', '+esc(bt.lots)+' lots':'')+')':'');
       const files=(a.files||[]).map(f=>'<a href="#" onclick="event.preventDefault();openFile(\''+a.run_id+'\',\''+esc(f)+'\')">'+esc(f)+'</a>').join(' · ');
-      return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.community)+'</span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
+      return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.community)+' <span class="k">'+bl+'</span></span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
         +'<div class="scroll"><table><tr><th>Balance cutoff</th><th class="num">Statements</th><th class="num">Total due</th><th class="num">Mailing holds</th><th class="num">Counsel holds</th><th class="num">Exceptions</th><th class="num">Held amount</th></tr>'
         +'<tr><td>'+esc(a.balance_cutoff)+'</td><td class="num">'+esc(a.release.statements)+'</td><td class="num">'+usd(a.release.total_pay_this_amount)+'</td><td class="num">'+esc(a.held.mailing_holds)+'</td><td class="num">'+esc(a.held.counsel_hold)+'</td><td class="num">'+esc(a.held.exceptions)+'</td><td class="num">'+usd(a.held.held_pay_this_amount)+'</td></tr></table></div>'
         +'<div class="k" style="margin-top:6px;">Holds by category: '+cats+'. Built '+esc(a.built_at||'')+' at the request of '+esc(a.requested_by)+(a.provenance?' ('+esc(a.provenance.replace(/_/g,' '))+')':'')+'.</div>'
-        +(a.error?'<div class="msg" style="color:#991b1b;">'+esc(a.error)+'</div>':'')
+        +pm+(a.error?'<div class="msg" style="color:#991b1b;">'+esc(a.error)+'</div>':'')
         +(a.holds_changed_since_build?'<div class="msg" style="color:#92400e;">'+a.holds_changed_since_build+' mailing hold(s) changed after this build. Rebuild before approving.</div>':'')
         +'<details><summary>Verification</summary><div class="k">Cutoff printed on every statement: <b>'+(v.every_statement_states_the_cutoff?'yes':'no')+'</b>. Reconciles to owners on file: <b>'+(v.reconciles?'yes':'no')+'</b>. Scanlines present: <b>'+(v.scanlines_present?'yes':'no')+'</b>. Activity after the cutoff, not shown: '+esc((v.activity_after_cutoff_not_shown||{}).statements||0)+' statements. Interest: '+esc(v.interest_included||'')+'.</div>'
         +(unposted.length?'<div class="k" style="margin-top:6px;">Interest prepared but not posted, so NOT on these statements: '+unposted.map(x=>esc(x.process)+' '+esc(x.run_date)+' ('+esc(x.status)+', '+esc(x.owners)+' owners, '+usd(x.interest_cents/100)+')').join('; ')+'</div>':'')+'</details>'
@@ -153,6 +159,10 @@ async function releaseRun(id){
   const note=prompt('Mailing release note (print vendor, date handed off):'); if(note===null) return;
   try{ await jpost('/api/statement-runs/runs/'+id+'/release',{note}); say('Mailing release recorded.'); loadPackage(); }catch(e){ say(e.message,true); }
 }
+async function markRun(id,what){
+  const note=prompt(what==='printed'?'Printing note (who printed, how many):':'Mailing note (where and when mailed):'); if(note===null) return;
+  try{ await jpost('/api/statement-runs/runs/'+id+'/'+what,{note}); say(what==='printed'?'Printing recorded.':'Mailing recorded.'); loadPackage(); }catch(e){ say(e.message,true); }
+}
 async function openFile(id,name){ const r=await af('/api/statement-runs/runs/'+id+'/file?name='+encodeURIComponent(name)); const d=await r.json().catch(()=>({})); if(d.url) window.open(d.url,'_blank','noopener'); else say(d.error||'Could not open the file',true); }
 
 async function loadHolds(){
@@ -180,7 +190,9 @@ async function releaseHold(id, restricted){
   }catch(e){ say(e.message,true); }
 }
 $('hAdd').onclick=async()=>{ try{ await jpost('/api/statement-runs/holds',{ community_id:$('community').value, account_number:$('hAcct').value.trim(), fiscal_year:Number($('year').value), reason_category:$('hCat').value, reason:$('hReason').value.trim(), resolution_owner:$('hOwner').value.trim() }); say('Hold recorded.'); $('hAcct').value=''; $('hReason').value=''; loadHolds(); }catch(e){ say(e.message,true); } };
-$('rGo').onclick=async()=>{ try{ const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value, sample_count:Number($('rCount').value)||5 }); say(d.existing?'A build is already running for this association.':'Building now. Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
+$('rGo').onclick=async()=>{ try{ const final=$('rMode').value==='final'; const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value, sample_count:Number($('rCount').value)||5, ...(final?{batch:{rule:$('rRule').value}}:{}) }); say(d.existing?'A build is already running for this association.':(d.batch?'Batch '+d.batch.number+' ('+d.batch.lots+' lots) is building. ':'Building now. ')+'Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
+$('rCountBtn').onclick=async()=>{ try{ if(!$('rComm').value||!$('rCut').value) return say('Pick the association and the balance cutoff first.',true); const r=await af('/api/statement-runs/batch-selection?community_id='+encodeURIComponent($('rComm').value)+'&year='+encodeURIComponent($('year').value)+'&cutoff='+encodeURIComponent($('rCut').value)+'&rule='+encodeURIComponent($('rRule').value)); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
+  const ex=Object.entries(d.counts.excluded||{}).map(([k,n])=>k.replace(/_/g,' ')+' '+n).join(', ')||'none'; say(d.counts.selected+' of '+d.counts.lots_on_file+' lots qualify. Left out: '+ex+'.'+(d.unidentified_unnarrowed?' '+d.unidentified_unnarrowed+' unidentified receipt group(s) cannot be tied to lots yet.':'')); }catch(e){ say(e.message,true); } };
 $('reload').onclick=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
 $('year').onchange=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
 $('community').onchange=loadHolds;
