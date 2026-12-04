@@ -1216,6 +1216,18 @@ router.get('/communities', async (req, res) => {
 //     doors, pagination becomes worth adding. Today's largest community is
 //     ~250 doors so we're nowhere near the cap.
 // ============================================================================
+// An id list of a whole association (700+ UUIDs) in one .in() filter is a URL the database refuses (Bad Request);
+// the page then showed zero residents. Query in batches, and fail loudly rather than show an empty table.
+async function adoptionInBatches(ids, build, what, size = 150) {
+  const out = [];
+  for (let i = 0; i < ids.length; i += size) {
+    const { data, error } = await build(ids.slice(i, i + size));
+    if (error) throw new Error(`${what}: ${error.message}`);
+    out.push(...(data || []));
+  }
+  return out;
+}
+
 router.get('/community/:communityId/adoption', async (req, res) => {
   try {
     const communityId = req.params.communityId;
@@ -1247,44 +1259,38 @@ router.get('/community/:communityId/adoption', async (req, res) => {
     }
 
     // Step 2: current residencies (one row per resident on a property)
-    const { data: residencies } = await supabase
+    const residencies = await adoptionInBatches(propertyIds, (ids) => supabase
       .from('property_residencies')
       .select('contact_id, property_id, residency_type')
-      .in('property_id', propertyIds)
+      .in('property_id', ids)
       .is('end_date', null)
-      .limit(2000);
+      .limit(2000), 'residencies');
     const contactIds = Array.from(new Set((residencies || []).map((r) => r.contact_id).filter(Boolean)));
 
     // Step 3: contact details (only for current residents we just found)
-    const { data: contacts } = contactIds.length
-      ? await supabase
-          .from('contacts')
-          .select('id, full_name, preferred_name, primary_email')
-          .in('id', contactIds)
-          .limit(2000)
-      : { data: [] };
+    const contacts = await adoptionInBatches(contactIds, (ids) => supabase
+      .from('contacts')
+      .select('id, full_name, preferred_name, primary_email')
+      .in('id', ids)
+      .limit(2000), 'contacts');
     const contactById = Object.fromEntries((contacts || []).map((c) => [c.id, c]));
 
     // Step 4: portal_users for these contacts (matched by contact_id OR email)
     const emails = Array.from(new Set(
       (contacts || []).map((c) => (c.primary_email || '').toLowerCase().trim()).filter(Boolean)
     ));
-    const { data: pUsersByContact } = contactIds.length
-      ? await supabase
-          .from('portal_users')
-          .select('id, email, contact_id, status, invited_at, first_login_at, last_login_at, login_count')
-          .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-          .in('contact_id', contactIds)
-          .limit(2000)
-      : { data: [] };
-    const { data: pUsersByEmail } = emails.length
-      ? await supabase
-          .from('portal_users')
-          .select('id, email, contact_id, status, invited_at, first_login_at, last_login_at, login_count')
-          .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-          .in('email', emails)
-          .limit(2000)
-      : { data: [] };
+    const pUsersByContact = await adoptionInBatches(contactIds, (ids) => supabase
+      .from('portal_users')
+      .select('id, email, contact_id, status, invited_at, first_login_at, last_login_at, login_count')
+      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
+      .in('contact_id', ids)
+      .limit(2000), 'portal users by contact');
+    const pUsersByEmail = await adoptionInBatches(emails, (ids) => supabase
+      .from('portal_users')
+      .select('id, email, contact_id, status, invited_at, first_login_at, last_login_at, login_count')
+      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
+      .in('email', ids)
+      .limit(2000), 'portal users by email');
     // Merge both lookups by id, contact_id-first wins (more specific match)
     const portalUserByContactId = {};
     const portalUserByEmail = {};
