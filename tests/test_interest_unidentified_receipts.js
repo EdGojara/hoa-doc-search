@@ -65,7 +65,9 @@ const base = (extra = {}) => ({
   // Evidence that BANK receives homeowner payments (a ProPay settlement on its statement), lib/banking/homeowner_receiving_accounts.
   bank_accounts: [{ id: BANK, community_id: CID, account_nickname: 'Operating', account_last4: '1111', account_type: 'operating', gl_account_number: '1000', is_active: true }],
   bank_statement_imports: [{ id: 'imp-1', bank_account_id: BANK, status: 'completed', statement_period_start: '2026-01-01', statement_period_end: '2026-12-31' }],
-  bank_statement_transactions: [{ id: 'bst-1', bank_statement_import_id: 'imp-1', posting_date: '2026-07-15', amount_cents: 42500, description: 'PROPAY TRANSFER 123' }],
+  bank_statement_transactions: [{ id: 'bst-1', bank_statement_import_id: 'imp-1', posting_date: '2026-07-15', amount_cents: 42500, description: 'PROPAY TRANSFER 123' },
+    // and after the 8/1 cutover: evidence before the cutover does not make an account receiving for later months
+    { id: 'bst-2', bank_statement_import_id: 'imp-1', posting_date: '2026-08-15', amount_cents: 42500, description: 'PROPAY TRANSFER 456' }],
   homeowner_transactions: [], bank_rec_deposits: [],
   communities: [{ id: CID, gl_cutover_date: '2026-08-01' }],
   conversion_batches: [], conversion_runs: [],
@@ -167,7 +169,7 @@ check('chargedInterestCutoff: a catch-up is checked at its latest month\'s cutof
   assert.strictEqual(M.chargedInterestCutoff([{ id: 'je', homeowner: { charge_category: 'assessment' } }, { id: 'x' }], WV), null);
   const src = fs.readFileSync(path.join(__dirname, '..', 'lib/accounting/monthly_runs.js'), 'utf8');
   const prep = src.slice(src.indexOf("} else if (process === 'journal_entry') {"), src.indexOf("} else if (process === 'account_reconciliation') {"));
-  assert.ok(/chargedInterestCutoff\(items/.test(prep) && /unidentified_receipts_gate'\)\.gate\(/.test(prep), 'a catch-up run lists the open items as a blocking exception when prepared');
+  assert.ok(/chargedInterestCutoff\(items/.test(prep) && /receiptGateForItems\(supabase/.test(prep), 'a catch-up run lists the open items as a blocking exception when prepared');
   const cu = fs.readFileSync(path.join(__dirname, '..', 'lib/ar/interest_catchup.js'), 'utf8');
   assert.ok(/paymentHistoryGate\(supabase/.test(cu), 'the catch-up plan runs paymentHistoryGate per month (which now includes the safeguard)');
 });
