@@ -107,7 +107,7 @@ t('owner preview: rows carry enabled; card warnings only for methods that are on
   const on = SC.feePreview(FQ.validateFeeConfig({ ...ED, credit_card: { ...ED.credit_card, enabled: true }, debit_card: { ...ED.debit_card, enabled: true } }).config);
   assert.ok(on.warnings.some((w) => /Credit card percent is 3\.75%, above 3%/.test(w)));
   assert.ok(on.warnings.some((w) => /fee is set on debit and prepaid cards/.test(w)));
-  assert.ok(/capped at 3%/.test(SC.CARD_ENABLE_WARNING) && /debit and prepaid cards may not be surcharged/.test(SC.CARD_ENABLE_WARNING));
+  assert.ok(/pending confirmation from Stripe/.test(SC.CARD_ENABLE_WARNING) && !/surcharg/i.test(SC.CARD_ENABLE_WARNING), 'neutral: not characterized as a surcharge (Ed 2026-12-03)');
   assert.ok(!/—/.test(SC.CARD_ENABLE_WARNING));
 });
 

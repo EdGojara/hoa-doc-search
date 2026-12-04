@@ -1567,7 +1567,7 @@ async function savePayFees() {
   }
 }
 
-let _payFeeCardWarning = 'Card network rules apply to card payments. A surcharge on credit cards is generally capped at 3% and must be disclosed, and debit and prepaid cards may not be surcharged.';
+let _payFeeCardWarning = "Card network rules and Stripe's terms can limit fees on card payments, and they treat credit, debit and prepaid cards differently. How they apply to Bedrock's payment service fee, charged through Stripe Connect on behalf of the associations, is pending confirmation from Stripe.";
 function payFeeCardConfirmText(methods) {
   const names = methods.map((m) => (m === 'credit_card' ? 'Credit card' : 'Debit card')).join(' and ');
   return `Turn on ${names} payments?\n\n${_payFeeCardWarning}\n\nThis is your decision and is recorded in the audit log.`;
