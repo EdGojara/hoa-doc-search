@@ -251,6 +251,7 @@ const CHECKS = [
   'tests/test_interest_account_isolation.js',
   'tests/test_cutoff_legal_isolation.js',
   'tests/test_receipt_source_normalize.js',
+  'tests/test_interest_reversal_class.js',
   'tests/test_receipt_accounts_scope.js',
   'tests/test_assessment_due_date_consumers.js',
   'tests/test_autopay_open_payable.js',
