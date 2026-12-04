@@ -364,12 +364,16 @@ async function check(name, fn) {
       assert.strictEqual(s.status, 409);
     });
 
-    await check('snapshot-only lot: the home card\'s balance, no history, no statement that would disagree', async () => {
+    await check('snapshot-only lot: the ledger balance, never the old snapshot', async () => {
+      // Ed 2026-12-04: "Do not silently fall back to an old Vantaca balance." The buyer's own ledger has no lines, so the
+      // balance is the ledger's $0 for this owner, never the old snapshot's $300 (which dated from the seller's tenure).
       const r = await call(U_BUYER, `/api/portal/account?property_id=${P_SOLD}`);
-      assert.strictEqual(r.json.balance.balance_cents, 30000);
+      assert.notStrictEqual(r.json.balance && r.json.balance.balance_cents, 30000, 'the old snapshot balance is not shown');
+      assert.ok(!r.json.balance || r.json.balance.balance_cents === 0 || r.json.balance.balance_cents == null);
       assert.deepStrictEqual(r.json.history, []);
-      assert.strictEqual(r.json.statement_available, false);
-      assert.strictEqual((await call(U_BUYER, `/api/portal/account/statement?property_id=${P_SOLD}`)).status, 409);
+      // The ledger ($0, no lines) and the balance shown now agree, so the statement matches the page (it was refused
+      // before only because the snapshot's $300 disagreed with the ledger).
+      assert.strictEqual(r.json.statement_available, r.json.balance != null && r.json.balance.balance_cents === 0);
       const a = await call(U_MULTI, `/api/portal/account?property_id=${P_A}`);
       assert.strictEqual(a.json.statement_available, true);
     });

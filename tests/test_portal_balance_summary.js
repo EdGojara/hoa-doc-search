@@ -120,5 +120,35 @@ let n = 0; const ok = (name) => { n += 1; console.log('  ok', name); };
   assert.ok(!/innerHTML/.test(js), 'the card builds its DOM with textContent only');
   ok('wiring: /me, /balance, My Account and the three pages');
 
+  // ---- one formula: the card's total and the amount charged come from the same function (Ed 2026-12-04) ----
+  for (const [bal, upc, pend] of [[0, 150000, 0], [2500, 150000, 0], [-61500, 150000, 0], [0, 150000, 150000], [2500, 0, 0], [-500, 0, 0], [0, 150000, 50000]]) {
+    const upLine = upc ? { fiscal_year: 2027, amount_cents: upc, due_date: '2027-01-15', billed: false } : null;
+    const s = BS.summarize({ balanceCents: bal, upcoming: upLine, pendingCents: pend });
+    assert.strictEqual(s.total_payable_cents, BS.payableCents({ balanceCents: bal, upcoming: upLine, pendingCents: pend }), `same total for ${bal}/${upc}/${pend}`);
+  }
+  const co = fs.readFileSync(path.join(__dirname, '..', 'lib', 'payments', 'assessment_checkout.js'), 'utf8');
+  assert.ok(/balance_summary'\)\.payableCents\(\{ balanceCents: identity\.balance_cents, upcoming, pendingCents \}\)/.test(co), 'the homeowner Pay amount uses the shared formula');
+  ok('one formula: portal total = Pay page amount');
+
+  // ---- no silent Vantaca fallback: a real lot with no ledger row has no balance; a demo lot keeps its snapshot ----
+  const ledgerMod = require.resolve('../lib/ar/current_owner_ledger');
+  const RCA = require.resolve('../lib/ar/resolve_current_ar');
+  const fakeDb = (isDemo) => ({ from(t) {
+    const q = { _t: t, select() { return q; }, eq() { return q; }, is() { return q; }, order() { return q; }, limit() { return q; },
+      maybeSingle: async () => (t === 'properties' ? { data: { vantaca_account_id: 'V1', community_id: 'c1' } }
+        : t === 'owner_ar_snapshots' ? { data: { balance_total: 412.5, snapshot_date: '2026-06-30' } }
+        : t === 'communities' ? { data: { is_demo: isDemo } } : { data: null }) };
+    return q; } });
+  for (const [isDemo, want, src] of [[false, null, 'none'], [true, 41250, 'snapshot']]) {
+    delete require.cache[RCA]; require.cache[ledgerMod] = { id: ledgerMod, filename: ledgerMod, loaded: true, exports: { ...require('../lib/ar/current_owner_ledger'), currentOwnerBalance: async () => null } };
+    const r = await require('../lib/ar/resolve_current_ar').resolveCurrentAR(fakeDb(isDemo), { propertyId: 'p1' });
+    assert.strictEqual(r.balance_cents, want, `demo=${isDemo}: balance ${want}`); assert.strictEqual(r.source, src);
+  }
+  delete require.cache[RCA]; require.cache[ledgerMod] = { id: ledgerMod, filename: ledgerMod, loaded: true, exports: { ...require('../lib/ar/current_owner_ledger'), currentOwnerBalance: async () => { throw new Error('2 rows'); } } };
+  const bad = await require('../lib/ar/resolve_current_ar').resolveCurrentAR(fakeDb(false), { propertyId: 'p1' });
+  assert.strictEqual(bad.balance_cents, null); assert.strictEqual(bad.source, 'ledger_unavailable');
+  delete require.cache[RCA]; delete require.cache[ledgerMod];
+  ok('no silent fallback: real lot without a ledger row -> no balance; unreadable ledger -> no balance; demo keeps its snapshot');
+
   console.log(`test_portal_balance_summary: ${n} groups passed`);
 })().catch((e) => { console.error(e); process.exit(1); });
