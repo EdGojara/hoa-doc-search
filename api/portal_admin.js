@@ -1185,55 +1185,31 @@ router.get('/communities', async (req, res) => {
 // ============================================================================
 // GET /api/portal-admin/community/:communityId/adoption
 // ----------------------------------------------------------------------------
-// Returns the per-community portal-adoption funnel + per-contact status table.
-// This is the operational view that lets Bedrock staff actually ROLL OUT the
-// portal to a whole community at once instead of inviting one homeowner at
-// a time via the create-user POST.
+// The Portal Adoption screen: seven separate counts plus one row per current
+// owner (and, separately, per tenant). Every number comes from
+// lib/portal/adoption_counts.js, the one counting module; read its header for
+// the definitions. Read-only.
 //
 // Response shape:
 //   {
 //     community: { id, name, slug },
-//     summary: {
-//       total_contacts: <int>,
-//       with_email:     <int>,   // contacts that CAN be invited
-//       invited:        <int>,   // portal_users created for any of them
-//       logged_in_ever: <int>,   // portal_users.first_login_at IS NOT NULL
-//       active_30d:     <int>,   // portal_users.last_login_at within 30d
-//     },
-//     contacts: [
-//       { contact_id, name, email, property_id, property_address,
-//         portal_user_id, portal_status, invited_at, first_login_at,
-//         last_login_at, login_count }
-//     ]
+//     summary: { total_properties, current_owners, owners_valid_email,
+//                accounts_created, invitations_sent, owners_logged_in, active_30d },
+//     detail:  { lots_without_owner, multi_lot_owners, lots_with_joint_owners,
+//                email_status, owners_valid_email_management_inbox,
+//                accounts_created_not_invited, owners_with_revoked_account_only,
+//                tenants, tenants_with_account, accounts_not_current_owner },
+//     contacts: [ { contact_id, relationship: 'owner'|'tenant', name, email,
+//                   email_status, lots, property_id, property_address,
+//                   portal_user_id, portal_status, account_created_at,
+//                   invite_sent_at, first_login_at, last_login_at, login_count } ]
 //   }
-//
-// Notes:
-//   - "Current" residency = property_residencies.end_date IS NULL.
-//   - Contacts WITHOUT a current residency in this community are excluded —
-//     we don't show ex-owners on a current-adoption view. (They're still in
-//     the audit trail via portal_audit_log if they ever had access.)
-//   - Hard-capped at 2000 rows for safety. At scale-50 communities with 1000+
-//     doors, pagination becomes worth adding. Today's largest community is
-//     ~250 doors so we're nowhere near the cap.
 // ============================================================================
-// An id list of a whole association (700+ UUIDs) in one .in() filter is a URL the database refuses (Bad Request);
-// the page then showed zero residents. Query in batches, and fail loudly rather than show an empty table.
-async function adoptionInBatches(ids, build, what, size = 150) {
-  const out = [];
-  for (let i = 0; i < ids.length; i += size) {
-    const { data, error } = await build(ids.slice(i, i + size));
-    if (error) throw new Error(`${what}: ${error.message}`);
-    out.push(...(data || []));
-  }
-  return out;
-}
-
 router.get('/community/:communityId/adoption', async (req, res) => {
   try {
     const communityId = req.params.communityId;
     if (!communityId) return res.status(400).json({ error: 'community_id_required' });
 
-    // Verify community exists
     const { data: community, error: cErr } = await supabase
       .from('communities')
       .select('id, name, slug')
@@ -1242,119 +1218,9 @@ router.get('/community/:communityId/adoption', async (req, res) => {
     if (cErr) throw cErr;
     if (!community) return res.status(404).json({ error: 'community_not_found' });
 
-    // Step 1: properties in this community
-    const { data: properties } = await supabase
-      .from('properties')
-      .select('id, street_address')
-      .eq('community_id', communityId)
-      .limit(2000);
-    const propertyIds = (properties || []).map((p) => p.id);
-    const propertyById = Object.fromEntries((properties || []).map((p) => [p.id, p]));
-    if (propertyIds.length === 0) {
-      return res.json({
-        community,
-        summary: { total_contacts: 0, with_email: 0, invited: 0, logged_in_ever: 0, active_30d: 0 },
-        contacts: [],
-      });
-    }
-
-    // Step 2: current residencies (one row per resident on a property)
-    const residencies = await adoptionInBatches(propertyIds, (ids) => supabase
-      .from('property_residencies')
-      .select('contact_id, property_id, residency_type')
-      .in('property_id', ids)
-      .is('end_date', null)
-      .limit(2000), 'residencies');
-    const contactIds = Array.from(new Set((residencies || []).map((r) => r.contact_id).filter(Boolean)));
-
-    // Step 3: contact details (only for current residents we just found)
-    const contacts = await adoptionInBatches(contactIds, (ids) => supabase
-      .from('contacts')
-      .select('id, full_name, preferred_name, primary_email')
-      .in('id', ids)
-      .limit(2000), 'contacts');
-    const contactById = Object.fromEntries((contacts || []).map((c) => [c.id, c]));
-
-    // Step 4: portal_users for these contacts (matched by contact_id OR email)
-    const emails = Array.from(new Set(
-      (contacts || []).map((c) => (c.primary_email || '').toLowerCase().trim()).filter(Boolean)
-    ));
-    const pUsersByContact = await adoptionInBatches(contactIds, (ids) => supabase
-      .from('portal_users')
-      .select('id, email, contact_id, status, invited_at, first_login_at, last_login_at, login_count')
-      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-      .in('contact_id', ids)
-      .limit(2000), 'portal users by contact');
-    const pUsersByEmail = await adoptionInBatches(emails, (ids) => supabase
-      .from('portal_users')
-      .select('id, email, contact_id, status, invited_at, first_login_at, last_login_at, login_count')
-      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-      .in('email', ids)
-      .limit(2000), 'portal users by email');
-    // Merge both lookups by id, contact_id-first wins (more specific match)
-    const portalUserByContactId = {};
-    const portalUserByEmail = {};
-    for (const u of (pUsersByContact || [])) {
-      if (u.contact_id) portalUserByContactId[u.contact_id] = u;
-      if (u.email) portalUserByEmail[u.email.toLowerCase()] = u;
-    }
-    for (const u of (pUsersByEmail || [])) {
-      if (u.email && !portalUserByEmail[u.email.toLowerCase()]) {
-        portalUserByEmail[u.email.toLowerCase()] = u;
-      }
-    }
-
-    // Step 5: assemble per-contact rows + summary stats
-    const now = Date.now();
-    const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
-    let with_email = 0;
-    let invited = 0;
-    let logged_in_ever = 0;
-    let active_30d = 0;
-
-    const rows = (residencies || []).map((r) => {
-      const c = contactById[r.contact_id];
-      if (!c) return null; // contact deleted, residency stale
-      const email = (c.primary_email || '').toLowerCase().trim();
-      const property = propertyById[r.property_id] || {};
-      const u = portalUserByContactId[c.id] || (email ? portalUserByEmail[email] : null);
-
-      if (email) with_email++;
-      if (u) {
-        invited++;
-        if (u.first_login_at) logged_in_ever++;
-        if (u.last_login_at && (now - new Date(u.last_login_at).getTime()) <= THIRTY_DAYS_MS) {
-          active_30d++;
-        }
-      }
-
-      return {
-        contact_id: c.id,
-        name: c.preferred_name || c.full_name || '',
-        email: c.primary_email || '',
-        residency_type: r.residency_type || null,
-        property_id: r.property_id,
-        property_address: property.street_address || '',
-        portal_user_id: u ? u.id : null,
-        portal_status: u ? u.status : null,
-        invited_at: u ? u.invited_at : null,
-        first_login_at: u ? u.first_login_at : null,
-        last_login_at: u ? u.last_login_at : null,
-        login_count: u ? (u.login_count || 0) : 0,
-      };
-    }).filter(Boolean);
-
-    res.json({
-      community,
-      summary: {
-        total_contacts: rows.length,
-        with_email,
-        invited,
-        logged_in_ever,
-        active_30d,
-      },
-      contacts: rows,
-    });
+    const { loadAdoption } = require('../lib/portal/adoption_counts');
+    const { summary, detail, rows } = await loadAdoption(supabase, communityId, { managementCompanyId: BEDROCK_MGMT_CO_ID });
+    res.json({ community, summary, detail, contacts: rows });
   } catch (err) {
     console.error('[portal_admin] adoption query failed:', err.message);
     res.status(500).json({ error: err.message });

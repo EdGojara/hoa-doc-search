@@ -121,7 +121,7 @@
   /* Funnel cards */
   .funnel {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 12px;
     margin-bottom: 24px;
   }
@@ -148,6 +148,7 @@
   }
   .funnel-card.good .num { color: var(--good); }
   .funnel-card.warn .num { color: var(--warn); }
+  .funnel-notes { font-size: 12px; color: var(--ink-faint); margin: -12px 0 22px; line-height: 1.6; }
 
   /* Action bar */
   .actions-bar {
@@ -476,33 +477,46 @@
   <div id="loadingState" class="loading"><span class="spinner"></span>Pick a community to start.</div>
 
   <div id="resultsWrap" style="display:none;">
+    <!-- Seven separate counts (Ed 2026-12-04). Every number is defined and
+         computed in lib/portal/adoption_counts.js; this page only shows them. -->
     <div class="funnel">
       <div class="funnel-card">
-        <div class="label">Total residents</div>
-        <div class="num" id="numTotal">—</div>
-        <div class="pct" id="pctTotal">Current owners + tenants</div>
+        <div class="label">Total properties</div>
+        <div class="num" id="numProps">—</div>
+        <div class="pct" id="pctProps">Live lots</div>
       </div>
       <div class="funnel-card">
-        <div class="label">With email on file</div>
+        <div class="label">Current owners</div>
+        <div class="num" id="numOwners">—</div>
+        <div class="pct" id="pctOwners">Distinct owners of record</div>
+      </div>
+      <div class="funnel-card">
+        <div class="label">Owners with valid email</div>
         <div class="num" id="numEmail">—</div>
-        <div class="pct" id="pctEmail">Eligible to invite</div>
+        <div class="pct" id="pctEmail"></div>
       </div>
       <div class="funnel-card">
-        <div class="label">Invited</div>
+        <div class="label">Portal accounts created</div>
+        <div class="num" id="numAccounts">—</div>
+        <div class="pct" id="pctAccounts"></div>
+      </div>
+      <div class="funnel-card">
+        <div class="label">Invitations actually sent</div>
         <div class="num" id="numInvited">—</div>
-        <div class="pct" id="pctInvited">Portal user created</div>
+        <div class="pct" id="pctInvited">Email accepted by the mail provider</div>
       </div>
       <div class="funnel-card good">
-        <div class="label">Logged in ever</div>
+        <div class="label">Owners who have logged in</div>
         <div class="num" id="numLoggedIn">—</div>
-        <div class="pct" id="pctLoggedIn">Activated the account</div>
+        <div class="pct" id="pctLoggedIn"></div>
       </div>
       <div class="funnel-card good">
-        <div class="label">Active 30d</div>
+        <div class="label">Active last 30 days</div>
         <div class="num" id="numActive">—</div>
-        <div class="pct" id="pctActive">Logged in within 30 days</div>
+        <div class="pct" id="pctActive"></div>
       </div>
     </div>
+    <div class="funnel-notes" id="funnelNotes"></div>
 
     <div class="actions-bar">
       <div class="left">
@@ -861,7 +875,7 @@ async function loadAdoption(communityId) {
     _moduleConfig = moduleData.module_config || {};
     _portalActive = !!moduleData.community?.portal_active;
 
-    renderFunnel(adoptionData.summary || {});
+    renderFunnel(adoptionData.summary || {}, adoptionData.detail || {});
     renderTable();
     renderModuleConfig();
     loadPilot();
@@ -879,37 +893,59 @@ async function loadAdoption(communityId) {
 // =============================================================================
 // Render
 // =============================================================================
-function renderFunnel(summary) {
-  const total = summary.total_contacts || 0;
-  $('numTotal').textContent = total.toLocaleString();
-  $('numEmail').textContent = (summary.with_email || 0).toLocaleString();
-  $('pctEmail').textContent = pct(summary.with_email || 0, total);
-  $('numInvited').textContent = (summary.invited || 0).toLocaleString();
-  $('pctInvited').textContent = pct(summary.invited || 0, summary.with_email || 0).replace('of total', 'of eligible');
-  $('numLoggedIn').textContent = (summary.logged_in_ever || 0).toLocaleString();
-  $('pctLoggedIn').textContent = pct(summary.logged_in_ever || 0, summary.invited || 0).replace('of total', 'of invited');
-  $('numActive').textContent = (summary.active_30d || 0).toLocaleString();
-  $('pctActive').textContent = pct(summary.active_30d || 0, summary.invited || 0).replace('of total', 'of invited');
+function renderFunnel(summary, detail) {
+  const d = detail || {};
+  const n = (k) => Number(summary[k] || 0);
+  const set = (id, v) => { $(id).textContent = Number(v || 0).toLocaleString(); };
+  const share = (a, b, of) => (b ? `${Math.round((a / b) * 100)}% of ${of}` : '');
+  set('numProps', n('total_properties'));
+  $('pctProps').textContent = d.lots_without_owner ? `${d.lots_without_owner} with no current owner on record` : 'Live lots';
+  set('numOwners', n('current_owners'));
+  $('pctOwners').textContent = d.multi_lot_owners ? `${d.multi_lot_owners} own more than one lot` : 'Distinct owners of record';
+  set('numEmail', n('owners_valid_email'));
+  $('pctEmail').textContent = share(n('owners_valid_email'), n('current_owners'), 'owners');
+  set('numAccounts', n('accounts_created'));
+  $('pctAccounts').textContent = share(n('accounts_created'), n('current_owners'), 'owners');
+  set('numInvited', n('invitations_sent'));
+  $('pctInvited').textContent = d.accounts_created_not_invited
+    ? `${d.accounts_created_not_invited.toLocaleString()} accounts never emailed` : 'Email accepted by the mail provider';
+  set('numLoggedIn', n('owners_logged_in'));
+  $('pctLoggedIn').textContent = share(n('owners_logged_in'), n('current_owners'), 'owners');
+  set('numActive', n('active_30d'));
+  $('pctActive').textContent = share(n('active_30d'), n('current_owners'), 'owners');
+
+  const st = d.email_status || {};
+  const notes = [];
+  notes.push('Owners count once each, however many lots they own; joint owners each count; tenants are not owners.');
+  const noValid = ['no_email', 'invalid_email', 'multiple_emails', 'placeholder', 'shared_unrelated']
+    .filter((k) => st[k]).map((k) => `${st[k]} ${({ no_email: 'no email', invalid_email: 'not a valid address', multiple_emails: 'several addresses in one field', placeholder: 'placeholder address', shared_unrelated: 'inbox shared with an unrelated owner' })[k]}`);
+  if (noValid.length) notes.push(`Owners without a valid email: ${noValid.join(', ')}.`);
+  if (d.owners_valid_email_management_inbox) notes.push(`${d.owners_valid_email_management_inbox} valid emails are management or role inboxes.`);
+  notes.push(`Tenants (shown separately): ${Number(d.tenants || 0).toLocaleString()}, ${Number(d.tenants_with_account || 0).toLocaleString()} with a portal account.`);
+  if (d.accounts_not_current_owner) notes.push(`${d.accounts_not_current_owner} portal accounts hold a lot here but match no current owner or tenant.`);
+  $('funnelNotes').textContent = notes.join(' ');
 }
 
 function renderTable() {
   const tbody = $('contactTbody');
   if (!_contacts.length) {
-    tbody.innerHTML = '<tr><td colspan="7" style="padding:32px;color:var(--ink-faint);text-align:center;">No current residents found for this community.</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" style="padding:32px;color:var(--ink-faint);text-align:center;">No current owners found for this community.</td></tr>';
     return;
   }
   tbody.innerHTML = _contacts.map((c) => {
     const isSelected = _selectedContactIds.has(c.contact_id);
     const hasEmail = !!(c.email && c.email.includes('@'));
-    const isInvited = !!c.portal_user_id;
-    const hasLoggedIn = !!c.first_login_at;
-    const canInvite = hasEmail && !isInvited; // for individual row, can-invite eligibility
+    const hasAccount = !!c.portal_user_id;
+    const isInvited = !!c.invite_sent_at; // proof an invitation email was sent, not just an account
+    const hasLoggedIn = !!(c.first_login_at || c.last_login_at);
+    const canInvite = hasEmail && !hasAccount; // for individual row, can-invite eligibility
 
     // Status pill
     let pillHtml = '';
     if (c.portal_status === 'revoked')         pillHtml = '<span class="pill revoked">Revoked</span>';
     else if (hasLoggedIn)                       pillHtml = '<span class="pill active">Active</span>';
     else if (isInvited)                         pillHtml = '<span class="pill invited">Invited · no login</span>';
+    else if (hasAccount)                        pillHtml = '<span class="pill none">Account created · never invited</span>';
     else if (hasEmail)                          pillHtml = '<span class="pill none">Eligible</span>';
     else                                        pillHtml = '<span class="pill none">No email</span>';
 
@@ -917,8 +953,8 @@ function renderTable() {
     let actionHtml = '';
     if (canInvite) {
       actionHtml = `<button class="row-action" data-action="invite" data-contact-id="${escapeHtml(c.contact_id)}">Invite</button>`;
-    } else if (isInvited && c.portal_status !== 'revoked') {
-      actionHtml = `<button class="row-action" data-action="resend" data-user-id="${escapeHtml(c.portal_user_id)}">Resend invite</button>`;
+    } else if (hasAccount && c.portal_status !== 'revoked') {
+      actionHtml = `<button class="row-action" data-action="resend" data-user-id="${escapeHtml(c.portal_user_id)}">${isInvited ? 'Resend invite' : 'Email invite'}</button>`;
     } else {
       actionHtml = '<span style="color:var(--ink-faint); font-size:11.5px;">—</span>';
     }
@@ -930,7 +966,7 @@ function renderTable() {
     const lastLoginCell = hasLoggedIn
       ? `${escapeHtml(fmtDate(c.last_login_at))}<div style="font-size:11px;color:var(--ink-faint);">${c.login_count || 1} login${c.login_count === 1 ? '' : 's'}</div>`
       : (isInvited
-          ? `<span style="color:var(--ink-faint); font-size:12px;">Invited ${escapeHtml(fmtDate(c.invited_at))}</span>`
+          ? `<span style="color:var(--ink-faint); font-size:12px;">Invited ${escapeHtml(fmtDate(c.invite_sent_at))}</span>`
           : '<span style="color:var(--ink-faint);">—</span>');
 
     return `
@@ -938,7 +974,7 @@ function renderTable() {
         <td class="check">
           <input type="checkbox" class="row-check" data-contact-id="${escapeHtml(c.contact_id)}" ${isSelected ? 'checked' : ''} ${hasEmail ? '' : 'disabled title="Contact has no email"'}>
         </td>
-        <td class="row-name">${escapeHtml(c.name || '—')}</td>
+        <td class="row-name">${escapeHtml(c.name || '—')}${c.relationship === 'tenant' ? ' <span style="font-size:11px;color:var(--ink-faint);">(tenant)</span>' : ''}</td>
         <td>${hasEmail ? `<span class="row-email">${escapeHtml(c.email)}</span>` : '<span class="row-empty-email">no email on file</span>'}</td>
         <td class="row-address">${escapeHtml(c.property_address || '—')}</td>
         <td>${pillHtml}</td>
@@ -1352,8 +1388,8 @@ function quickSelectStale() {
   const SEVEN_DAYS = 7 * 24 * 60 * 60 * 1000;
   _selectedContactIds = new Set(
     _contacts
-      .filter((c) => c.portal_user_id && !c.first_login_at && c.invited_at
-        && (Date.now() - new Date(c.invited_at).getTime()) >= SEVEN_DAYS)
+      .filter((c) => c.portal_user_id && !c.first_login_at && c.invite_sent_at
+        && (Date.now() - new Date(c.invite_sent_at).getTime()) >= SEVEN_DAYS)
       .map((c) => c.contact_id)
   );
   renderTable();
