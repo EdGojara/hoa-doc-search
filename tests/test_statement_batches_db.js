@@ -83,7 +83,7 @@ async function refused(db, q, params, re) { try { await db.query(q, params); ret
   const P3 = '00000000-0000-4000-8000-0000000000a3';
   await db.exec(`INSERT INTO properties VALUES ('${P1}', '1 Test Way'), ('${P2}', '2 Test Way'), ('${P3}', '3 Test Way');`);
   const batchRun = async (n) => (await db.query(`INSERT INTO statement_runs (community_id, fiscal_year, mode, balance_cutoff, requested_by, executor, batch_number, params) VALUES ($1, 2027, 'final', '2026-12-01', 'owner@example.test', 'x', $2, $3) RETURNING id`, [C, n, JSON.stringify({ batch: { number: n, property_ids: [P3] } })])).rows[0].id;
-  const hold = async (p) => db.query(`INSERT INTO statement_mail_holds (community_id, property_id, account_number, fiscal_year, reason_category, reason, resolution_owner, source, created_by) VALUES ($1, $2, $3, 2027, 'other', 'held for a later batch', 'Kat', 'staff', 'staff@example.test')`, [C, p, p.slice(-3)]);
+  const hold = async (p) => { await new Promise((r) => setTimeout(r, 25)); return db.query(`INSERT INTO statement_mail_holds (community_id, property_id, account_number, fiscal_year, reason_category, reason, resolution_owner, source, created_by) VALUES ($1, $2, $3, 2027, 'other', 'held for a later batch', 'Kat', 'staff', 'staff@example.test')`, [C, p, p.slice(-3)]); };
   const approve = `UPDATE statement_runs SET status = 'approved', approved_by_user_id = $2, approved_by_email = 'owner@example.test', approved_manifest_sha256 = $3 WHERE id = $1`;
   const rb = await batchRun(5); await building(rb); await built(rb);
   await hold(P2);

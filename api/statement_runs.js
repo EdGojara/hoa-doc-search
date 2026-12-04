@@ -20,7 +20,7 @@ const UUID = /^[0-9a-f-]{36}$/i;
 const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}`, user_id: u.user && u.user.id });
 const fail = (res, what, err) => {
   const code = err && err.code;
-  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'batch_taken', 'batch_empty', 'not_approved', '23514', 'check_violation', 'final_gate'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
+  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'batch_taken', 'batch_empty', 'not_approved', '23514', 'check_violation', 'final_gate', 'register_not_reconciled', 'reissue_refused'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
   console.error(`[statement_runs] ${what} failed:`, err && err.message);
   res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
 };
@@ -230,5 +230,53 @@ router.post('/runs/:id/mailed', express.json(), async (req, res) => {
     res.json(await SR.recordMailed(supabase, { run_id: req.params.id, by: staffBy(u), note: (req.body || {}).note || null }));
   } catch (err) { fail(res, 'mailed', err); }
 });
+
+// The master mailing register (Ed 2026-12-04, lib/statements/mailing_register): every lot of the association in one
+// state, reconciled to the lot count; read from the batch records, never kept separately.
+const MR = require('../lib/statements/mailing_register');
+router.get('/register', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    const q = req.query || {};
+    const year = Number(q.year);
+    if (!year) return res.status(400).json({ error: 'year is required' });
+    // One association, or every association with active statement inputs for the year.
+    let ids;
+    if (q.community_id) { if (!UUID.test(String(q.community_id))) return res.status(400).json({ error: 'bad community_id' }); ids = [q.community_id]; }
+    else {
+      const { data, error } = await supabase.from('statement_batch_configs').select('community_id').eq('fiscal_year', year).eq('status', 'active');
+      if (error) throw error;
+      ids = [...new Set((data || []).map((c) => c.community_id))];
+    }
+    const { data: comms } = await supabase.from('communities').select('id, name').in('id', ids.length ? ids : ['00000000-0000-0000-0000-000000000000']);
+    const name = Object.fromEntries((comms || []).map((c) => [c.id, c.name]));
+    const associations = [];
+    for (const cid of ids) {
+      const reg = await MR.register(supabase, { community_id: cid, fiscal_year: year, detail: q.detail === '1' });
+      const rx = await MR.listReissues(supabase, { community_id: cid, fiscal_year: year });
+      associations.push({ community: name[cid] || cid, ...reg, reissue_list: rx.reissues, reissues_ready: rx.ready });
+    }
+    associations.sort((a, b) => String(a.community).localeCompare(String(b.community)));
+    res.json({ fiscal_year: year, associations });
+  } catch (err) { fail(res, 'register', err); }
+});
+// Reprints and corrected statements (migration 655): tracked apart from originals.
+router.post('/reissues', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    const b = req.body || {};
+    if (!UUID.test(String(b.community_id || '')) || !Number(b.year)) return res.status(400).json({ error: 'community_id and year are required' });
+    res.json(await MR.recordReissue(supabase, { community_id: b.community_id, fiscal_year: Number(b.year), account_number: b.account_number || null, kind: b.kind, reason: b.reason, by: staffBy(u) }));
+  } catch (err) { fail(res, 'reissue', err); }
+});
+for (const step of ['printed', 'mailed']) {
+  router.post(`/reissues/:id/${step}`, express.json(), async (req, res) => {
+    try {
+      const u = await requireStaff(req, res); if (!u) return;
+      if (!UUID.test(req.params.id)) return res.status(400).json({ error: 'bad id' });
+      res.json(await MR.recordReissueStep(supabase, { id: req.params.id, step, by: staffBy(u) }));
+    } catch (err) { fail(res, `reissue ${step}`, err); }
+  });
+}
 
 module.exports = router;
