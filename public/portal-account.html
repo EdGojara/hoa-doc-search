@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My Account &amp; Payments · Bedrock Homeowner Portal</title>
+<script src="/js/balance-summary.js"></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
   * { box-sizing: border-box; }
@@ -401,6 +402,7 @@
   <p class="page-sub" id="pageSub"></p>
   <div id="switcherSlot"></div>
   <div id="noticeSlot"></div>
+  <div id="summarySlot" style="display:none;"></div>
   <div id="heroSlot"></div>
   <div id="paySlot"></div>
   <div id="upcomingSlot"></div>
@@ -514,13 +516,24 @@ function render(d) {
     return;
   }
 
+  renderSummary(d);
   renderHero(d);
   renderPay(d);
-  renderUpcoming(d);
+  if (!(d.balance_summary && window.BalanceSummary)) renderUpcoming(d);
   renderAutopay(d);
   renderHistory(d);
   renderDocs(d);
   renderContact(d);
+}
+
+// Account summary at the top (Ed 2026-12-04): current balance, the coming year's assessment (not yet
+// due), payments in process and the total to pay, as of the verified ledger-through date. The server's
+// figures (lib/portal/balance_summary.js); it replaces the separate upcoming card when present.
+function renderSummary(d) {
+  if (!d.balance_summary || !window.BalanceSummary) return;
+  const p = d.payments || {};
+  const canPay = !!(p.online && p.pay_url && !p.legal_hold);
+  window.BalanceSummary.render($('summarySlot'), d.balance_summary, { canPay, onPay: () => { location.href = p.pay_url; } });
 }
 
 function renderProperty(d) {
@@ -547,7 +560,7 @@ function renderHero(d) {
     + '<h1>' + esc(head) + '</h1>'
     + '<div class="stat-row">'
     + '<div class="stat-box"><div class="label">Amount due</div><div class="val" id="amountDue">' + money(b.amount_due_cents) + '</div><div class="note">' + (b.amount_due_cents > 0 ? 'Due now' : 'Nothing due now') + '</div></div>'
-    + '<div class="stat-box"><div class="label">' + (b.credit_cents > 0 ? 'Credit' : 'Balance as of') + '</div><div class="val">' + (b.credit_cents > 0 ? money(b.credit_cents) : esc(longDay(b.as_of) || '-')) + '</div>'
+    + '<div class="stat-box"><div class="label">' + (b.credit_cents > 0 ? 'Credit' : 'Account balance as of') + '</div><div class="val">' + (b.credit_cents > 0 ? money(b.credit_cents) : esc(longDay(b.as_of) || '-')) + '</div>'
     + (b.credit_cents > 0 ? '<div class="note">Applied to your next charges</div>' : '') + '</div>'
     + '</div>'
     + (d.shown_through ? '<div class="as-of">Account activity shown through <strong>' + esc(longDay(d.shown_through)) + '</strong>. A payment made after that date appears once it is posted.</div>' : '')

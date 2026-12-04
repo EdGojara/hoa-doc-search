@@ -57,12 +57,14 @@ const UA = require('../lib/portal/upcoming_assessment');
   const portal = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
   assert.ok(/upcoming_assessment: upcomingAssessment,/.test(portal), '/me returns it next to the balance');
   assert.ok(/const upcomingAssessment = financialAccess\.balance\s*\?/.test(portal), '/me only where balances are shown');
-  assert.ok(/upcoming_assessment: await require\('\.\.\/lib\/portal\/upcoming_assessment'\)/.test(portal), '/balance returns it');
+  // Ed 2026-12-04: /balance reads the line once (upcomingLine) for both upcoming_assessment and balance_summary.
+  assert.ok(/const upcomingLine = await require\('\.\.\/lib\/portal\/upcoming_assessment'\)\.upcomingAssessmentFor/.test(portal) && /upcoming_assessment: upcomingLine,/.test(portal), '/balance returns it');
   const home = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal.html'), 'utf8');
   assert.ok(home.includes('id="upcomingNote"') && /ctx\.upcoming_assessment/.test(home), 'home tile shows it');
   // Ed 2026-12-04: payable now. The home Pay amount is the total payable (balance + upcoming, net of credits)
   // when the upcoming line carries it, else the current balance.
-  assert.ok(/amount_cents: upPay \? Number\(upPay\.total_payable_cents\) \|\| 0 : \(Number\(bal\.amount_cents\) \|\| 0\),/.test(home), 'home Pay amount is the total payable');
+  // The account summary's total when the server sent one (Ed 2026-12-04, tests/test_portal_balance_summary.js).
+  assert.ok(/amount_cents: bsum \? Number\(bsum\.total_payable_cents\) \|\| 0 : upPay \? Number\(upPay\.total_payable_cents\) \|\| 0 : \(Number\(bal\.amount_cents\) \|\| 0\),/.test(home), 'home Pay amount is the total payable');
   assert.ok(/up\.total_label/.test(home), 'home tile shows the total payable');
   const bal = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-balance.html'), 'utf8');
   assert.ok(bal.includes('id="upcomingSlot"') && bal.includes('renderUpcoming(ctx.upcoming_assessment)'), 'balance page shows it');

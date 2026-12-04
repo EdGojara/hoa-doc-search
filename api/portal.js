@@ -1803,6 +1803,13 @@ router.get('/me', async (req, res) => {
     const upcomingAssessment = financialAccess.balance
       ? await require('../lib/portal/upcoming_assessment').upcomingAssessmentFor(supabase, { communityId: prop.community_id, propertyId: prop.id })
       : null;
+    // The summary at the top of the portal (Ed 2026-12-04, lib/portal/balance_summary): current balance, upcoming
+    // assessment and due date, payments in process and the total, with the VERIFIED ledger-through date. The balance's
+    // as-of date is that verified date, never the lot's last transaction date.
+    const balanceSummary = financialAccess.balance && balance.amount_cents != null
+      ? await require('../lib/portal/balance_summary').summaryFor(supabase, { communityId: prop.community_id, propertyId: prop.id, balanceCents: balance.amount_cents, access: financialAccess, upcoming: upcomingAssessment })
+      : null;
+    if (balanceSummary && balanceSummary.as_of) balance = { ...balance, as_of: balanceSummary.as_of, as_of_basis: balanceSummary.as_of_basis };
 
     // Compliance — count of open notices we ACTUALLY MAILED the homeowner.
     // Same accuracy gate as GET /compliance: the raw violations table is heavily
@@ -2022,6 +2029,7 @@ router.get('/me', async (req, res) => {
       },
       balance,
       upcoming_assessment: upcomingAssessment,
+      balance_summary: balanceSummary,
       compliance,
       open_requests: openRequests,
       // Board-portal switcher hints (consumed by portal.html header)
@@ -2877,6 +2885,13 @@ router.get('/balance', async (req, res) => {
       }
     }
     const current = currentBlock;
+    // One summary for the top of the page (Ed 2026-12-04): current / upcoming (not yet due) / in process / total,
+    // "as of" the VERIFIED ledger-through date (never the lot's last transaction date).
+    const upcomingLine = await require('../lib/portal/upcoming_assessment').upcomingAssessmentFor(supabase, { communityId: prop.community_id, propertyId: prop.id });
+    const balanceSummary = current
+      ? await require('../lib/portal/balance_summary').summaryFor(supabase, { communityId: prop.community_id, propertyId: prop.id, balanceCents: Math.round((Number(current.balance_total) || 0) * 100), access, upcoming: upcomingLine })
+      : null;
+    if (current && balanceSummary && balanceSummary.as_of) current.snapshot_date = balanceSummary.as_of;
 
     res.json({
       property: {
@@ -2903,7 +2918,8 @@ router.get('/balance', async (req, res) => {
       status: statusKey,
       // Separate from the current balance (Ed 2026-12-01): the coming year's confirmed
       // assessment, labeled not yet billed; null when none. Pay stays the current balance.
-      upcoming_assessment: await require('../lib/portal/upcoming_assessment').upcomingAssessmentFor(supabase, { communityId: prop.community_id, propertyId: prop.id }),
+      upcoming_assessment: upcomingLine,
+      balance_summary: balanceSummary,
       current: current ? {
         snapshot_date: current.snapshot_date,
         balance_total: Number(current.balance_total) || 0,
