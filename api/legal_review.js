@@ -226,14 +226,16 @@ async function billbackSummary(d, plan, postings) {
     }
   }
   const posted = new Map((postings || []).filter((p) => p.status === 'posted' && !p.reversed_at).map((p) => [p.allocation_id, p]));
-  const S2 = require('../lib/legal/review_suggest');
+  // Partial approval (Ed 2026-12-04): each allocation stands alone; a held one is shown with its own reason.
+  const heldBy = new Map((plan.held || []).filter((h) => h.allocation_id).map((h) => [h.allocation_id, h]));
   const rows = allocs.map(({ it, a }) => {
-    const t = S2.triageItem(it);
+    const h = heldBy.get(a.id);
+    const t = h ? { status: 'exception', reasons: [h.reason] } : { status: 'accepted', reasons: [] };
     const p = posted.get(a.id);
     return { classification: a.classification, amount_cents: Number(a.amount_cents), property: a.property_id ? addr.get(a.property_id) || null : null,
       owner: a.tenure_id ? (owners.get(a.tenure_id) || []).join('; ') || null : null, confidence: a.confidence || null, charge_category: a.charge_category || null,
       source_text: (it.source_line_ids || []).map((id) => lineText.get(id)).filter(Boolean).join(' / ') || it.source_text || null,
-      status: p ? 'charged' : (a.classification === 'association_legal_expense' && plan.review && plan.review.status === 'approved') ? 'association_final' : t.status === 'exception' ? 'needs_review' : 'pending_approval', reasons: t.status === 'exception' ? t.reasons : [],
+      status: p ? 'charged' : h ? 'held' : (a.classification === 'association_legal_expense' && plan.review && plan.review.status === 'approved') ? 'association_final' : 'pending_approval', reasons: t.status === 'exception' ? t.reasons : [],
       posting: p ? { journal_entry_id: p.journal_entry_id, homeowner_transaction_id: p.homeowner_transaction_id, posted_at: p.posted_at } : null };
   });
   const sum = (f) => rows.filter(f).reduce((t, r) => t + r.amount_cents, 0);
@@ -247,9 +249,9 @@ async function billbackSummary(d, plan, postings) {
     const k = accts.length === 1 ? accts[0] : 'association legal expense';
     expense.set(k, (expense.get(k) || 0) + Number(a.amount_cents));
   }
-  const homeowner = sum((r) => r.classification === 'homeowner_recoverable');
+  const homeowner = sum((r) => r.classification === 'homeowner_recoverable' && r.status !== 'held');
   const charged = sum((r) => r.status === 'charged');
-  const final = { ar_cents: homeowner, owners: rows.filter((r) => r.classification === 'homeowner_recoverable').length,
+  const final = { ar_cents: homeowner, owners: rows.filter((r) => r.classification === 'homeowner_recoverable' && r.status !== 'held').length, held_cents: sum((r) => r.status === 'held'),
     expense: [...expense.entries()].map(([account, cents]) => ({ account, cents })), bedrock_cents: sum((r) => r.classification === 'bedrock_corporate'), ap_cents: Number(d.invoice.total_cents),
     method: plan.mode === 'direct' ? (charged ? 'posted directly to homeowner AR with the accrual' : 'posts directly to homeowner AR with the accrual when approved')
       : charged ? 'accrued to legal expense, owner share then billed back to homeowner AR (net result shown)' : 'accrued to legal expense; the owner share is billed back to homeowner AR when approved',
@@ -267,8 +269,8 @@ async function billbackSummary(d, plan, postings) {
     }
     original = { reference: plan.accrual.reference, posting_date: plan.accrual.posting_date, lines: [...by.values()] };
   }
-  return { review_status: plan.review ? plan.review.status : 'none', ready: plan.ready, blocking: plan.blocking, final, original,
-    homeowner_cents: sum((r) => r.classification === 'homeowner_recoverable'), charged_cents: sum((r) => r.status === 'charged'),
+  return { review_status: plan.review ? plan.review.status : 'none', ready: plan.ready, blocking: plan.blocking, held: plan.held || [], postable: plan.postable || null, final, original,
+    homeowner_cents: sum((r) => r.classification === 'homeowner_recoverable' && r.status !== 'held'), held_cents: sum((r) => r.status === 'held'), charged_cents: sum((r) => r.status === 'charged'),
     association_cents: sum((r) => r.classification === 'association_legal_expense'), rows, review_url: `/app/financial/legal?id=${d.invoice.id}` };
 }
 

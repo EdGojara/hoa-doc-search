@@ -48570,6 +48570,7 @@ ${questionsPage}
       const tag = (st) => st === 'charged' ? '<span style="background:#dcfce7;color:#166534;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;">CHARGED TO OWNER</span>'
         : st === 'association_final' ? '<span style="background:#f1f5f9;color:#334155;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;">ASSOCIATION EXPENSE</span>'
         : st === 'needs_review' ? '<span style="background:#fef3c7;color:#92400e;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;">NEEDS REVIEW</span>'
+        : st === 'held' ? '<span style="background:#fef3c7;color:#92400e;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;">HELD FOR REVIEW</span>'
         : '<span style="background:#dbeafe;color:#1e40af;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:700;">AWAITING APPROVAL</span>';
       const rows = b.rows.map((x) => `<tr style="border-top:1px solid #f1f5f9;">
           <td style="padding:6px 8px;">${x.classification === 'homeowner_recoverable' ? `<b>${apEsc(x.owner || 'owner not on file')}</b><div style="color:#64748b;">${apEsc(x.property || '')}</div>` : x.classification === 'association_legal_expense' ? '<b>Association (General Matters)</b>' : apEsc(x.classification.replace(/_/g, ' '))}</td>
@@ -48579,7 +48580,7 @@ ${questionsPage}
       box.innerHTML = `<div style="border:1px solid #e2e8f0;border-left:4px solid #b8952b;border-radius:8px;padding:12px 14px;background:#fff;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
           <b style="color:#0b1d34;">Homeowner legal bill-back</b>
-          <span style="font-size:12px;color:#475569;">Billable to owners ${money(b.homeowner_cents)} · charged ${money(b.charged_cents)} · association ${money(b.association_cents)} · review ${apEsc(b.review_status)}</span>
+          <span style="font-size:12px;color:#475569;">Billable to owners ${money(b.homeowner_cents)} · charged ${money(b.charged_cents)} · association ${money(b.association_cents)}${b.held_cents ? ` · held ${money(b.held_cents)} (stays legal expense until resolved)` : ''} · review ${apEsc(b.review_status)}</span>
         </div>
         ${b.original ? `<div style="margin:8px 0 0;padding:8px 10px;background:#fff;border:1px dashed #cbd5e1;border-radius:6px;font-size:12.5px;">
           <b style="color:#475569;">Original posted coding</b> <span style="color:#64748b;">(${apEsc(b.original.reference || '')} ${apEsc(b.original.posting_date || '')}, kept as posted)</span>:

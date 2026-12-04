@@ -81,7 +81,19 @@ function fakeDb(seed) {
       const r = reviews.find((x) => x.ap_invoice_id === a.p_ap_invoice_id);
       if (!r) return { data: { ok: false, error: 'no_review' }, error: null };
       if (r.revision !== a.p_base_revision) return { data: { ok: false, error: 'stale', revision: r.revision }, error: null };
-      if (r.status === 'approved') return { data: { ok: true, already: true, review_id: r.id, revision: r.revision }, error: null };
+      if (r.status === 'approved') {
+        if (db.legacy508) return { data: { ok: true, already: true, review_id: r.id, revision: r.revision }, error: null };
+        // 652: claim only the allocations with no live posting (a held allocation resolved since)
+        let added = 0;
+        for (const p of a.p_postings) {
+          if (postings.some((x) => x.allocation_id === p.allocation_id && ['pending', 'posted'].includes(x.status))) continue;
+          postings.push(Object.assign({ id: id('post'), review_id: r.id, ap_invoice_id: a.p_ap_invoice_id, community_id: r.community_id, review_revision: r.revision, status: 'pending', claim_token: null, claimed_at: null, created_at: new Date().toISOString(),
+            item_id: (rowsOf('legal_invoice_allocations').find((x) => x.id === p.allocation_id) || {}).item_id || null }, p));
+          added++;
+        }
+        if (added) rowsOf('legal_invoice_review_events').push({ review_id: r.id, action: 'treatment_approved', actor: a.p_actor, summary: Object.assign({ supplemental: true, claims_added: added }, a.p_summary) });
+        return { data: { ok: true, already: true, added, review_id: r.id, revision: r.revision }, error: null };
+      }
       // atomic: validate every claim before writing any
       for (const p of a.p_postings) if (postings.some((x) => x.allocation_id === p.allocation_id && ['pending', 'posted'].includes(x.status))) return { data: null, error: { code: '23505', message: 'duplicate live allocation' } };
       Object.assign(r, { status: 'approved', approved_revision: r.revision, approved_by: a.p_actor, approved_at: new Date().toISOString() });
@@ -191,7 +203,8 @@ t('plan: owner-specific lines bill back Dr 1300 / Cr the accrued 5870; the gener
   assert.ok(p.ready, p.blocking.join('; '));
   assert.strictEqual(p.postings.length, 2);
   p.postings.forEach((x) => { assert.strictEqual(x.debit_account_id, 'a1300'); assert.strictEqual(x.credit_account_id, 'a5870'); assert.notStrictEqual(x.credit_account_id, 'a2000'); });
-  assert.deepStrictEqual(p.totals, { homeowner_cents: 247246, association_cents: 19027, bedrock_cents: 0 });
+  assert.deepStrictEqual(p.totals, { homeowner_cents: 247246, association_cents: 19027, bedrock_cents: 0, held_cents: 0 });
+  assert.deepStrictEqual(p.held, []);
   assert.strictEqual(p.totals.homeowner_cents + p.totals.association_cents + p.totals.bedrock_cents, p.invoice_total_cents);
   assert.strictEqual(p.posting_date, '2026-08-31', 'defaults to the accrual date');
 });
@@ -219,25 +232,30 @@ t('plan: a line coded to 5860 is credited back to 5860, line by line', async () 
   assert.ok(p.ready, p.blocking.join('; '));
   assert.deepStrictEqual(p.postings.map((x) => x.credit_account_id), ['a5870', 'a5860']);
 });
-t('plan: the owner reviewed must still own the property (a sale since the draft blocks)', async () => {
+t('plan: the owner reviewed must still own the property (a sale since the draft HOLDS that charge only)', async () => {
   const db = fakeDb(seed());
   db.tables.ownership_tenures.find((x) => x.property_id === 'p-glen').end_date = '2026-09-15';
   db.tables.ownership_tenures.push({ id: 'ten-buyer', property_id: 'p-glen', kind: 'owner', end_date: null });
   const p = await T.planTreatment(db, twoOwnersOneGeneral(), { periods: OPEN });
-  assert.ok(!p.ready && p.blocking.some((b) => /no longer the current owner/.test(b)));
+  assert.ok(p.ready, p.blocking.join('; '));
+  assert.deepStrictEqual(p.postings.map((x) => x.property_id), ['p-clear'], 'the other owner still posts');
+  assert.strictEqual(p.held.length, 1); assert.strictEqual(p.held[0].property_id, 'p-glen'); assert.ok(/no longer the current owner/.test(p.held[0].reason));
+  assert.strictEqual(p.totals.held_cents, 105830);
+  assert.strictEqual(p.totals.homeowner_cents + p.totals.association_cents + p.totals.held_cents, p.invoice_total_cents, 'allocated + held = invoice total');
 });
-t('plan: an unaccrued invoice, a former client, an exception or needs-review all block', async () => {
+t('plan: an unaccrued invoice or a former client blocks; an exception or needs-review HOLDS that allocation', async () => {
   const db = fakeDb(seed());
   const un = await T.planTreatment(db, invoice([item('it-1', LINE, [owner(1000, 'p-a')])], { invoice: Object.assign({}, twoOwnersOneGeneral().invoice, { total_cents: 1000, accrued: false }) }), { periods: OPEN });
   assert.ok(!un.ready && un.blocking.some((b) => /accrual/.test(b)));
   const ro = await T.planTreatment(db, invoice([item('it-1', LINE, [owner(1000, 'p-a')])], { readOnly: 'Leaving Bedrock (last day 2026-09-30): view only.' }), { periods: OPEN });
   assert.ok(!ro.ready && ro.blocking.some((b) => /Leaving Bedrock/.test(b)));
   const nr = await T.planTreatment(db, invoice([item('it-1', LINE, [assoc(1000, { classification: 'needs_review', evidence: [] })])]), { periods: OPEN });
-  assert.ok(!nr.ready, 'uncertain recoverability is flagged, never defaulted to general');
+  assert.strictEqual(nr.held.length, 1, 'uncertain recoverability is held, never defaulted to general');
+  assert.strictEqual(nr.postings.length, 0); assert.strictEqual(nr.totals.association_cents, 0); assert.strictEqual(nr.totals.held_cents, 1000);
   const former = await T.planTreatment(db, invoice([item('it-1', LINE, [owner(1000, 'p-a', { tenure_match: 'former' })])]), { periods: OPEN });
-  assert.ok(!former.ready && former.blocking.some((b) => /owner at the time/.test(b)), 'ownership change blocks');
+  assert.ok(former.postings.length === 0 && former.held.some((h) => /owner at the time/.test(h.reason)), 'ownership change holds that charge');
   const bk = await T.planTreatment(db, invoice([item('it-1', LINE, [owner(1000, 'p-a', { bankruptcy_stop: true, evidence: [CONFIRMED] })])]), { periods: OPEN });
-  assert.ok(!bk.ready && bk.blocking.some((b) => /bankruptcy/.test(b)), 'bankruptcy stops a homeowner charge');
+  assert.ok(bk.postings.length === 0 && bk.held.some((h) => /bankruptcy/.test(h.reason)), 'bankruptcy without Kat\u2019s evaluation holds the homeowner charge');
 });
 t('plan: bankruptcy work kept as association expense is approvable once confirmed', async () => {
   const db = fakeDb(seed());
@@ -253,7 +271,7 @@ t('plan: Bedrock responsibility refuses without a receivable-from-Bedrock accoun
   const db = fakeDb(seed());
   const bedrock = { id: 'al-b', amount_cents: 7000, classification: 'bedrock_corporate', property_id: null, tenure_match: 'not_applicable', confidence: 'none', charge_category: null, bankruptcy_stop: false, suggested: false, evidence: [], note: 'Resale certificate work is the manager’s cost under the management agreement' };
   const p = await T.planTreatment(db, invoice([item('it-1', LINE, [bedrock])]), { periods: OPEN });
-  assert.ok(!p.ready && p.blocking.some((b) => /receivable-from-Bedrock/.test(b)));
+  assert.ok(p.postings.length === 0 && p.held.some((h) => /receivable-from-Bedrock/.test(h.reason)), 'held, never posted to 1375');
   db.tables.chart_of_accounts.push({ id: 'a1390', community_id: CG, account_number: '1390', account_name: 'Due from Bedrock (management company)', is_active: true });
   const p2 = await T.planTreatment(db, invoice([item('it-1', LINE, [bedrock])]), { periods: OPEN });
   assert.ok(p2.ready, p2.blocking.join('; '));
@@ -486,6 +504,132 @@ t('postHomeownerCharge: stamps tenure_id only when given (other callers unchange
 });
 
 // ---- former clients ---------------------------------------------------------
+// ---- partial approval (Ed 2026-12-04) -----------------------------------------
+// "Post the verified, recoverable charges and hold only the individual charges requiring further review."
+// "A dismissed bankruptcy should not automatically prevent billing. Have Kat evaluate ..."
+const KAT_OK = { kind: 'kat_bankruptcy_evaluation', agent: 'kat-ai@example.test', status: 'dismissed', conclusion: 'permitted', basis: 'Case dismissed before these services; no stay or discharge covers post-dismissal fees.', restrictions: 'none found' };
+const dismissedNR = (amount, pid) => owner(amount, pid, { classification: 'needs_review', charge_category: null, bankruptcy_stop: true,
+  note: 'Amanda (AI): NEEDS DECISION - bankruptcy dismissed (status report): whether these fees are recoverable after the case.' });
+const activeNR = (amount, pid) => owner(amount, pid, { classification: 'needs_review', charge_category: null, bankruptcy_stop: true,
+  evidence: [{ kind: 'bankruptcy', value: 'bankruptcy on file for this property' }], note: 'Amanda (AI): NEEDS DECISION - active bankruptcy (status report): no owner charge without counsel.' });
+// One invoice line per item (the payable fingerprint), each coded to 5870 by withLines.
+const mixed = () => textInvoice([textItem('it-1', 'Owner A - Process Payment', [owner(10000, 'p-a')]), textItem('it-2', 'Owner B - Process Payment', [dismissedNR(5000, 'p-b')]),
+  textItem('it-3', 'Owner C - Process Payment', [activeNR(3000, 'p-clear')]), textItem('it-4', 'General matters', [assoc(2000)])], '280595');
+const pair = () => textInvoice([textItem('it-1', 'Owner A - Process Payment', [owner(10000, 'p-a')]), textItem('it-2', 'Owner B - Process Payment', [owner(5000, 'p-b', { bankruptcy_stop: true })])], '280595');
+
+t('partial: one invoice posts the verified owner charge and holds the dismissed and the active bankruptcy, each with its reason', async () => {
+  const db = fakeDb(seed()); const d = withLines(db, mixed()); const P = posters(db);
+  const plan = await T.planTreatment(db, d, { periods: OPEN });
+  assert.ok(plan.ready, plan.blocking.join('; '));
+  assert.deepStrictEqual(plan.postings.map((x) => x.property_id), ['p-a']);
+  assert.deepStrictEqual(plan.held.map((h) => h.property_id), ['p-b', 'p-clear']);
+  assert.ok(/Kat's recorded evaluation/.test(plan.held[0].reason), plan.held[0].reason);
+  assert.ok(/active bankruptcy/.test(plan.held[1].reason), plan.held[1].reason);
+  assert.ok(plan.held.every((h) => h.allocation_id && h.amount_cents > 0 && h.item));
+  assert.deepStrictEqual(plan.postable, { count: 1, cents: 10000, homeowner_count: 1, homeowner_cents: 10000 });
+  assert.strictEqual(plan.totals.homeowner_cents + plan.totals.association_cents + plan.totals.held_cents, plan.invoice_total_cents);
+  const out = await approve(db, d, P);
+  assert.ok(out.ok, JSON.stringify(out));
+  assert.strictEqual(P.calls.je.length, 1); assert.strictEqual(P.calls.charge.length, 1);
+  assert.strictEqual(P.calls.charge[0].propertyId, 'p-a');
+  assert.strictEqual(db.tables.legal_invoice_postings.length, 1, 'held allocations are never claimed');
+  assert.strictEqual(out.held.length, 2);
+});
+t('partial: a dismissed bankruptcy posts once Kat records that charging is permitted; active never does', async () => {
+  const db = fakeDb(seed());
+  const plan = (a) => T.planTreatment(db, invoice([item('it-1', LINE, [a])]), { periods: OPEN });
+  const cleared = await plan(owner(5000, 'p-b', { bankruptcy_stop: true, evidence: [KAT_OK] }));
+  assert.ok(cleared.ready && cleared.postings.length === 1 && !cleared.held.length, JSON.stringify(cleared.held));
+  const none = await plan(owner(5000, 'p-b', { bankruptcy_stop: true }));
+  assert.ok(none.postings.length === 0 && /Kat's recorded evaluation/.test(none.held[0].reason), 'no evaluation: held, not blocked');
+  assert.ok(none.ready, 'one held charge never blocks the invoice');
+  const refused = await plan(owner(5000, 'p-b', { bankruptcy_stop: true, evidence: [Object.assign({}, KAT_OK, { conclusion: 'not_permitted' })] }));
+  assert.strictEqual(refused.postings.length, 0);
+  const thin = await plan(owner(5000, 'p-b', { bankruptcy_stop: true, evidence: [Object.assign({}, KAT_OK, { basis: 'ok' })] }));
+  assert.strictEqual(thin.postings.length, 0, 'an evaluation needs its basis written');
+  const active = await plan(owner(5000, 'p-b', { bankruptcy_stop: true, evidence: [{ kind: 'bankruptcy', value: 'bankruptcy on file for this property' }, KAT_OK] }));
+  assert.ok(active.postings.length === 0 && /active bankruptcy/.test(active.held[0].reason), 'automatic stay: held whatever is recorded');
+  const activeNote = await plan(owner(5000, 'p-b', { bankruptcy_stop: true, evidence: [KAT_OK], note: 'Amanda (AI): NEEDS DECISION - active bankruptcy (report): no owner charge without counsel.' }));
+  assert.strictEqual(activeNote.postings.length, 0);
+});
+t('partial: invoice-level problems still block the whole invoice (no 1300, no accrual, stale/closed date, read-only)', async () => {
+  const db = fakeDb(seed()); db.tables.chart_of_accounts = db.tables.chart_of_accounts.filter((a) => a.account_number !== '1300');
+  const p = await T.planTreatment(db, withLines(db, mixed()), { periods: OPEN });
+  assert.ok(!p.ready && p.blocking.some((b) => /1300/.test(b)));
+  const db2 = fakeDb(seed()); withLines(db2, mixed());
+  const closed = await T.planTreatment(db2, mixed(), { postingDate: '2026-08-31', periods: { closedThrough: async () => '2026-08-31', openPeriod: async () => ({ id: 'per' }) } });
+  assert.ok(!closed.ready && closed.blocking.some((b) => /closed through/.test(b)));
+  const ro = await T.planTreatment(db2, Object.assign(mixed(), { readOnly: 'view only' }), { periods: OPEN });
+  assert.ok(!ro.ready);
+  const off = mixed(); off.invoice.total_cents += 5;
+  const bad = await T.planTreatment(db2, off, { periods: OPEN });
+  assert.ok(!bad.ready && bad.blocking.some((b) => /add up|invoice total/.test(b)), 'held amounts are counted: allocated + held must equal the invoice');
+});
+// The resolution recorded on an approved review (legal_review_resolve_held, migration 652): in the stand-in, the
+// allocation row and the loaded draft both carry Kat's evaluation.
+function resolveHeld(db, d, allocationId, patch) {
+  Object.assign(db.tables.legal_invoice_allocations.find((a) => a.id === allocationId), patch);
+  for (const it of d.saved.items) for (const a of it.allocations) if (a.id === allocationId) Object.assign(a, patch);
+}
+t('partial: a held charge resolved later posts on the next approval, once; the posted ones are never claimed again', async () => {
+  const db = fakeDb(seed());
+  const d = withLines(db, pair()); const P = posters(db);
+  const first = await approve(db, d, P);
+  assert.ok(first.ok && P.calls.je.length === 1 && first.held.length === 1);
+  d.saved.review.status = 'approved';
+  const still = await approve(db, d, P);
+  assert.ok(still.ok && still.posted.length === 0 && still.resolved_claims === 0, 'nothing resolved yet: nothing new');
+  resolveHeld(db, d, 'al-p-b', { evidence: [KAT_OK] });
+  const plan = await T.planTreatment(db, d, { periods: OPEN });
+  assert.deepStrictEqual(plan.postings.map((x) => x.allocation_id), ['al-p-b'], 'only the newly ready allocation is left to post');
+  const second = await approve(db, d, P);
+  assert.ok(second.ok, JSON.stringify(second));
+  assert.strictEqual(second.resolved_claims, 1);
+  assert.strictEqual(P.calls.je.length, 2); assert.strictEqual(P.calls.charge.length, 2);
+  const je = P.calls.je[1];
+  assert.strictEqual(je.lines[0].account_id, 'a1300'); assert.strictEqual(je.lines[1].account_id, 'a5870', 'a reclass from the accrued expense, never AP');
+  const third = await approve(db, d, P);
+  assert.ok(third.ok && third.posted.length === 0 && third.resolved_claims === 0);
+  assert.strictEqual(P.calls.je.length, 2); assert.strictEqual(P.calls.charge.length, 2);
+  assert.strictEqual(db.tables.legal_invoice_postings.filter((p) => p.status === 'posted').length, 2);
+  assert.deepStrictEqual(db.tables.legal_invoice_postings.map((p) => p.allocation_id).sort(), ['al-p-a', 'al-p-b']);
+});
+t('partial: before migration 652 a resolved charge on an approved review says so and posts nothing', async () => {
+  const db = fakeDb(seed()); db.legacy508 = true;
+  const d = withLines(db, pair()); const P = posters(db);
+  assert.ok((await approve(db, d, P)).ok);
+  d.saved.review.status = 'approved';
+  resolveHeld(db, d, 'al-p-b', { evidence: [KAT_OK] });
+  const out = await approve(db, d, P);
+  assert.ok(!out.ok && out.error === 'migration_pending', JSON.stringify(out));
+  assert.strictEqual(P.calls.je.length, 1);
+});
+t('partial, direct mode: the accrual debits the held amount to its coded expense and balances; resolved later it reclasses to 1300', async () => {
+  const db = fakeDb(seed()); db.tables.ap_invoices[0].posting_journal_entry_id = null;
+  const d = withLines(db, textInvoice([textItem('it-1', 'Owner A - Process Payment', [owner(10000, 'p-a')]), textItem('it-2', 'Owner B - Process Payment', [owner(5000, 'p-b', { bankruptcy_stop: true })]),
+    textItem('it-3', 'General matters', [assoc(2000)])], '280595'));
+  db.tables.ap_invoice_lines.find((l) => l.id === 'tl-it-3').gl_account_id = 'a5860';
+  d.invoice.accrued = false; const P = posters(db);
+  const plan = await T.planTreatment(db, d, { periods: OPEN });
+  assert.ok(plan.ready && plan.mode === 'direct', plan.blocking.join('; '));
+  const out = await approve(db, d, P);
+  assert.ok(out.ok, JSON.stringify(out));
+  const acc = P.calls.je.find((j) => j.source_module === 'ap_invoice');
+  const dr = (acct) => acc.lines.filter((l) => l.account_id === acct).reduce((t, l) => t + l.debit_cents, 0);
+  assert.strictEqual(dr('a1300'), 10000); assert.strictEqual(dr('a5870'), 5000, 'held stays legal expense'); assert.strictEqual(dr('a5860'), 2000);
+  assert.strictEqual(acc.lines.find((l) => l.account_id === 'a2000').credit_cents, 17000, 'AP credited once for the invoice total');
+  assert.strictEqual(P.calls.charge.length, 1);
+  d.saved.review.status = 'approved'; d.invoice.accrued = true;   // as review_data.loadInvoice reads it now
+  resolveHeld(db, d, 'al-p-b', { evidence: [KAT_OK] });
+  const later = await approve(db, d, P);
+  assert.ok(later.ok && later.resolved_claims === 1, JSON.stringify(later));
+  const re = P.calls.je[P.calls.je.length - 1];
+  assert.strictEqual(re.source_module, 'ap_billback');
+  assert.deepStrictEqual(re.lines.map((l) => [l.account_id, l.debit_cents, l.credit_cents]), [['a1300', 5000, 0], ['a5870', 0, 5000]]);
+  assert.strictEqual(P.calls.je.filter((j) => j.source_module === 'ap_invoice').length, 1, 'never a second accrual');
+  assert.strictEqual(P.calls.charge.length, 2);
+});
+
 t('former client: terminated, or terminating past the last day; not while still in notice', () => {
   const today = '2026-10-11';
   assert.ok(FC.isFormerClient({ management_status: 'terminating', management_end_date: '2026-09-30' }, today), 'Eaglewood');

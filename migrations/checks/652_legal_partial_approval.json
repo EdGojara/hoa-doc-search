@@ -1,0 +1,74 @@
+{
+  "migration": "652_legal_partial_approval.sql",
+  "summary": "Legal invoice partial approval (Ed 2026-12-04). legal_review_approve on an already approved review now claims the given postings whose allocation has no live posting (a held allocation resolved since) and returns added = n; already-claimed allocations are skipped. Adds legal_review_resolve_held (records one held allocation's resolution in place on an approved review: classification, charge category, an appended evidence entry, note; refused with a live posting) and the 'held_resolved' event action. Posts nothing; changes no existing row.",
+  "requires": [
+    "508_legal_review_approval.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the event action CHECK being replaced is named legal_invoice_review_events_action_check",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'legal_invoice_review_events'::regclass AND conname = 'legal_invoice_review_events_action_check'",
+      "expect": 1
+    },
+    {
+      "name": "every existing event action is still allowed",
+      "sql": "SELECT count(*)::int FROM legal_invoice_review_events WHERE action NOT IN ('draft_saved', 'treatment_approved', 'posting_recorded', 'posting_reversed', 'posting_cancelled', 'review_reopened', 'held_resolved')",
+      "expect": 0
+    },
+    {
+      "name": "legal_review_approve (508) is present",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'legal_review_approve'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "legal_invoice_review_events: action CHECK adds held_resolved.",
+    "Replaces legal_review_approve: same checks as 508; on an approved review at the same revision it inserts claims only for allocations with no pending/posted posting and returns added; the first approval is unchanged.",
+    "Adds legal_review_resolve_held(uuid, uuid, text, text, text, jsonb, text). EXECUTE to service_role only.",
+    "No existing row changes; no posting, journal entry or homeowner charge is written."
+  ],
+  "objects": {
+    "added": [
+      "function:legal_review_resolve_held"
+    ],
+    "changed": [
+      "constraint:legal_invoice_review_events.legal_invoice_review_events_action_check",
+      "function:legal_review_approve"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "legal_invoice_reviews": 0,
+    "legal_invoice_allocations": 0,
+    "legal_invoice_postings": 0,
+    "journal_entries": 0,
+    "homeowner_transactions": 0
+  },
+  "protected": [
+    {
+      "table": "legal_invoice_allocations",
+      "order_by": "id"
+    },
+    {
+      "table": "legal_invoice_postings",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "event action CHECK allows held_resolved",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'legal_invoice_review_events'::regclass AND conname = 'legal_invoice_review_events_action_check' AND pg_get_constraintdef(oid) LIKE '%held_resolved%'",
+      "expect": 1
+    },
+    {
+      "name": "approve reports claims added",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'legal_review_approve' AND prosrc LIKE '%v_added%'",
+      "expect": 1
+    },
+    {
+      "name": "only service_role may execute resolve_held",
+      "sql": "SELECT (CASE WHEN has_function_privilege('service_role', 'legal_review_resolve_held(uuid, uuid, text, text, text, jsonb, text)', 'EXECUTE') AND NOT has_function_privilege('anon', 'legal_review_resolve_held(uuid, uuid, text, text, text, jsonb, text)', 'EXECUTE') AND NOT has_function_privilege('authenticated', 'legal_review_resolve_held(uuid, uuid, text, text, text, jsonb, text)', 'EXECUTE') THEN 1 ELSE 0 END)::int",
+      "expect": 1
+    }
+  ]
+}

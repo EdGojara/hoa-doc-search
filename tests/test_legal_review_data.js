@@ -85,6 +85,23 @@ t('buildDraft: bankruptcy in the text sets the stop even though the browser did 
   assert.strictEqual(a.bankruptcy_stop, true);
 });
 
+t('buildDraft: Kat records a dismissed-bankruptcy evaluation; nobody else can, and a re-save carries hers forward', () => {
+  const S = require('../lib/legal/review_suggest');
+  const ev = { status: 'dismissed', conclusion: 'permitted', basis: 'Case dismissed before these services; no stay applies to the fees.', restrictions: 'none found' };
+  const body = () => { const b = goodBody(); Object.assign(b.items[1].allocations[0], { classification: 'homeowner_recoverable', charge_category: 'attorney_fee', bankruptcy_evaluation: ev }); return b; };
+  const kat = R.buildDraft(loaded(), body(), 'kat-ai@bedrocktx.com').items[1].allocations[0];
+  const rec = kat.evidence.find((e) => e.kind === 'kat_bankruptcy_evaluation');
+  assert.ok(rec && rec.agent === 'kat-ai@bedrocktx.com' && rec.conclusion === 'permitted');
+  assert.strictEqual(kat.bankruptcy_stop, true, 'the stop stays recorded; Kat\u2019s evaluation is what clears it');
+  assert.strictEqual(S.triageItem({ amount_cents: 3000, allocations: [kat] }).hard.some((r) => /bankrupt/.test(r)), false);
+  const staff = R.buildDraft(loaded(), body(), 'staff@example.test').items[1].allocations[0];
+  assert.ok(!staff.evidence.some((e) => e.kind === 'kat_bankruptcy_evaluation'), 'only Kat records an evaluation');
+  assert.ok(S.triageItem({ amount_cents: 3000, allocations: [staff] }).hard.some((r) => /Kat/.test(r)));
+  const saved = loaded({ saved: { review: { id: 'r', revision: 1, status: 'draft' }, items: [{ allocations: [Object.assign({ id: 'a1' }, kat)] }] } });
+  const carried = R.buildDraft(saved, body(), 'amanda-ai@bedrocktx.com').items[1].allocations[0];
+  assert.ok(carried.evidence.some((e) => e.kind === 'kat_bankruptcy_evaluation' && e.agent === 'kat-ai@bedrocktx.com'), 'carried forward unchanged');
+});
+
 t('buildDraft: a staff-picked property is marked staff, confidence none, with the override noted', () => {
   const b = goodBody(); b.items[0].allocations[0].property_id = P2;
   const a = R.buildDraft(loaded(), b).items[0].allocations[0];
