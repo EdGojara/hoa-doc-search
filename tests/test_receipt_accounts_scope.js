@@ -92,7 +92,8 @@ const base = (extra = {}) => ({
 const rec = (id) => ({ id: `rec-${id}`, community_id: CID, bank_account_id: id, period_end: '2026-11-30', status: 'in_progress', difference_cents: 0 });
 const S = { rate_bps: 1000, grace_days: 30 };
 const gate = (d) => M.paymentHistoryGate(d, { community_id: CID, run_date: '2026-12-01', latest_receipt_date: '2026-11-29', settings: S });
-const codes = (g) => g.map((x) => `${x.code}:${x.severity}`);
+// Ed 2026-12-03 (post, reverse later): receipt-evidence findings are recorded on the run, not holds.
+const codes = (g) => g.map((x) => `${x.code}:${x.post_then_reverse ? 'recorded' : x.severity}`);
 
 check('gate: an unreconciled reserve or debit-card account with no homeowner receipts no longer blocks; the receiving account reconciled = clear', async () => {
   const g = await gate(fakeDb(base({ bank_reconciliations: [rec('operating')] })));
@@ -105,7 +106,7 @@ check('gate: an unreconciled reserve or debit-card account with no homeowner rec
 check('gate: the receiving account unreconciled blocks, naming it', async () => {
   const g = await gate(fakeDb(base()));
   const b = g.find((x) => x.code === 'bank_not_reconciled');
-  assert.ok(b && b.severity === 'blocking'); assert.deepStrictEqual(b.accounts.map((a) => a.id), ['operating']);
+  assert.ok(b && b.post_then_reverse && b.severity === 'info'); assert.deepStrictEqual(b.accounts.map((a) => a.id), ['operating']);
 });
 check('gate: a RESERVE account that receives homeowner payments is required, even when Kat does not reconcile it', async () => {
   const tx = [...base().bank_statement_transactions, { id: 't2', bank_statement_import_id: 'imp-res', posting_date: '2026-11-21', amount_cents: 9900, description: 'VANTACA PAYOUT' }];
@@ -121,16 +122,16 @@ check('gate: GL evidence (a homeowner receipt whose entry debits the account\'s 
     journal_entry_lines: [{ journal_entry_id: 'je-1', account_id: 'coa-1200', debit_cents: 42500 }] })));
   const sc = g.find((x) => x.code === 'receipt_accounts_scope');
   assert.deepStrictEqual(sc.required.map((a) => a.id), ['reserve']);
-  assert.ok(codes(g).includes('bank_not_reconciled:blocking'));
+  assert.ok(codes(g).includes('bank_not_reconciled:recorded'));
 });
 check('gate: no account with evidence = unverified history, blocking; the receipt gap and 2420 checks are unchanged', async () => {
   const g = await gate(fakeDb(base({ bank_statement_transactions: [] })));
-  assert.ok(codes(g).includes('payment_history_unverified:blocking'));
+  assert.ok(codes(g).includes('payment_history_unverified:recorded'));
   const gap = await M.paymentHistoryGate(fakeDb(base({ bank_reconciliations: [rec('operating')] })), { community_id: CID, run_date: '2026-12-01', latest_receipt_date: '2026-11-01', settings: S });
-  assert.ok(codes(gap).includes('payment_history_incomplete:blocking'));
+  assert.ok(codes(gap).includes('payment_history_incomplete:recorded'));
   const u = await gate(fakeDb(base({ bank_reconciliations: [rec('operating')], community_account_roles: [{ community_id: CID, role: 'unidentified_receipts', account_id: 'a2420' }],
     journal_entry_lines: [{ id: 'l1', account_id: 'a2420', debit_cents: 0, credit_cents: 5000, journal_entries: { community_id: CID, posting_date: '2026-11-15', status: 'posted', void_reversal_je_id: null, reference: 'JE-1' } }] })));
-  assert.ok(codes(u).includes('unidentified_receipts_open:blocking'));
+  assert.ok(codes(u).includes('unidentified_receipts_open:recorded'));
 });
 
 (async () => {
