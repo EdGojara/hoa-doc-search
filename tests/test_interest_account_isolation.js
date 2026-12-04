@@ -89,6 +89,12 @@ t('Kat\'s prompt and tools: routine interest posts under her authority; only ind
   assert.ok(!/interest posting under standing authority is paused/.test(req));
 });
 
+t('the sweep re-checks the balance cutoffs even when the daily review already ran', () => {
+  const ir = fs.readFileSync(path.join(__dirname, '..', 'lib/accounting/interest_review.js'), 'utf8');
+  const fn = ir.slice(ir.indexOf('async function runIfDue'), ir.indexOf('async function confirmCutoffs'));
+  assert.ok(/already reviewed today[\s\S]{0,40}\{[\s\S]{0,400}confirmCutoffs\(supabase/.test(fn.slice(fn.indexOf('if (last'))), 'cutoffs re-checked on a reviewed day');
+});
+
 (async () => {
   let pass = 0; let fail = 0;
   for (const [n, fn] of tests) { try { await fn(); pass++; console.log(`  ok   ${n}`); } catch (e) { fail++; console.log(`  FAIL ${n}\n        ${e.stack.split('\n').slice(0, 3).join('\n        ')}`); } }
