@@ -56,11 +56,12 @@ async function _firstCommunityName(communityIds) {
   return data ? data.name : null;
 }
 
-function magicLinkUrl(req, token) {
+function magicLinkUrl(req, token, role = null) {
   // Construct an absolute URL the email can carry. Render terminates SSL at
   // the edge; respect x-forwarded-proto.
   // PUBLIC_PORTAL_URL when set (portal.bedrocktxai.com), else the request's host (lib/portal/public_host).
-  return `${require('../lib/portal/public_host').portalLinkBase(req)}/portal-login.html?token=${token}`;
+  // A builder's link keeps the request's host: builder pages are not served on the portal host.
+  return `${require('../lib/portal/public_host').portalLinkBase(req, process.env, { builder: role === 'builder' })}/portal-login.html?token=${token}`;
 }
 
 async function logAudit(action, opts = {}) {
@@ -205,7 +206,7 @@ router.post('/users', async (req, res) => {
         expires_at: expiresAt.toISOString(),
         created_by: invited_by || null,
       });
-      magicLink = magicLinkUrl(req, token);
+      magicLink = magicLinkUrl(req, token, role);
       await logAudit('magic_link_generated', { portal_user_id: user.id, performed_by: invited_by, notes: 'purpose=invite' });
     }
 
@@ -215,8 +216,10 @@ router.post('/users', async (req, res) => {
     if (magicLink && email_invite && email) {
       try {
         const communityName = await _firstCommunityName(community_ids);
+        const firstId = Array.isArray(community_ids) ? community_ids[0] : null;
+        const features = await require('../lib/portal/homeowner_features').homeownerFeaturesFor(supabase, firstId);
         const { sendPortalInvite } = require('../lib/email/portal_invite');
-        const send = await sendPortalInvite({ toEmail: email, toName: full_name, communityName, magicLink, role });
+        const send = await sendPortalInvite({ toEmail: email, toName: full_name, communityName, magicLink, role, features });
         emailed = !!(send && send.ok);
         if (emailed) await logAudit('invite_emailed', { portal_user_id: user.id, performed_by: invited_by, notes: `to=${email}` });
         else console.warn('[portal_admin] invite email not sent:', send && send.error);
@@ -302,11 +305,13 @@ router.post('/users/:id/magic-link', async (req, res) => {
     // is on for the account's association. Checked before any link is touched.
     // A board account's homeowner lots are held the same way (launch_hold.js).
     let heldLots = null;
+    let linkRole = null;
     {
       const { data: hu, error: huErr } = await supabase.from('portal_users').select('id, role, status')
         .eq('id', req.params.id).eq('management_company_id', BEDROCK_MGMT_CO_ID).maybeSingle();
       if (huErr) throw huErr;
       if (!hu) return res.status(404).json({ error: 'user_not_found' });
+      linkRole = hu.role;
       const LH = require('../lib/portal/launch_hold');
       const chk = await LH.checkUserLinkAllowed(supabase, { id: hu.id, role: hu.role });
       if (!chk.ok) {
@@ -335,17 +340,18 @@ router.post('/users/:id/magic-link', async (req, res) => {
     });
     await logAudit('magic_link_generated', { portal_user_id: req.params.id, performed_by: performedBy, notes: `purpose=${purpose}` });
 
-    const magic_link = magicLinkUrl(req, token);
+    const magic_link = magicLinkUrl(req, token, linkRole);
     // Optionally email the invite instead of returning it for copy/paste.
     let emailed = false;
     if (req.body && req.body.email) {
       try {
         const { data: u } = await supabase.from('portal_users').select('email, full_name, role').eq('id', req.params.id).maybeSingle();
         if (u && u.email) {
-          const { data: sc } = await supabase.from('portal_user_communities').select('communities:community_id(name)').eq('portal_user_id', req.params.id).is('revoked_at', null).limit(1).maybeSingle();
+          const { data: sc } = await supabase.from('portal_user_communities').select('community_id, communities:community_id(name)').eq('portal_user_id', req.params.id).is('revoked_at', null).limit(1).maybeSingle();
           const communityName = sc && sc.communities ? sc.communities.name : null;
+          const features = await require('../lib/portal/homeowner_features').homeownerFeaturesFor(supabase, sc ? sc.community_id : null);
           const { sendPortalInvite } = require('../lib/email/portal_invite');
-          const send = await sendPortalInvite({ toEmail: u.email, toName: u.full_name, communityName, magicLink: magic_link, role: u.role });
+          const send = await sendPortalInvite({ toEmail: u.email, toName: u.full_name, communityName, magicLink: magic_link, role: u.role, features });
           emailed = !!(send && send.ok);
           if (emailed) await logAudit('invite_emailed', { portal_user_id: req.params.id, performed_by: performedBy, notes: `to=${u.email}` });
           else console.warn('[portal_admin] invite email not sent:', send && send.error);
@@ -1266,6 +1272,10 @@ const _createRosterAccounts = (rows, opts) => SilentCreate.createRosterAccounts(
 // "not yet emailed" list for the next Preview.
 async function _sendInvitesInBackground(items, { req, community, access, performedBy }) {
   const { sendPortalInvite } = require('../lib/email/portal_invite');
+  // What the invitation names: this association's homeowner features (fail-closed), never more than the preview showed.
+  const features = await require('../lib/portal/homeowner_features').homeownerFeaturesFor(supabase, community.id);
+  if (!access.balance) { features.balance = false; features.payments = false; }
+  if (!access.payments) features.payments = false;
   const perSec = Math.max(1, Number(process.env.PORTAL_INVITE_SEND_PER_SEC || 2));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   let sent = 0; let failed = 0;
@@ -1280,7 +1290,7 @@ async function _sendInvitesInBackground(items, { req, community, access, perform
         });
         if (linkErr) { failed++; console.warn(`[portal_admin] invite link failed for ${it.portal_user_id}: ${linkErr.message}`); return; }
         const args = { toEmail: it.email, toName: it.name, communityName: community.name, magicLink: magicLinkUrl(req, token),
-          role: 'homeowner', balance: access.balance, payments: access.payments };
+          role: 'homeowner', features };
         let send = await sendPortalInvite(args).catch((e) => ({ ok: false, error: e.message }));
         if (!(send && send.ok)) { await wait(2000); send = await sendPortalInvite(args).catch((e) => ({ ok: false, error: e.message })); }
         if (!(send && send.ok)) { failed++; console.warn(`[portal_admin] invite email failed for ${it.portal_user_id}: ${(send && send.error) || 'send failed'}`); return; }
@@ -1332,7 +1342,8 @@ router.post('/community/:communityId/bulk-invite', async (req, res) => {
     const preview = {
       community: { id: community.id, name: community.name, portal_active: community.portal_active === true, launch_hold: holdHeld },
       preview_hash: hash, cross_check, counts: roster.counts,
-      invitation_mentions: { balance: !!access.balance, payments: !!access.payments },
+      invitation_mentions: await (async () => { const f = await require('../lib/portal/homeowner_features').homeownerFeaturesFor(supabase, community.id);
+        return { balance: !!access.balance, payments: !!(access.balance && access.payments), compliance: f.compliance, arc: f.arc }; })(),
       send_in_progress: _sendsInFlight.has(community.id),
     };
     if (mode === 'preview') {
@@ -1435,9 +1446,11 @@ router.post('/users/:id/resend-invite', async (req, res) => {
     // the hold is on for the account's association. Prior links are left as they are.
     // A board account's homeowner lots are held the same way (launch_hold.js).
     let heldLots = null;
+    let linkRole = null;
     {
       const { data: ru, error: ruErr } = await supabase.from('portal_users').select('role').eq('id', userId).maybeSingle();
       if (ruErr) throw ruErr;
+      linkRole = ru ? ru.role : null;
       const LH = require('../lib/portal/launch_hold');
       const chk = await LH.checkUserLinkAllowed(supabase, { id: userId, role: ru ? ru.role : null });
       if (!chk.ok) {
@@ -1447,20 +1460,20 @@ router.post('/users/:id/resend-invite', async (req, res) => {
       if (chk.homeowner_lots_held) heldLots = chk.held_community_ids;
     }
 
-    // Find the property tied to this user (for the email context line)
-    let propertyAddress = '';
+    // The association tied to this user (its name and its homeowner features for the email)
     let communityName = '';
+    let communityId = null;
     try {
       const { data: scope } = await supabase
         .from('portal_user_properties')
-        .select('properties:property_id(street_address, communities:community_id(name))')
+        .select('properties:property_id(community_id, communities:community_id(name))')
         .eq('portal_user_id', userId)
         .is('revoked_at', null)
         .limit(1)
         .maybeSingle();
       if (scope?.properties) {
-        propertyAddress = scope.properties.street_address || '';
         communityName = scope.properties.communities?.name || '';
+        communityId = scope.properties.community_id || null;
       }
     } catch (_) { /* not fatal */ }
 
@@ -1484,28 +1497,18 @@ router.post('/users/:id/resend-invite', async (req, res) => {
     await logAudit('magic_link_generated', { portal_user_id: userId, performed_by: invitedBy, notes: 'purpose=invite via=resend' });
 
     // Email it
-    const url = magicLinkUrl(req, token);
-    const firstName = (user.full_name || '').split(/\s+/)[0] || '';
+    const url = magicLinkUrl(req, token, linkRole);
     let emailSent = false;
     let emailError = null;
     try {
+      // The resend (Ed 2026-12-04): the invitation's voice and facts, a new 7-day link, the association's features only.
+      const features = await require('../lib/portal/homeowner_features').homeownerFeaturesFor(supabase, communityId);
+      const mail = require('../lib/email/homeowner_portal_emails').resend({ toName: user.full_name, associationName: communityName || null, link: url, features });
       const send = await sendEmail({
         to: user.email,
-        subject: `Your ${communityName || 'Bedrock'} homeowner portal invitation`,
-        html: `
-          <p>Hi${firstName ? ' ' + escapeHtml(firstName) : ''},</p>
-          <p>Here's a fresh link to set up your homeowner portal access${communityName ? ' for <strong>' + escapeHtml(communityName) + '</strong>' : ''}${propertyAddress ? ' — ' + escapeHtml(propertyAddress) : ''}.</p>
-          <p style="margin: 22px 0;">
-            <a href="${escapeHtml(url)}" style="display:inline-block; background:#1A3050; color:white; padding:13px 24px; border-radius:7px; text-decoration:none; font-weight:500; font-family: Inter, Arial, sans-serif;">
-              Set up your portal access →
-            </a>
-          </p>
-          <p style="font-size:13px; color:#666;">This invite link is valid for 7 days. Replies come to our team if you need help.</p>
-          <p style="font-size:12px; color:#888;">Or paste this URL in your browser:<br><span style="font-family:monospace; font-size:11px; word-break:break-all;">${escapeHtml(url)}</span></p>
-          <p style="color:#555; font-size:11px; margin-top:26px; padding-top:14px; border-top:1px solid #ddd;">
-            Bedrock Association Management · (832) 588-2485 · info@bedrocktx.com
-          </p>
-        `,
+        subject: mail.subject,
+        html: mail.html,
+        text: mail.text,
         tags: [
           { name: 'module', value: 'portal_admin' },
           { name: 'event', value: 'invite_resent' },
