@@ -354,6 +354,7 @@
       const rows = [
         bd.current_balance_cents < 0 ? ['Credit on account', '-' + usd(-bd.current_balance_cents)] : ['Current balance', usd(bd.current_balance_cents)],
         [bd.upcoming.label ? bd.upcoming.label.replace(/^Upcoming: /, '') : 'Upcoming assessment', usd(bd.upcoming.amount_cents)],
+        ...(bd.pending_payments_cents > 0 ? [['Payment in process', '-' + usd(bd.pending_payments_cents)]] : []),
         ['Total amount payable', usd(bd.total_payable_cents)],
       ];
       const box = $('breakdown');

@@ -70,9 +70,9 @@ const UA = require('../lib/portal/upcoming_assessment');
   assert.ok(/up\.total_label/.test(bal), 'balance page shows the total payable');
 
   // ---- total payable now (Ed 2026-12-04): current balance + upcoming, net of credits, never below 0 ----
-  assert.deepStrictEqual(UA.payableTotal(7252, line), { current_balance_cents: 7252, upcoming_cents: 61500, total_payable_cents: 68752 });
-  assert.deepStrictEqual(UA.payableTotal(0, line), { current_balance_cents: 0, upcoming_cents: 61500, total_payable_cents: 61500 });
-  assert.deepStrictEqual(UA.payableTotal(-20000, line), { current_balance_cents: -20000, upcoming_cents: 61500, total_payable_cents: 41500 }, 'a credit is netted');
+  assert.deepStrictEqual(UA.payableTotal(7252, line), { current_balance_cents: 7252, upcoming_cents: 61500, pending_payments_cents: 0, total_payable_cents: 68752 });
+  assert.deepStrictEqual(UA.payableTotal(0, line), { current_balance_cents: 0, upcoming_cents: 61500, pending_payments_cents: 0, total_payable_cents: 61500 });
+  assert.deepStrictEqual(UA.payableTotal(-20000, line), { current_balance_cents: -20000, upcoming_cents: 61500, pending_payments_cents: 0, total_payable_cents: 41500 }, 'a credit is netted');
   assert.strictEqual(UA.payableTotal(-61500, line).total_payable_cents, 0, 'fully prepaid: nothing payable');
   assert.strictEqual(UA.payableTotal(-70000, line).total_payable_cents, 0, 'never below zero');
   const wt = UA.withTotals(line, -20000);
@@ -80,5 +80,19 @@ const UA = require('../lib/portal/upcoming_assessment');
   assert.strictEqual(wt.total_basis, 'Current balance $0.00 plus the 2027 assessment $615.00, less your credit of $200.00');
   assert.ok(/You can pay it now/.test(wt.note) && /prepaid assessment/.test(wt.note) && /January 1, 2027/.test(wt.note));
   assert.strictEqual(wt.label, line.label, 'the upcoming line itself is unchanged');
+  // ---- payments already made, not yet on the ledger, are netted out (no double payment) ----
+  assert.strictEqual(UA.payableTotal(7252, line, 50000).total_payable_cents, 18752, 'a pending ACH reduces the total');
+  assert.strictEqual(UA.payableTotal(0, line, 61500).total_payable_cents, 0, 'pending covers it: nothing payable');
+  assert.ok(/less your payment of \$500\.00 in process/.test(UA.withTotals(line, 0, 50000).total_basis));
+  const P = (o) => ({ product_type: 'assessment_payment', fee_type: 'assessment', initiated_by: 'homeowner_portal', ...o });
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'processing' })), true, 'ACH processing');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'settled', posting_state: 'pending' })), true, 'settled, not yet posted');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'settled', posting_state: 'review' })), true, 'settled, held for review');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'settled', posting_state: 'posted' })), false, 'posted: already in the ledger balance');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'settled', posting_state: 'reversed' })), false, 'refunded');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'awaiting_payment' })), false, 'not authorized yet');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'failed' })), false);
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'processing', initiated_by: 'live_verification' })), false, 'owner $1 verification');
+  assert.strictEqual(UA.isPendingPayment(P({ settlement_state: 'processing', fee_type: 'processing_fee' })), false, 'the fee row is not the assessment');
   console.log('test_portal_upcoming_assessment: ok');
 })().catch((e) => { console.error(e); process.exit(1); });
