@@ -228,8 +228,11 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
     assert.strictEqual(PH.homeownerOrigin(req('portal.bedrocktxai.com'), { APP_BASE_URL: 'https://app.bedrocktxai.com' }), 'https://portal.bedrocktxai.com');
     assert.strictEqual(PH.homeownerOrigin(req('evil.example.com'), { APP_BASE_URL: 'https://app.bedrocktxai.com' }), 'https://app.bedrocktxai.com');
     assert.strictEqual(PH.portalLinkBase(req('app.bedrocktxai.com'), { PUBLIC_PORTAL_URL: 'https://portal.bedrocktxai.com' }), 'https://portal.bedrocktxai.com', 'the one config wins');
-    assert.strictEqual(PH.portalLinkBase(req('app.bedrocktxai.com'), {}), 'https://app.bedrocktxai.com', 'before the domain is live: the request host');
-    assert.strictEqual(PH.portalLinkBase(null, {}), 'https://app.bedrocktxai.com');
+    assert.strictEqual(PH.portalLinkBase(req('app.bedrocktxai.com'), {}), 'https://portal.bedrocktxai.com', 'homeowner links go to the portal address (Ed 2026-12-04)');
+    assert.strictEqual(PH.portalLinkBase(null, {}), 'https://portal.bedrocktxai.com');
+    assert.strictEqual(PH.portalLinkBase(req('app.bedrocktxai.com'), {}, { builder: true }), 'https://app.bedrocktxai.com', 'a builder link keeps the request host (builder pages are not on the portal host)');
+    assert.strictEqual(PH.portalLinkBase(req('evil.example.com'), {}, { builder: true }), 'https://app.bedrocktxai.com');
+    assert.strictEqual(PH.portalLinkBase({ get: () => 'localhost:3000', protocol: 'http' }, {}), 'http://localhost:3000', 'local development keeps its origin');
     assert.strictEqual(PH.portalLinkBase(req('evil.example.com'), { PUBLIC_PORTAL_URL: 'javascript:alert(1)' }).startsWith('https://evil'), false, 'a bad config value is ignored and an unknown host is not trusted for https');
     assert.strictEqual(PH.publicAddress({}), 'portal.bedrocktxai.com');
   });
@@ -304,7 +307,8 @@ const form = (o) => ({ name: 'Patricia Sample', address: '100 Oak Lane', account
     assert.strictEqual(mail.sent.length, 1);
     const m = mail.sent[0];
     assert.strictEqual(m.to, 'new@example.com');
-    assert.ok(m.text.startsWith('Hello Patricia,'));
+    assert.ok(m.text.startsWith('Hi Patricia,'), 'the invitation greeting');
+    assert.ok(/portal\.bedrocktxai\.com/.test(m.text) && /expires in seven days/.test(m.text) && /Homeowner Portal/.test(m.subject));
     assert.ok(/\/portal-login\.html\?token=[0-9a-f]{64}/.test(m.text), 'the link opens the confirm page');
     assert.ok(/\(832\) 588-2485/.test(m.text) && /info@bedrocktx\.com/.test(m.text));
     assert.ok(!/[–—]/.test(m.text + m.html), 'no en or em dashes');

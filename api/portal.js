@@ -402,9 +402,9 @@ function makeMagicToken() {
   return crypto.randomBytes(32).toString('hex');
 }
 
-function magicLinkUrl(req, token) {
-  // PUBLIC_PORTAL_URL when set (portal.bedrocktxai.com), else the request's host (lib/portal/public_host).
-  return `${require('../lib/portal/public_host').portalLinkBase(req)}/portal-login.html?token=${token}`;
+function magicLinkUrl(req, token, { builder = false } = {}) {
+  // PUBLIC_PORTAL_URL when set, else portal.bedrocktxai.com; a builder's link keeps the request's host (lib/portal/public_host).
+  return `${require('../lib/portal/public_host').portalLinkBase(req, process.env, { builder })}/portal-login.html?token=${token}`;
 }
 
 async function logAudit(action, opts = {}) {
@@ -800,25 +800,14 @@ router.post('/request-link', express.json({ limit: '8kb' }), async (req, res) =>
     // getting "your community's homeowner portal" for a builder submissions
     // portal. (Ed 2026-07-15.)
     const isBuilder = user.role === 'builder';
-    const portalName = isBuilder ? 'Bedrock builder portal' : 'Bedrock homeowner portal';
-    const url = magicLinkUrl(req, token);
+    // The sign-in email (Ed 2026-12-04): the invitation's voice, "Homeowner Portal", the link's real lifetime.
+    const url = magicLinkUrl(req, token, { builder: isBuilder });
+    const mail = require('../lib/email/homeowner_portal_emails').signin({ toName: user.full_name, link: url, builder: isBuilder, hours: MAGIC_LINK_TTL_HOURS });
     const send = await sendEmail({
       to: user.email,
-      subject: `Your sign-in link for the ${portalName}`,
-      html: `
-        <p>Hi${user.full_name ? ' ' + escapeHtml(user.full_name.split(' ')[0]) : ''},</p>
-        <p>Click below to sign in to the ${escapeHtml(portalName)}${isBuilder ? ' to review your submissions and approval letters' : ''}. The link is valid for ${MAGIC_LINK_TTL_HOURS} hour${MAGIC_LINK_TTL_HOURS === 1 ? '' : 's'}.</p>
-        <p style="margin: 20px 0;">
-          <a href="${escapeHtml(url)}" style="display:inline-block; background:#1A3050; color:white; padding:12px 22px; border-radius:7px; text-decoration:none; font-weight:500;">
-            Sign in to portal
-          </a>
-        </p>
-        <p style="font-size:12px; color:#666;">If you didn't request this, you can ignore this email. The link expires automatically.</p>
-        <p style="font-size:12px; color:#666;">Or copy this URL into your browser:<br><span style="font-family:monospace; font-size:11px; word-break:break-all;">${escapeHtml(url)}</span></p>
-        <p style="color:#555; font-size:11px; margin-top:24px; padding-top:14px; border-top:1px solid #ddd;">
-          Bedrock Association Management · (832) 588-2485 · bedrocktx.com
-        </p>
-      `,
+      subject: mail.subject,
+      html: mail.html,
+      text: mail.text,
       tags: [
         { name: 'module', value: 'portal_auth' },
         { name: 'event', value: 'magic_link_sent' },
