@@ -675,6 +675,7 @@
            assessment, shown apart from the balance and labeled not yet billed. -->
       <div id="upcomingNote" style="display:none; margin-top:8px; font-size:12.5px; line-height:1.45; color:#334155; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; padding:7px 10px;"></div>
       <button id="payNowBtn" onclick="openPayModal()" style="display:none; margin-top:8px; align-self:flex-start; background:#D4AF37; color:#0B1D34; border:none; border-radius:8px; padding:7px 16px; font-weight:700; font-size:13px; cursor:pointer;">Pay now</button>
+      <div id="payAccessNote" style="display:none; margin-top:8px; font-size:13px; color:#475569;"></div>
       <!-- Autopay state, on the card. Somebody with a standing authorisation
            should be able to see what it will take and when without opening
            anything — that uncertainty is the whole reason people will not turn
@@ -1074,6 +1075,7 @@ window.openPayModal = function () {
   if (!c.property_id || !(c.amount_cents > 0)) return;
   // Guard the ACTION, not just the button's visibility.
   if (!c.payments_enabled) return;
+  if (c.access_mode === 'none') return;
   location.href = '/portal/pay?property_id=' + encodeURIComponent(c.property_id);
 };
 
@@ -1615,16 +1617,30 @@ function renderPortal(ctx) {
   // /api/payments/assessment/create-checkout — after the homeowner has already
   // picked ACH-or-card and committed. Balance still displays either way.
   window._payCtx.payments_enabled = !!(ctx.community && ctx.community.payments_enabled);
+  // Who may pay this lot (Ed 2026-12-04): the server's paymentAccess, the same check
+  // the Pay page makes. 'pay' = the owner; 'preview' = staff see the page, labeled
+  // preview, and cannot pay; 'none' = no button, the reason in plain words.
+  const pacc = ctx.payment_access || null;
+  window._payCtx.access_mode = pacc ? pacc.mode : 'pay';
+  const accessOk = window._payCtx.access_mode !== 'none';
+  const payLabel = pacc && pacc.mode === 'preview' ? (pacc.button_label || 'Preview payment page') : null;
   const payBtn = $('payNowBtn');
+  const offerPay = !!(window._payCtx.amount_cents > 0 && window._payCtx.property_id && window._payCtx.payments_enabled);
   if (payBtn) {
-    const canPay = window._payCtx.amount_cents > 0
-      && window._payCtx.property_id
-      && window._payCtx.payments_enabled;
+    const canPay = offerPay && accessOk;
+    if (payLabel) payBtn.textContent = payLabel;
     payBtn.style.display = canPay && !(bsum && window.BalanceSummary) ? 'inline-block' : 'none';
   }
+  const accNote = $('payAccessNote');
+  if (accNote) {
+    const why = offerPay && pacc && pacc.mode === 'none' ? (pacc.message || '') : '';
+    accNote.textContent = why;
+    accNote.setAttribute('data-code', why ? (pacc.reason || '') : '');
+    accNote.style.display = why ? 'block' : 'none';
+  }
   if (window.BalanceSummary) {
-    const canPaySummary = !!(window._payCtx.amount_cents > 0 && window._payCtx.property_id && window._payCtx.payments_enabled);
-    window.BalanceSummary.render($('balanceSummary'), bsum, { canPay: canPaySummary, onPay: () => window.openPayModal() });
+    const canPaySummary = offerPay && accessOk;
+    window.BalanceSummary.render($('balanceSummary'), bsum, { canPay: canPaySummary, payLabel: payLabel || undefined, onPay: () => window.openPayModal() });
   }
 
   // Autopay state on the balance card.

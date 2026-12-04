@@ -26,7 +26,7 @@
 
 const { safeErrorMessage } = require('./_safe_error');
 
-function mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScopedProperty, applyConnectedAccountCheck, noActivityZeroBalance }) {
+function mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScopedProperty, applyConnectedAccountCheck, noActivityZeroBalance, paymentAccessForLot }) {
   // The caller's lot for this request, or a response already sent.
   async function scopedLot(req, res) {
     const roleCheck = await assertOwnerLikeRole(req, res);
@@ -60,6 +60,8 @@ function mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScop
       const view = await require('../lib/portal/account_view').accountView(supabase, {
         user: s.user, prop, properties: s.scoped.allProperties && s.scoped.allProperties.length ? s.scoped.allProperties : [prop],
         access, zero: noActivityZeroBalance(prop, access), legalHold,
+        // The Make a Payment button: the same answer as the Pay page (lib/payments/homeowner_checkout.paymentAccess).
+        payAccess: paymentAccessForLot ? await paymentAccessForLot(s.user, s.mimic, prop.id) : null,
       });
       res.setHeader('Cache-Control', 'no-store');
       res.json(view);

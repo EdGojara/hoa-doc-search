@@ -533,7 +533,9 @@ function renderSummary(d) {
   if (!d.balance_summary || !window.BalanceSummary) return;
   const p = d.payments || {};
   const canPay = !!(p.online && p.pay_url && !p.legal_hold);
-  window.BalanceSummary.render($('summarySlot'), d.balance_summary, { canPay, onPay: () => { location.href = p.pay_url; } });
+  // One answer for the button and the Pay page (server: paymentAccess): owner = Pay, staff = Preview.
+  const payLabel = p.access && p.access.mode === 'preview' ? p.access.button_label : undefined;
+  window.BalanceSummary.render($('summarySlot'), d.balance_summary, { canPay, payLabel, onPay: () => { location.href = p.pay_url; } });
 }
 
 function renderProperty(d) {
@@ -587,10 +589,19 @@ function renderPay(d) {
     return;
   }
   let html = '';
-  if (p.online) {
+  // Who may pay is the server's answer (p.access, the same check the Pay page makes):
+  // 'pay' = Make a Payment, 'preview' = staff preview of the page, 'none' = the reason in plain words.
+  const acc = p.access || null;
+  if (p.online && acc && acc.mode === 'none') {
+    html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2><p id="noOnlinePay" data-code="' + esc(acc.reason || '') + '">' + esc(acc.message || '') + '</p></div>'
+      + instructionsCard(p.instructions, 'Pay by mail');
+  } else if (p.online) {
+    const preview = !!(acc && acc.mode === 'preview');
     html = '<div class="pay-card"><h2><span class="ic">$</span>Make a Payment</h2>'
       + (p.pay_url
-        ? '<p>Pay securely online. You see the amount, any payment service fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>'
+        ? (preview
+          ? '<p>' + esc(acc.message || '') + '</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">' + esc(acc.button_label || 'Preview payment page') + ' &rarr;</a>'
+          : '<p>Pay securely online. You see the amount, any payment service fee and the total before you authorize payment.</p><a class="pay-btn" id="makePayment" href="' + esc(p.pay_url) + '">Make a Payment &rarr;</a>')
         : '<p>There is nothing due right now.</p>')
       + '</div>' + instructionsCard(p.instructions, 'Or pay by mail');
   } else {
