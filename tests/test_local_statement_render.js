@@ -124,6 +124,9 @@ function gateDb(T) {
   return { db: { from }, inserted };
 }
 const OWNER = require('../lib/auth/owner_email').OWNER_EMAIL;
+// These gate tests are about owner, rate approval and the saved cutoff; the live cutoff re-check (bank and receipts) is
+// covered in test_statement_batches, so here it answers clear.
+require('../lib/statements/statement_runs').hooks.liveCutoff = async () => ({ state: 'confirmed', open_items: [] });
 const cfg = (params) => ({ statement_batch_configs: [{ id: 'cfg', community_id: 'c', fiscal_year: 2027, status: 'active', params: { rate_cents: 61500, due_date: '2027-01-01', ...params } }], statement_runs: [],
   v_current_property_owners: [{ community_id: 'c', property_id: 'p1' }], statement_run_lots: [] });
 check('final runs: only the owner, and only with a verified rate approval and the confirmed Kat cutoff at that date', async () => {

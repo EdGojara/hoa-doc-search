@@ -9,6 +9,9 @@ process.env.OWNER_EMAIL = 'owner@example.test';
 const UG = require('../lib/ar/unidentified_receipts_gate');
 const BS = require('../lib/statements/batch_selection');
 const SR = require('../lib/statements/statement_runs');
+// The live cutoff re-check reads the bank and receipts; tests give its answer directly (one test sets items).
+let LIVE = [];
+SR.hooks.liveCutoff = async () => ({ state: LIVE.length ? 'not_ready' : 'confirmed', open_items: LIVE });
 
 let pass = 0, fail = 0;
 const tests = [];
@@ -147,6 +150,19 @@ check('a cutoff confirmation is stale when ledger entries dated on or before it 
   const stale = await SR.finalRunGate(gateDb(conf, { homeowner_transactions: tx }), { ...args, lots: new Set(['p9']) });
   assert.ok(/1 owner-ledger entry dated on or before 2026-12-01 was recorded after Kat confirmed the cutoff \(on lots in this batch\)/.test(stale.join()), stale.join());
   assert.ok((await SR.finalRunGate(gateDb(conf, { homeowner_transactions: tx }), args)).length, 'a whole-association check counts every lot');
+});
+
+check('a batch re-runs Kat\'s cutoff check now: a deposit with no posted receipts (any lot\'s possible prepayment) blocks it; a lot item elsewhere does not', async () => {
+  const conf = { state: 'confirmed', cutoff_date: '2026-12-01', open_items: [] };
+  const args = { community_id: C, fiscal_year: 2027, balance_cutoff: '2026-12-01', params: P, lots: new Set(['p1']) };
+  try {
+    LIVE = [{ code: 'receipt_open', property_id: 'p9', text: 'p9 check' }];
+    assert.deepStrictEqual(await SR.finalRunGate(gateDb(conf), args), []);
+    LIVE = [{ code: 'deposit_unposted', text: 'lockbox deposit of $71.90 on 2026-11-03: no posted receipts' }];
+    assert.ok(/run now finds 1 item\(s\) that could touch lots in this batch: lockbox deposit of \$71\.90/.test((await SR.finalRunGate(gateDb(conf), args)).join()));
+    const saved = SR.hooks.liveCutoff; SR.hooks.liveCutoff = async () => { throw new Error('bank lines unreadable'); };
+    try { assert.ok(/could not be re-checked now \(bank lines unreadable\)/.test((await SR.finalRunGate(gateDb(conf), args)).join())); } finally { SR.hooks.liveCutoff = saved; }
+  } finally { LIVE = []; }
 });
 
 function runDb(runs, lots = []) {
