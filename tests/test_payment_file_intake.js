@@ -178,9 +178,20 @@ test('an unknown account is isolated: recorded to unidentified receipts (2420); 
   // re-run after the 2420 entry posted: never a second cash entry
   const again = P.plan(vCands().candidates, facts({ owners: { 90000022: { property_id: 'p2', tenure_id: 't2' } }, unidentified_posted: new Set([u.id]) }));
   assert.ok(!again.items.some((i) => i.id === u.id)); assert.ok(again.already.some((a) => a.reason.includes('unidentified')));
-  // and once the account is identified, Kat is told to apply it from 2420 (never a second receipt)
+  // and once the account is identified, Kat applies it from 2420 to the owner: no cash line, the original receipt identity
   const known = P.plan(vCands().candidates, facts({ unidentified_posted: new Set([u.id]) }));
-  assert.ok(known.held.some((h) => h.code === 'apply_from_unidentified')); assert.strictEqual(known.items.length, 1);
+  const app = known.items.find((i) => i.applies_unidentified_item_id === u.id);
+  assert.ok(app, 'application item'); assert.strictEqual(known.items.length, 2);
+  assert.deepStrictEqual(app.lines.map((l) => [l.account_number, l.debit_cents, l.credit_cents]), [['2420', 15000, 0], ['1300', 0, 15000]]);
+  assert.ok(!app.lines.some((l) => l.account_number === '1000'), 'never a second cash entry');
+  assert.strictEqual(app.homeowner.property_id, 'p1'); assert.strictEqual(app.homeowner.charge_category, 'payment'); assert.ok(app.homeowner.receipt.source_reference);
+  // applied once: the receipt identity posted (or the application waiting in an open run) stops a second one
+  const key = `${app.homeowner.receipt.source_system}|${app.homeowner.receipt.source_reference}`;
+  assert.ok(!P.plan(vCands().candidates, facts({ unidentified_posted: new Set([u.id]), identities: new Set([key]) })).items.some((i) => i.applies_unidentified_item_id));
+  assert.ok(!P.plan(vCands().candidates, facts({ unidentified_posted: new Set([u.id]), open_item_ids: new Set([app.id]) })).items.some((i) => i.applies_unidentified_item_id));
+  // a same-amount payment already on the account: held for a person, not applied
+  const dup = P.plan(vCands().candidates, facts({ unidentified_posted: new Set([u.id]), ledger: [{ id: 'h9', property_id: 'p1', transaction_date: '2026-11-29', amount_cents: -15000 }] }));
+  assert.ok(!dup.items.some((i) => i.applies_unidentified_item_id) && dup.held.some((h) => h.code === 'possible_duplicate'));
 });
 test('an unverified bank account holds every payment and records nothing', () => {
   const p = P.plan(vCands().candidates, facts({ cash_ok: false }));
@@ -225,12 +236,13 @@ test('iRemit: a crosswalk match posts only when the bank name agrees; a number r
   // the number may be a prior owner's: a name that does not agree is held, not posted
   const q = P.plan(candidates, { ...f, owner_names: { p7: ['Someone Different'] } });
   assert.ok(!q.items.some((i) => i.homeowner) && q.held.some((h) => h.code === 'bank_name_differs'));
-  // already recorded to unidentified receipts: an application task for Kat, no new cash entry
+  // already recorded to unidentified receipts: Kat applies it from 2420 (no new cash entry)
   const c7 = candidates.find((c) => c.account === '7001');
   const uid = `${P.PREFIX}u-${crypto.createHash('sha256').update(`${f.community_id}|${c7.identity.source_system}|${c7.identity.source_reference}`).digest('hex').slice(0, 22)}`;
   const r = P.plan([c7], { ...f, unidentified_posted: new Set([uid]) });
-  assert.strictEqual(r.items.length, 0, 'no second cash entry');
-  assert.deepStrictEqual(r.held.map((h) => h.code), ['apply_from_unidentified']);
+  assert.strictEqual(r.items.length, 1); assert.strictEqual(r.items[0].applies_unidentified_item_id, uid);
+  assert.deepStrictEqual(r.items[0].lines.map((l) => l.account_number), ['2420', '1300'], 'no second cash entry');
+  assert.strictEqual(r.held.length, 0);
   const s = P.plan([c7], { ...f, owner_names: { p7: ['Someone Different'] }, unidentified_posted: new Set([uid]) });
   assert.strictEqual(s.items.length, 0); assert.strictEqual(s.held.length, 0, 'name disagrees: stays in unidentified receipts');
 });

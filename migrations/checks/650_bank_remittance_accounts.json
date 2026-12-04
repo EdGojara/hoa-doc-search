@@ -1,6 +1,6 @@
 {
   "migration": "650_bank_remittance_accounts.sql",
-  "summary": "New empty table bank_remittance_accounts: which lot a NewFirst payment-file account number belongs to. Only rows a person confirmed are used to match payments. Additive only; nothing posts, matches or changes because of it.",
+  "summary": "New empty table bank_remittance_accounts: which lot a NewFirst payment-file account number belongs to. Only confirmed rows are used to match payments (Kat confirms where the records agree; conflicts stay proposed for review). Additive only; nothing posts, matches or changes because of it.",
   "requires": [],
   "preflight": [
     {
@@ -45,6 +45,14 @@
       "column:bank_remittance_accounts.evidence",
       "constraint:bank_remittance_accounts.bank_remittance_accounts_evidence_check",
       "column:bank_remittance_accounts.proposed_by",
+      "column:bank_remittance_accounts.source_owner_name",
+      "column:bank_remittance_accounts.source_address",
+      "column:bank_remittance_accounts.source_status",
+      "column:bank_remittance_accounts.checked_by",
+      "column:bank_remittance_accounts.checked_at",
+      "column:bank_remittance_accounts.review_reason",
+      "column:bank_remittance_accounts.confirmed_provenance",
+      "constraint:bank_remittance_accounts.bank_remittance_accounts_confirmed_provenance_check",
       "column:bank_remittance_accounts.confirmed_by",
       "column:bank_remittance_accounts.confirmed_at",
       "column:bank_remittance_accounts.retired_by",

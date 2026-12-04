@@ -7,7 +7,11 @@
 -- usually a number from before Vantaca (C3). A person confirms once, with evidence,
 -- which lot it is; Kat's payment-file intake (lib/banking/payment_file_intake) uses CONFIRMED rows only.
 --   proposed   suggested from a source (e.g. the C3 lot list); never used to match
---   confirmed  a person confirmed it (confirmed_by + confirmed_at required)
+--   confirmed  confirmed with evidence (confirmed_by + confirmed_at required). Ed 12/4: Kat confirms under her standing
+--              authority when the records agree (the source's lot and owner name, the current owner, earlier receipts);
+--              where they conflict (an ownership change, an ambiguous lot) the row stays proposed with review_reason set,
+--              for Amanda's review. "Do not require individual manual approval of 2,535 mappings when the supporting
+--              records agree."
 --   retired    no longer valid; kept, never deleted (a lot sold, a number reused)
 -- One live (proposed or confirmed) row per association code and bank account.
 --
@@ -26,8 +30,17 @@ CREATE TABLE IF NOT EXISTS bank_remittance_accounts (
   status              TEXT NOT NULL DEFAULT 'proposed' CHECK (status IN ('proposed', 'confirmed', 'retired')),
   evidence            TEXT NOT NULL CHECK (length(btrim(evidence)) >= 10),
   proposed_by         TEXT NOT NULL,
+  -- What the source record says (the C3 report row), kept so the confirmation can be re-checked from the database alone.
+  source_owner_name   TEXT,
+  source_address      TEXT,
+  source_status       TEXT,
+  -- Kat's check: the last time she compared the row with the records, and why it is held (null when it agrees).
+  checked_by          TEXT,
+  checked_at          TIMESTAMPTZ,
+  review_reason       TEXT,
   confirmed_by        TEXT,
   confirmed_at        TIMESTAMPTZ,
+  confirmed_provenance TEXT CHECK (confirmed_provenance IS NULL OR confirmed_provenance IN ('teammate_independent', 'teammate_with_human_approval', 'claude_code_assisted', 'claude_code_direct')),
   retired_by          TEXT,
   retired_at          TIMESTAMPTZ,
   retired_reason      TEXT,

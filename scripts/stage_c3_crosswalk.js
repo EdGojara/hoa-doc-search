@@ -5,9 +5,10 @@
 // or duplicate receipts.")
 // ----------------------------------------------------------------------------
 // Stages the pre-Vantaca (C3) account -> lot crosswalk into bank_remittance_accounts (migration 650) as PROPOSED rows,
-// one per NewFirst association code and old account number. Proposed rows are never used to match a payment: Kat's
-// payment-file intake reads CONFIRMED rows only, and confirming is a person's step (confirmed_by + confirmed_at), not
-// this script's. There is no confirm option here.
+// one per NewFirst association code and old account number, with what the C3 row says (owner name, address, status).
+// Proposed rows are never used to match a payment: Kat's payment-file intake reads CONFIRMED rows only. Kat confirms them
+// under her standing authority where the records agree (lib/banking/remittance_accounts, run by Amanda's sweep); this
+// script never confirms. There is no confirm option here.
 //
 // Input: the research CSV (association, old_account, property_id, vantaca_account_id, lots_matched, name_agrees,
 // c3_status, sources, ...) built from the C3 "Account Detail Listing" / "Account Aging" reports and the LPF C3 lot
@@ -62,6 +63,7 @@ function planRows(rows, facts) {
     const evidence = `C3 account ${r.old_account} is listed at this lot's address (one lot matched) in ${files.map((f) => `${f} [sha256 ${facts.hashes.get(f).slice(0, 16)}]`).join('; ')}; ${owner}.`;
     stage.push({ community_id: facts.communities[a], property_id: r.property_id, bank: 'newfirst', association_code: code, remittance_account: String(r.old_account),
       vantaca_account_id: String(r.vantaca_account_id), status: 'proposed', evidence: evidence.slice(0, 4000), proposed_by: PROPOSED_BY,
+      source_owner_name: String(r.c3_names || '').slice(0, 300) || null, source_address: String(r.street_address || '').slice(0, 300) || null, source_status: String(r.c3_status || '').slice(0, 10) || null,
       _assoc: a, _owner_agrees: String(r.name_agrees) === 'true', _seen_in_iremit: String(r.seen_in_iremit) === 'true' });
   }
   return { stage, reject };

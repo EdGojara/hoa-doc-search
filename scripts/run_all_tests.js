@@ -274,6 +274,7 @@ const CHECKS = [
   'tests/test_kat_statement_intake.js',
   'tests/test_payment_file_intake.js',
   'tests/test_stage_c3_crosswalk.js',
+  'tests/test_remittance_accounts.js',
   'tests/test_bank_statement_tie.js',
   'tests/test_bank_rec_workpaper.js',
   'tests/test_bank_rec_suspense_transfer.js',
