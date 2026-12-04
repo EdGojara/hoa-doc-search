@@ -75,6 +75,7 @@ function db(seed = {}) {
       select() { ret = true; return api; }, order() { return api; }, limit(x) { lim = x; return api; },
       eq(k, v) { f.push((o) => get(o, k) === v); return api; }, like(k, v) { const re = new RegExp('^' + v.replace(/%/g, '.*') + '$'); f.push((o) => re.test(String(o[k] || ''))); return api; },
       in(k, vs) { f.push((o) => vs.includes(get(o, k))); return api; },
+      or(expr) { const alts = expr.split(',').map((c) => { const [k, opx, ...v] = c.split('.'); const re = new RegExp('^' + v.join('.').replace(/%/g, '.*') + '$'); return (o) => opx === 'like' && re.test(String(o[k] || '')); }); f.push((o) => alts.some((g) => g(o))); return api; },
       not(k, opx, v) { const vs = v.replace(/[()]/g, '').split(','); f.push((o) => !vs.includes(o[k])); return api; },
       update(p) { op = 'update'; payload = p; return api; }, insert(p) { op = 'insert'; payload = p; return api; },
       then(res, rej) {
