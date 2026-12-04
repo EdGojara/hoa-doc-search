@@ -774,6 +774,16 @@ app.get('/version', (req, res) => {
     booted_at: _BOOT_AT,
     now: new Date().toISOString(),
     uptime_seconds: Math.round(process.uptime()),
+    // Ed 2026-12-04: "Confirm whether the production Stripe publishable key is actually the remaining
+    // blocker." The MODE of each key only (live / test / missing / unrecognized), never any part of a key.
+    // A homeowner payment needs both in the same mode (lib/payments/assessment_intent.publishableKeyFor).
+    stripe: (() => {
+      const modeOf = (v, live, test) => { const k = String(v || '').trim(); if (!k) return 'missing'; if (k.startsWith(live)) return 'live'; if (k.startsWith(test)) return 'test'; return 'unrecognized'; };
+      const sm = require('./lib/payments/stripe_mode').stripeMode();   // the server's own reading (sk_ or rk_)
+      const secret = sm === 'live' || sm === 'test' ? sm : (String(process.env.STRIPE_SECRET_KEY || '').trim() ? 'unrecognized' : 'missing');
+      const publishable = modeOf(process.env.STRIPE_PUBLISHABLE_KEY, 'pk_live_', 'pk_test_');
+      return { secret_key_mode: secret, publishable_key_mode: publishable, modes_match: secret === publishable && (secret === 'live' || secret === 'test') };
+    })(),
   });
 });
 

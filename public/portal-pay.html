@@ -60,9 +60,10 @@
   <div id="stepMethod" class="card hidden">
     <div class="muted">Amount due to <span id="assocName"></span></div>
     <div class="amount" id="dueAmt"></div>
+    <div id="breakdown" class="muted hidden"></div>
     <div id="amtBox" class="hidden">
       <p class="muted">How much would you like to pay?</p>
-      <label class="choice on" id="chFull"><input type="radio" name="amt" value="full" checked><b>The full balance</b></label>
+      <label class="choice on" id="chFull"><input type="radio" name="amt" value="full" checked><b id="fullLabel">The full balance</b></label>
       <label class="choice" id="chOther"><input type="radio" name="amt" value="other"><b>A different amount</b>
         <div class="sub" id="amtOtherWrap" style="display:none;">$ <input id="amtOther" type="text" inputmode="decimal" autocomplete="off" style="width:120px; padding:6px 8px; font-size:15px;">
           <div id="amtOtherHelp"></div></div></label>
@@ -147,7 +148,7 @@
     const raw = String($('amtOther').value || '').replace(/[$,\s]/g, '');
     if (!/^\d+(\.\d{1,2})?$/.test(raw)) return { ok: false, error: 'Enter the amount to pay, for example 250.00.' };
     const cents = Math.round(parseFloat(raw) * 100);
-    if (cents > setup.partial.max_cents) return { ok: false, error: 'You can pay up to your balance of ' + usd(setup.partial.max_cents) + '.' };
+    if (cents > setup.partial.max_cents) return { ok: false, error: 'You can pay up to ' + usd(setup.partial.max_cents) + '.' };
     if (cents < setup.partial.min_cents) return { ok: false, error: 'The smallest online payment is ' + usd(setup.partial.min_cents) + '.' };
     return { ok: true, cents: cents === setup.partial.max_cents ? null : cents };
   }
@@ -347,9 +348,25 @@
     $('assocName').textContent = setup.association_name || 'your association';
     if (liveVerify) $('assocName').parentElement.textContent = 'Owner live verification for ' + (setup.association_name || 'this association') + ' (refunded automatically)';
     $('dueAmt').textContent = usd(setup.assessment_cents);
+    // Current balance + the upcoming assessment, net of credits (Ed 2026-12-04), as on the annual statement.
+    const bd = setup.breakdown;
+    if (bd && bd.upcoming) {
+      const rows = [
+        bd.current_balance_cents < 0 ? ['Credit on account', '-' + usd(-bd.current_balance_cents)] : ['Current balance', usd(bd.current_balance_cents)],
+        [bd.upcoming.label ? bd.upcoming.label.replace(/^Upcoming: /, '') : 'Upcoming assessment', usd(bd.upcoming.amount_cents)],
+        ...(bd.pending_payments_cents > 0 ? [['Payment in process', '-' + usd(bd.pending_payments_cents)]] : []),
+        ['Total amount payable', usd(bd.total_payable_cents)],
+      ];
+      const box = $('breakdown');
+      box.textContent = '';
+      rows.forEach(([k, v]) => { const d = document.createElement('div'); d.textContent = k + ': ' + v; box.appendChild(d); });
+      if (bd.upcoming.note) { const n = document.createElement('div'); n.style.marginTop = '4px'; n.textContent = bd.upcoming.note; box.appendChild(n); }
+      box.classList.remove('hidden');
+      $('fullLabel').textContent = 'The full amount';
+    }
     if (setup.partial && setup.partial.allowed) {
       $('amtBox').classList.remove('hidden');
-      $('amtOtherHelp').textContent = 'From ' + usd(setup.partial.min_cents) + ' up to ' + usd(setup.partial.max_cents) + '. Any unpaid balance remains due.';
+      $('amtOtherHelp').textContent = 'From ' + usd(setup.partial.min_cents) + ' up to ' + usd(setup.partial.max_cents) + '. Any unpaid amount remains due.';
       document.querySelectorAll('input[name="amt"]').forEach((i) => i.addEventListener('change', () => {
         const other = i.value === 'other' && i.checked;
         $('chFull').classList.toggle('on', !other); $('chOther').classList.toggle('on', other);

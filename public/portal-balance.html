@@ -637,6 +637,8 @@ function renderUpcoming(up) {
       <div style="font-size:11px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-faint); font-weight:600;">Not yet billed</div>
       <div style="font-size:15px; font-weight:600; margin-top:4px;">${escapeHtml(up.label)}</div>
       <div style="font-size:13px; color:var(--ink-faint); margin-top:4px;">${escapeHtml(up.note || '')}</div>
+      ${up.total_label ? `<div style="font-size:15px; font-weight:600; margin-top:10px;">${escapeHtml(up.total_label)}</div>
+      <div style="font-size:13px; color:var(--ink-faint); margin-top:2px;">${escapeHtml(up.total_basis || '')}</div>` : ''}
     </div>`;
 }
 
@@ -713,7 +715,7 @@ function renderPayCard(ctx) {
   return `
     <div class="pay-card">
       <h2><span class="ic">💳</span>Pay your assessment</h2>
-      <p>${canPay ? 'Pay your balance securely online, or mail a check to the address below.' : 'Online payment is not available for this association.'}</p>
+      <p>${canPay ? 'Pay securely online, or mail a check to the address below.' : 'Online payment is not available for this association.'}</p>
       <button class="pay-btn" onclick="payOnline(this)" data-community="${escapeHtml(cid)}" data-property="${escapeHtml(pid)}" ${!canPay ? 'style="display:none;"' : ''}>💳 Pay online →</button>
       <div id="payMsg" style="display:none; margin-top:10px; font-size:13px; color: var(--ink);"></div>
       <p style="margin-top:14px; font-size:12.5px; color: var(--ink-faint);">
