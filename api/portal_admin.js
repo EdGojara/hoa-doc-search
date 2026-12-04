@@ -350,8 +350,16 @@ router.post('/users/:id/magic-link', async (req, res) => {
           const { data: sc } = await supabase.from('portal_user_communities').select('community_id, communities:community_id(name)').eq('portal_user_id', req.params.id).is('revoked_at', null).limit(1).maybeSingle();
           const communityName = sc && sc.communities ? sc.communities.name : null;
           const features = await require('../lib/portal/homeowner_features').homeownerFeaturesFor(supabase, sc ? sc.community_id : null);
-          const { sendPortalInvite } = require('../lib/email/portal_invite');
-          const send = await sendPortalInvite({ toEmail: u.email, toName: u.full_name, communityName, magicLink: magic_link, role: u.role, features });
+          // The email states the link's real lifetime: an invite link is the invitation (7 days); a login link is
+          // the sign-in email with its own lifetime (Ed 2026-12-04).
+          let send;
+          if (purpose === 'invite') {
+            const { sendPortalInvite } = require('../lib/email/portal_invite');
+            send = await sendPortalInvite({ toEmail: u.email, toName: u.full_name, communityName, magicLink: magic_link, role: u.role, features });
+          } else {
+            const mail = require('../lib/email/homeowner_portal_emails').signin({ toName: u.full_name, link: magic_link, builder: u.role === 'builder', hours: Math.round(ttlMs / 3600000) });
+            send = await sendEmail({ to: u.email, subject: mail.subject, html: mail.html, text: mail.text });
+          }
           emailed = !!(send && send.ok);
           if (emailed) await logAudit('invite_emailed', { portal_user_id: req.params.id, performed_by: performedBy, notes: `to=${u.email}` });
           else console.warn('[portal_admin] invite email not sent:', send && send.error);
