@@ -48,6 +48,25 @@ const chkDetail = ['Detail', 'Report Date : 12/02/2026', 'LEE PLACEHOLDER4455 50
 const chkSummary = ['Summary Report', 'Report Date : 12/02/2026', 'xx4321 50.00 1EXAMPLE MEADOWS HOA', '901', 'Totals :', ' 50.00 1'].join('\n');
 
 // ---- extractors ------------------------------------------------------------------------------------------------
+test('a bank file covering several associations is filed once and every association refers to it', async () => {
+  const PFI = require('../lib/banking/payment_file_intake');
+  const docs = []; let inserts = 0;
+  const q = (rows) => { const filters = []; const b = { select: () => b, eq: (k, v) => { filters.push([k, v]); return b; }, limit: async () => ({ data: rows.filter((r) => filters.every(([k, v]) => r[k] === v)), error: null }) }; return b; };
+  const supabase = {
+    storage: { from: () => ({ upload: async () => ({ error: null }) }) },
+    from: () => ({ select: (...a) => q(docs).select(...a), insert: (row) => ({ select: () => ({ single: async () => {
+      inserts++;
+      if (docs.some((d) => d.management_company_id === row.management_company_id && d.file_hash === row.file_hash)) return { error: { code: '23505', message: 'duplicate key value violates unique constraint "ux_docs_file_hash"' } };
+      const d = { id: `doc-${docs.length + 1}`, ...row }; docs.push(d); return { data: { id: d.id }, error: null };
+    } }) }) }),
+  };
+  const file = { sha: 'f'.repeat(64), filename: 'example.ZIP', buffer: Buffer.from('x') };
+  const a = await PFI.fileOriginal(supabase, { community_id: 'c-one', community_name: 'One', file, label: 'iRemit' });
+  const b = await PFI.fileOriginal(supabase, { community_id: 'c-two', community_name: 'Two', file, label: 'iRemit' });
+  assert.strictEqual(a, b, 'the second association refers to the same original');
+  assert.strictEqual(docs.length, 1); assert.strictEqual(inserts, 1, 'no second insert, so no exception');
+});
+
 test('Vantaca Pay text: rows pair with amounts and tie to the printed totals', () => {
   const r = VP.parsePayoutContentsText(vantacaText(VROWS, ['$410.50', '$410.50']));
   assert.deepStrictEqual(r.defects, []);
