@@ -475,6 +475,7 @@ const CHECKS = [
   'tests/test_stripe_payout_rec.js',      // Stripe payout staging, one-deposit match proposed (never posted), 1090 month-end tie-out
   'tests/test_portal_financials_fail_closed.js',
   'tests/test_portal_launch.js',
+  'tests/test_homeowner_portal_comms.js',
   'tests/test_portal_invite_roster.js',
   'tests/test_portal_adoption_counts.js',
   'tests/test_portal_silent_create_authorization.js',   // OAS silent account creation: hash/status refusals, no email or link, idempotent

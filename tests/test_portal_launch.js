@@ -6,9 +6,9 @@ const fa = require('../lib/portal/financial_access');
 // Invites promise only what the association shows. Fail-closed by default.
 const line = (o) => renderInviteEmail({ toName: 'Pat Lee', communityName: 'Sample', magicLink: 'https://x/y', role: 'homeowner', ...o }).text;
 assert.ok(!/balance|payment/i.test(line({})), 'no balance or payment promise by default');
-assert.ok(/account balance/.test(line({ balance: true })) && !/online payments/.test(line({ balance: true })));
-assert.ok(/online payments/.test(line({ balance: true, payments: true })));
-assert.ok(!/online payments/.test(line({ payments: true })), 'payments are never promised without balances');
+assert.ok(/account balance/.test(line({ balance: true })) && !/pay your annual assessment/.test(line({ balance: true })));
+assert.ok(/pay your annual assessment/.test(line({ balance: true, payments: true })));
+assert.ok(!/pay your annual assessment/.test(line({ payments: true })), 'payments are never promised without balances');
 
 // The stamp cannot be forged or wiped by an ordinary config write.
 const stamped = { balance: { status: 'live' }, homeowner_financials: { verified_at: '2026-11-21T00:00:00Z', verified_by: 'owner@example.com' } };
