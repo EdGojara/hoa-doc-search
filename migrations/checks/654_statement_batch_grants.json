@@ -1,0 +1,56 @@
+{
+  "migration": "654_statement_batch_grants.sql",
+  "summary": "Grants the server's role (service_role) SELECT, INSERT and UPDATE on statement_run_lots and SELECT on v_statement_lot_history, which 653 created without grants (the server got permission denied, so a final batch build could not record its lots). No DELETE. No schema object or row changes.",
+  "requires": [
+    "653_statement_batches.sql"
+  ],
+  "preflight": [
+    {
+      "name": "statement_run_lots exists (653 applied)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'statement_run_lots'",
+      "expect": 1
+    },
+    {
+      "name": "v_statement_lot_history exists (653 applied)",
+      "sql": "SELECT count(*)::int FROM information_schema.views WHERE table_name = 'v_statement_lot_history'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "service_role may SELECT, INSERT and UPDATE statement_run_lots (never DELETE).",
+    "service_role may SELECT v_statement_lot_history.",
+    "No schema object or row changes."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "statement_run_lots": 0,
+    "statement_runs": 0
+  },
+  "protected": [
+    {
+      "table": "statement_runs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the server can read, record and retire batch lots",
+      "sql": "SELECT (CASE WHEN has_table_privilege('service_role', 'statement_run_lots', 'SELECT') AND has_table_privilege('service_role', 'statement_run_lots', 'INSERT') AND has_table_privilege('service_role', 'statement_run_lots', 'UPDATE') THEN 1 ELSE 0 END)::int",
+      "expect": 1
+    },
+    {
+      "name": "the server cannot delete batch lots",
+      "sql": "SELECT (CASE WHEN has_table_privilege('service_role', 'statement_run_lots', 'DELETE') THEN 1 ELSE 0 END)::int",
+      "expect": 0
+    },
+    {
+      "name": "the server can read each property's batch history",
+      "sql": "SELECT (CASE WHEN has_table_privilege('service_role', 'v_statement_lot_history', 'SELECT') THEN 1 ELSE 0 END)::int",
+      "expect": 1
+    }
+  ]
+}
