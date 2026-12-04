@@ -473,6 +473,7 @@ const CHECKS = [
   'tests/test_portal_financials_fail_closed.js',
   'tests/test_portal_launch.js',
   'tests/test_portal_invite_roster.js',
+  'tests/test_portal_adoption_counts.js',
   'tests/test_portal_silent_create_authorization.js',   // OAS silent account creation: hash/status refusals, no email or link, idempotent
   'tests/sql/469_payment_rehearsal.mjs',
   'tests/test_migrations_superseded.js',   // Superseded migrations are never pending or applied (2026-11-28)
