@@ -42,11 +42,22 @@ check('the print PDF is the statement file, never the counsel notices', () => {
   assert.strictEqual(L.printPdfName({ 'X_counsel_notices.pdf': 1, 'X_manifest.csv': 1, 'X.pdf': 1 }), 'X.pdf');
   assert.strictEqual(L.printPdfName({ 'X_manifest.csv': 1 }), null);
 });
-check('the font gate refuses a local font that is not the approved face', async () => {
-  const stub = (differ, compared = 37) => ({ ocrFontFromPdf: async () => ({ base_font: 'DAAAAA+OCRAExtended', bytes: Buffer.from('x') }), glyphDiff: () => ({ compared, differ, units_match: true }) });
-  assert.strictEqual((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdf: Buffer.from('p'), CC: stub([]) })).problem, null);
-  assert.ok(/2 of 37 glyphs differ/.test((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdf: Buffer.from('p'), CC: stub(['0', 'A']) })).problem));
-  assert.ok((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdf: Buffer.from('p'), CC: stub([], 3) })).problem, 'too few glyphs compared');
+check('the font gate compares all approved samples together: every glyph exact, at least 27 in all (Ed 12/3)', async () => {
+  const cps = (s) => [...s].map((c) => c.codePointAt(0));
+  const stub = (rows) => { let i = 0; return { ocrFontFromPdf: async () => ({ base_font: 'DAAAAA+OCRAExtended', bytes: Buffer.from('x') }), glyphDiff: () => rows[i++] }; };
+  const ok = (s) => ({ compared: s.length, differ: [], units_match: true, code_points: cps(s) });
+  const four = [ok(' 0123459ACEILNS'), ok(' 012456789ADILNOTV'), ok(' 012459BCEKLORX'), ok(' 01234689ENORST')];
+  const g = await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdfs: [1, 2, 3, 4].map(() => Buffer.from('p')), CC: stub(four) });
+  assert.ok(/0 of 26 glyphs differ.*at least 27/.test(g.problem)); assert.strictEqual(L.MIN_GLYPHS, 27);
+  // the same four plus one more distinct glyph reach 27
+  const g27 = await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdfs: [1, 2, 3, 4].map(() => Buffer.from('p')), CC: stub([...four.slice(0, 3), ok(' 01234689ENORSTZ')]) });
+  assert.strictEqual(g27.problem, null); assert.strictEqual(g27.glyphs_compared, 27); assert.strictEqual(g27.samples, 4);
+  // one sample alone is too few glyphs
+  assert.ok(/at least 27 glyphs/.test((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdf: Buffer.from('p'), CC: stub([four[0]]) })).problem));
+  // any difference in any sample refuses
+  assert.ok(/1 of [0-9]+ glyphs differ/.test((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdfs: [1, 2, 3, 4].map(() => Buffer.from('p')), CC: stub([four[0], four[1], { ...four[2], differ: ['K'] }, ok(' 01234689ENORSTZ')]) })).problem));
+  // units per em must match
+  assert.ok(/units per em/.test((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdfs: [Buffer.from('p')], CC: stub([{ ...four[0], units_match: false }]) })).problem));
   assert.ok((await L.fontGate({ fontBytes: Buffer.from('f'), approvedPdf: Buffer.from('p'), CC: { ocrFontFromPdf: async () => null } })).problem);
 });
 check('the output gate measures the built print PDF before anything is uploaded', async () => {

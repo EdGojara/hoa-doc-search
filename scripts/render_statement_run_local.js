@@ -42,13 +42,27 @@ function args(argv = process.argv.slice(2)) {
 /** The main print PDF of a build (not the counsel notices). */
 function printPdfName(files) { return Object.keys(files || {}).find((n) => n.endsWith('.pdf') && !/counsel_notices/i.test(n)) || null; }
 
-/** The font gate: the local font must be the face embedded in the approved sample. -> null | problem */
-async function fontGate({ fontBytes, approvedPdf, CC = require('../lib/statements/coupon_check') }) {
-  const emb = await CC.ocrFontFromPdf(approvedPdf);
-  if (!emb) return { problem: 'the approved sample PDF has no embedded OCR font' };
-  const d = CC.glyphDiff(emb.bytes, fontBytes);
-  if (!d.units_match || d.compared < 30 || d.differ.length) return { problem: `the local font is not the approved face: ${d.differ.length} of ${d.compared} glyphs differ${d.units_match ? '' : ', units per em differ'}` };
-  return { problem: null, approved_font: emb.base_font, glyphs_compared: d.compared };
+/**
+ * The font gate: the local font must be the face embedded in the NewFirst-approved samples. -> null | problem
+ * Ed 2026-12-03: "Compare the local font against all four NewFirst-approved samples collectively and require an exact
+ * match on all 27 available glyphs, with zero differences." Each sample embeds only the characters its coupon prints
+ * (15 to 18), so the samples are compared together: every glyph of every sample must match exactly (outline, advance,
+ * units per em), and together they must cover at least MIN_GLYPHS distinct glyphs.
+ */
+const MIN_GLYPHS = 27;
+async function fontGate({ fontBytes, approvedPdf, approvedPdfs, CC = require('../lib/statements/coupon_check') }) {
+  const pdfs = approvedPdfs || (approvedPdf ? [approvedPdf] : []);
+  if (!pdfs.length) return { problem: 'no approved sample PDF' };
+  const seen = new Set(); const differ = new Set(); const fonts = [];
+  for (const pdf of pdfs) {
+    const emb = await CC.ocrFontFromPdf(pdf);
+    if (!emb) return { problem: 'an approved sample PDF has no embedded OCR font' };
+    const d = CC.glyphDiff(emb.bytes, fontBytes);
+    if (!d.units_match) return { problem: 'the local font is not the approved face: units per em differ' };
+    d.differ.forEach((c) => differ.add(c)); (d.code_points || []).forEach((cp) => seen.add(cp)); fonts.push(emb.base_font);
+  }
+  if (differ.size || seen.size < MIN_GLYPHS) return { problem: `the local font is not the approved face: ${differ.size} of ${seen.size} glyphs differ across ${pdfs.length} approved sample(s)${seen.size < MIN_GLYPHS ? `; at least ${MIN_GLYPHS} glyphs must be compared` : ''}` };
+  return { problem: null, approved_font: [...new Set(fonts)].join(', '), glyphs_compared: seen.size, samples: pdfs.length };
 }
 
 /** The output gate, run on the built files before anything is uploaded. -> null | problem text */
@@ -72,10 +86,10 @@ function outputVerifier({ fontBytes, report, CC = require('../lib/statements/cou
 async function main() {
   const o = args();
   if (!o.run || !/^[0-9a-f-]{36}$/i.test(String(o.run))) throw new Error('--run <statement_run_id> is required');
-  if (!o.approved) throw new Error('--approved <the NewFirst-approved sample PDF for this association> is required');
+  if (!o.approved) throw new Error('--approved <the NewFirst-approved sample PDFs, comma-separated> is required');
   const fontPath = path.resolve(o.font || 'C:/Windows/Fonts/OCRAEXT.TTF');
   const fontBytes = fs.readFileSync(fontPath);
-  const approvedPdf = fs.readFileSync(path.resolve(o.approved));
+  const approvedPdfs = String(o.approved).split(',').map((p) => p.trim()).filter(Boolean).map((p) => fs.readFileSync(path.resolve(p)));
   require('dotenv').config({ path: process.env.DOTENV_CONFIG_PATH || path.join(__dirname, '..', '.env'), quiet: true });
   const { createClient } = require('@supabase/supabase-js');
   const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY, { auth: { persistSession: false } });
@@ -86,9 +100,9 @@ async function main() {
   if (!run) throw new Error('no such statement run');
   if (run.status !== 'requested') throw new Error(`the run is ${run.status}; only a requested run is rendered here (ask Amanda to request a new one)`);
 
-  const fg = await fontGate({ fontBytes, approvedPdf });
+  const fg = await fontGate({ fontBytes, approvedPdfs });
   if (fg.problem) throw new Error(`REFUSED: ${fg.problem}`);
-  console.log(`font: ${fontPath} is the approved face (${fg.glyphs_compared} glyphs, 0 differences against ${fg.approved_font})`);
+  console.log(`font: ${fontPath} is the approved face (${fg.glyphs_compared} glyphs, 0 differences across ${fg.samples} approved samples, ${fg.approved_font})`);
   if (o['check-only']) { console.log('check only: the run was not rendered'); return; }
 
   process.env.OCR_A_FONT_PATH = fontPath;   // executeRun reads the licensed font from here (the only difference)
@@ -105,12 +119,12 @@ async function main() {
   if (r.status !== 'built') { process.exitCode = 2; return; }
   const { data: built } = await supabase.from('statement_runs').select('manifest_sha256, files').eq('id', run.id).single();
   const note = await require('../lib/provenance').appendNote(supabase, { subject_table: 'statement_runs', subject_id: run.id, provenance: 'claude_code_assisted', author: 'Claude Code (local renderer)',
-    note: `Rendered locally on the owner's computer through the production statement run (server font license pending): the licensed OCR-A Extended from this computer, 0 glyph differences against the NewFirst-approved sample; every coupon measured against the approved template. Requested by ${run.requested_by}; the owner approves it in Statement Runs before printing.`,
-    evidence: { renderer: 'scripts/render_statement_run_local.js', font_sha256: sha(fontBytes), approved_sample_sha256: sha(approvedPdf), approved_font: fg.approved_font, glyphs_compared: fg.glyphs_compared, manifest_sha256: built && built.manifest_sha256, print_pdf: report.pdf, print_pdf_sha256: report.pdf_sha256, coupons: report.coupons } });
+    note: `Rendered locally on the owner's computer through the production statement run (server font license pending): the licensed OCR-A Extended from this computer, 0 glyph differences across the NewFirst-approved samples (${fg.glyphs_compared} glyphs); every coupon measured against the approved template. Requested by ${run.requested_by}; the owner approves it in Statement Runs before printing.`,
+    evidence: { renderer: 'scripts/render_statement_run_local.js', font_sha256: sha(fontBytes), approved_samples_sha256: approvedPdfs.map(sha), approved_font: fg.approved_font, glyphs_compared: fg.glyphs_compared, manifest_sha256: built && built.manifest_sha256, print_pdf: report.pdf, print_pdf_sha256: report.pdf_sha256, coupons: report.coupons } });
   if (!note.ok) console.warn(`provenance note not recorded: ${note.error}`);
   console.log(run.mode === 'final' ? `built: run ${run.id}, manifest ${built && built.manifest_sha256}. Waiting for the owner's approval in Statement Runs.` : `built: sample preview ${run.id}, manifest ${built && built.manifest_sha256}. A preview is never approved or mailed.`);
 }
 
 if (require.main === module) main().then(() => process.exit(process.exitCode || 0)).catch((e) => { console.error('STOPPED:', e.message); process.exit(1); });
 
-module.exports = { args, printPdfName, fontGate, outputVerifier };
+module.exports = { args, printPdfName, fontGate, outputVerifier, MIN_GLYPHS };
