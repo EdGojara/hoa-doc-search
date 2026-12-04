@@ -10,6 +10,7 @@
 // Run: node tests/test_payment_file_intake.js   (exit 1 on failure)
 // ============================================================================
 const assert = require('assert');
+const crypto = require('crypto');
 const P = require('../lib/banking/payment_file_intake');
 const VP = require('../lib/banking/extractors/vantaca_pay_payouts');
 const X = require('../lib/banking/extractors/newfirst_iremit');
@@ -190,6 +191,39 @@ test('iRemit: a lockbox paper check goes to 2420 for image review; a remittance 
   // a name that does not agree is not posted to the lot
   const q = P.plan(candidates, { ...f, owner_names: { p7: ['Someone Different'], p9: [] } });
   assert.ok(q.held.some((h) => h.code === 'bank_name_differs'));
+});
+
+test('crosswalk merge: one confirmed lot per old number; a different lot than an earlier receipt is a conflict', () => {
+  const t = [{ id: 't5', property_id: 'p5' }];
+  const pr = P.mergeCrosswalk({}, [{ remittance_account: '5001', property_id: 'p5', vantaca_account_id: '90000055', evidence: 'example evidence' }], { tenures: t, addresses: { p5: '5 Example Ln' } });
+  assert.deepStrictEqual({ p: pr['5001'].property_id, t: pr['5001'].tenure_id, cur: pr['5001'].current, via: pr['5001'].via }, { p: 'p5', t: 't5', cur: true, via: 'c3_crosswalk' });
+  assert.ok(P.mergeCrosswalk({ 5001: { property_id: 'p6', tenure_id: 't6', current: true } }, [{ remittance_account: '5001', property_id: 'p5' }], { tenures: t })['5001'].conflict, 'earlier receipt on another lot');
+  assert.ok(P.mergeCrosswalk({}, [{ remittance_account: '5001', property_id: 'p5' }, { remittance_account: '5001', property_id: 'p6' }])['5001'].conflict, 'two lots');
+  assert.strictEqual(P.mergeCrosswalk({}, [{ remittance_account: '5001', property_id: 'p5' }], { tenures: [] })['5001'].current, false, 'no open owner tenure');
+  const same = P.mergeCrosswalk({ 5001: { property_id: 'p5', tenure_id: 't5', current: true } }, [{ remittance_account: '5001', property_id: 'p5' }], { tenures: t })['5001'];
+  assert.ok(same.crosswalk && same.via === undefined, 'an earlier receipt on the same lot keeps its own basis');
+});
+test('iRemit: a crosswalk match posts only when the bank name agrees; a number recorded to 2420 earlier is applied, never posted again', () => {
+  const txt = X.parseTxt(Buffer.from(TXT), { filename: 'Lockbox_HOU_20261202_NFB.txt' });
+  const tie = T.tieOutText(txt, { epay_detail: T.parseDetailText(epayDetail), epay_summary: T.parseSummaryText(epaySummary), check_detail: T.parseDetailText(chkDetail), check_summary: T.parseSummaryText(chkSummary) });
+  const { candidates } = P.candidatesFrom({ vantaca: [], iremit: [{ file: { filename: 'Lockbox_HOU_20261202_NFB.txt', sha: 'def' }, txt, tie }] });
+  const xw = P.mergeCrosswalk({}, [{ remittance_account: '7001', property_id: 'p7', vantaca_account_id: '90000077', evidence: 'example evidence' }], { tenures: [{ id: 't7', property_id: 'p7' }], addresses: { p7: '7 Example Ln' } });
+  const f = facts({ owners: {}, prior: xw, owner_names: { p7: ['Pat Example'] } });
+  const p = P.plan(candidates, f);
+  const posted = p.items.filter((i) => i.homeowner);
+  assert.deepStrictEqual(posted.map((i) => i.homeowner.property_id), ['p7']);
+  assert.ok(/confirmed pre-Vantaca account crosswalk \(Vantaca 90000077\)/.test(posted[0].evidence.basis));
+  // the number may be a prior owner's: a name that does not agree is held, not posted
+  const q = P.plan(candidates, { ...f, owner_names: { p7: ['Someone Different'] } });
+  assert.ok(!q.items.some((i) => i.homeowner) && q.held.some((h) => h.code === 'bank_name_differs'));
+  // already recorded to unidentified receipts: an application task for Kat, no new cash entry
+  const c7 = candidates.find((c) => c.account === '7001');
+  const uid = `${P.PREFIX}u-${crypto.createHash('sha256').update(`${f.community_id}|${c7.identity.source_system}|${c7.identity.source_reference}`).digest('hex').slice(0, 22)}`;
+  const r = P.plan([c7], { ...f, unidentified_posted: new Set([uid]) });
+  assert.strictEqual(r.items.length, 0, 'no second cash entry');
+  assert.deepStrictEqual(r.held.map((h) => h.code), ['apply_from_unidentified']);
+  const s = P.plan([c7], { ...f, owner_names: { p7: ['Someone Different'] }, unidentified_posted: new Set([uid]) });
+  assert.strictEqual(s.items.length, 0); assert.strictEqual(s.held.length, 0, 'name disagrees: stays in unidentified receipts');
 });
 
 test('newPayoutRows: insert-only multiset difference', () => {
