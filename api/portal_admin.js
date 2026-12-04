@@ -1667,6 +1667,7 @@ router.post('/community/:communityId/pilot', async (req, res) => {
     const skip = loaded.roster.skipped[0];
     let userId = null;
     let lots = [];
+    let retargeted = null;
     if (row && row.action === 'create') {
       const made = await _createRosterAccounts([row], { performedBy, slug: c.slug, via: 'pilot', mark: PILOT_MARK });
       if (made.failures.length) return res.status(409).json({ error: made.failures[0].reason, detail: made.failures[0].detail });
@@ -1674,6 +1675,12 @@ router.post('/community/:communityId/pilot', async (req, res) => {
       lots = row.properties;
     } else if (row && row.action === 'email_existing') {
       userId = row.portal_user_id; lots = row.properties;
+    } else if (skip && skip.reason === 'portal_account_other_email') {
+      // An untouched silent account under an address the owner record no longer carries follows the record
+      // (Ed 2026-12-04, a Canyon Gate owner); one anybody used or was emailed at is still refused.
+      const rt = await require('../lib/portal/retarget_silent').retargetUntouchedAccount(supabase, { contactId, email: skip.email, performedBy });
+      if (!rt.ok) return res.status(409).json({ error: 'not_eligible', reason: skip.reason, detail: `${skip.detail} (${rt.why.replace(/_/g, ' ')})` });
+      userId = rt.portal_user_id; lots = skip.properties; retargeted = { from: rt.from, to: rt.to };
     } else if (skip && skip.reason === 'already_has_account') {
       const { data: u, error: uErr } = await supabase.from('portal_users').select('id')
         .eq('management_company_id', BEDROCK_MGMT_CO_ID).eq('contact_id', contactId).limit(1).maybeSingle();
@@ -1692,7 +1699,7 @@ router.post('/community/:communityId/pilot', async (req, res) => {
     await logAudit('pilot_user_added', { portal_user_id: userId, resource_type: 'community', resource_id: communityId, performed_by: performedBy, notes: `contact=${contactId} email=not_sent` });
     const link = await _issueHandoverLink(req, userId, performedBy);
     res.json({ ok: true, portal_user_id: userId, email: (row || skip).email, lots: lots.map((p) => p.street_address),
-      sign_in_link: link, emailed: false, pilot_count: ids.includes(userId) ? ids.length : ids.length + 1 });
+      sign_in_link: link, emailed: false, pilot_count: ids.includes(userId) ? ids.length : ids.length + 1, ...(retargeted ? { email_updated: retargeted } : {}) });
   } catch (err) {
     console.error('[portal_admin] pilot change failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
