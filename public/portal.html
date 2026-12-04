@@ -1560,7 +1560,7 @@ function renderPortal(ctx) {
     balVal.textContent = 'Not available';
     $('balanceAsOf').textContent = '';
   }
-  // Upcoming assessment: a separate line, never part of the balance or of Pay.
+  // Upcoming assessment: a separate line, never part of the balance; payable now with it (Ed 2026-12-04).
   const upNote = $('upcomingNote');
   if (upNote) {
     const up = bal.status !== 'hidden' ? ctx.upcoming_assessment : null;
@@ -1569,14 +1569,23 @@ function renderPortal(ctx) {
       const strong = document.createElement('strong'); strong.textContent = up.label;
       const sub = document.createElement('div'); sub.style.color = '#64748b'; sub.textContent = up.note || 'Not yet billed.';
       upNote.appendChild(strong); upNote.appendChild(sub);
+      // Total payable now (Ed 2026-12-04): current balance + the upcoming assessment, net of credits.
+      if (up.total_label) {
+        const tot = document.createElement('div'); tot.style.marginTop = '6px';
+        const tb = document.createElement('strong'); tb.textContent = up.total_label;
+        const basis = document.createElement('div'); basis.style.color = '#64748b'; basis.textContent = up.total_basis || '';
+        tot.appendChild(tb); tot.appendChild(basis); upNote.appendChild(tot);
+      }
       upNote.style.display = '';
     } else {
       upNote.style.display = 'none';
     }
   }
   // Show "Pay now" when there's a balance due. Stores context for the modal.
+  const upPay = bal.status !== 'hidden' && ctx.upcoming_assessment && ctx.upcoming_assessment.total_payable_cents != null ? ctx.upcoming_assessment : null;
   window._payCtx = {
-    amount_cents: Number(bal.amount_cents) || 0,
+    // The full amount payable now: the current balance plus the upcoming assessment (Ed 2026-12-04).
+    amount_cents: upPay ? Number(upPay.total_payable_cents) || 0 : (Number(bal.amount_cents) || 0),
     // The pay modal is the moment of commitment, so it repeats how current this
     // figure actually is. Paying a balance that is weeks stale is how an owner
     // ends up short without knowing it. (Ed 2026-08-18.)

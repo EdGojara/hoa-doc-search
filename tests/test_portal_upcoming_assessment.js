@@ -60,9 +60,25 @@ const UA = require('../lib/portal/upcoming_assessment');
   assert.ok(/upcoming_assessment: await require\('\.\.\/lib\/portal\/upcoming_assessment'\)/.test(portal), '/balance returns it');
   const home = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal.html'), 'utf8');
   assert.ok(home.includes('id="upcomingNote"') && /ctx\.upcoming_assessment/.test(home), 'home tile shows it');
-  assert.ok(/amount_cents: Number\(bal\.amount_cents\) \|\| 0,/.test(home), 'home Pay amount is still the current balance');
+  // Ed 2026-12-04: payable now. The home Pay amount is the total payable (balance + upcoming, net of credits)
+  // when the upcoming line carries it, else the current balance.
+  assert.ok(/amount_cents: upPay \? Number\(upPay\.total_payable_cents\) \|\| 0 : \(Number\(bal\.amount_cents\) \|\| 0\),/.test(home), 'home Pay amount is the total payable');
+  assert.ok(/up\.total_label/.test(home), 'home tile shows the total payable');
   const bal = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-balance.html'), 'utf8');
   assert.ok(bal.includes('id="upcomingSlot"') && bal.includes('renderUpcoming(ctx.upcoming_assessment)'), 'balance page shows it');
   assert.ok(!/upcoming_assessment[^\n]*(balance_total|amount_cents\s*\+)/.test(bal), 'never added to the balance');
+  assert.ok(/up\.total_label/.test(bal), 'balance page shows the total payable');
+
+  // ---- total payable now (Ed 2026-12-04): current balance + upcoming, net of credits, never below 0 ----
+  assert.deepStrictEqual(UA.payableTotal(7252, line), { current_balance_cents: 7252, upcoming_cents: 61500, total_payable_cents: 68752 });
+  assert.deepStrictEqual(UA.payableTotal(0, line), { current_balance_cents: 0, upcoming_cents: 61500, total_payable_cents: 61500 });
+  assert.deepStrictEqual(UA.payableTotal(-20000, line), { current_balance_cents: -20000, upcoming_cents: 61500, total_payable_cents: 41500 }, 'a credit is netted');
+  assert.strictEqual(UA.payableTotal(-61500, line).total_payable_cents, 0, 'fully prepaid: nothing payable');
+  assert.strictEqual(UA.payableTotal(-70000, line).total_payable_cents, 0, 'never below zero');
+  const wt = UA.withTotals(line, -20000);
+  assert.strictEqual(wt.total_label, 'Total amount payable: $415.00');
+  assert.strictEqual(wt.total_basis, 'Current balance $0.00 plus the 2027 assessment $615.00, less your credit of $200.00');
+  assert.ok(/You can pay it now/.test(wt.note) && /prepaid assessment/.test(wt.note) && /January 1, 2027/.test(wt.note));
+  assert.strictEqual(wt.label, line.label, 'the upcoming line itself is unchanged');
   console.log('test_portal_upcoming_assessment: ok');
 })().catch((e) => { console.error(e); process.exit(1); });

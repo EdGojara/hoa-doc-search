@@ -124,7 +124,7 @@ t('partialAmount: full by default; less than the balance; never more; $1.00 floo
   assert.deepStrictEqual(f(25000), { ok: true, amount: 25000 });
   assert.deepStrictEqual(f(100), { ok: true, amount: 100 });
   assert.strictEqual(f(25001).error, 'amount_exceeds_balance');
-  assert.match(f(25001).hint, /up to your balance of \$250\.00/);
+  assert.match(f(25001).hint, /up to \$250\.00/);
   assert.strictEqual(f(99).error, 'amount_below_minimum');
   assert.deepStrictEqual(f(50, 50), { ok: true, amount: 50 }, 'a balance under $1.00 can be paid in full');
   for (const bad of [0, -100, 12.5, 'abc', '1e3x', NaN]) assert.strictEqual(f(bad).error, 'amount_invalid', String(bad));
@@ -191,7 +191,7 @@ t('setup offers partial payment to homeowners only; live verification and staff 
 t('Pay page and route: amount choice, client checks mirror the server, amount sent on quote AND confirm', () => {
   const html = src('public/portal-pay.html');
   assert.ok(/name="amt" value="full" checked/.test(html) && /name="amt" value="other"/.test(html));
-  assert.ok(/Any unpaid balance remains due\./.test(html));
+  assert.ok(/Any unpaid amount remains due\./.test(html));
   assert.ok(/api\('quote', Object\.assign\(\{ payment_method_id: paymentMethodId \}, amountBody\(amountForQuote\)\)\)/.test(html));
   assert.ok(/amountBody\(amountForQuote\)\)\);/.test(html.slice(html.indexOf("api('confirm'"))));
   const portal = src('api/portal.js');
