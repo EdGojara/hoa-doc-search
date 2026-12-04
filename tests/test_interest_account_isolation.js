@@ -92,7 +92,7 @@ t('Kat\'s prompt and tools: routine interest posts under her authority; only ind
 t('the sweep re-checks the balance cutoffs even when the daily review already ran', () => {
   const ir = fs.readFileSync(path.join(__dirname, '..', 'lib/accounting/interest_review.js'), 'utf8');
   const fn = ir.slice(ir.indexOf('async function runIfDue'), ir.indexOf('async function confirmCutoffs'));
-  assert.ok(/already reviewed today[\s\S]{0,40}\{[\s\S]{0,400}confirmCutoffs\(supabase/.test(fn.slice(fn.indexOf('if (last'))), 'cutoffs re-checked on a reviewed day');
+  assert.strictEqual((fn.match(/confirmCutoffs(supabase/g) || []).length, 2, 'cutoffs re-checked on a reviewed day, and after a fresh review');
 });
 
 (async () => {
