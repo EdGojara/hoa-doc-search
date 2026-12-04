@@ -30,6 +30,7 @@ function fakeDb(tables) {
         is(k, v) { f.push((r) => (r[k] == null) === (v == null)); return q; },
         not(k, o, v) { f.push((r) => (r[k] == null) !== (v == null)); return q; },
         lte(k, v) { f.push((r) => String(r[k]) <= String(v)); return q; },
+        gt(k, v) { f.push((r) => String(r[k]) > String(v)); return q; },
         limit(n) { lim = n; return q; }, range(a, b) { rng = [a, b]; return q; },
         single() { single = true; return q; }, maybeSingle() { single = true; return q; },
         insert(rows) { op = 'insert'; payload = Array.isArray(rows) ? rows : [rows]; return q; },
@@ -135,6 +136,17 @@ check('the gate: a whole-association run still needs a clean confirmation; a bat
   assert.ok(/checked the balance cutoff 2026-11-30, not 2026-12-01/.test(other.join()));
   const none = await SR.finalRunGate(fakeDb({ email_messages: [{ id: 'em1' }], community_assessment_rate_history: [], objectives: [] }), { community_id: C, fiscal_year: 2027, balance_cutoff: '2026-12-01', params: P, lots: new Set(['p1']) });
   assert.ok(/not confirmed by Kat/.test(none.join()), 'a batch still needs Kat to have checked this cutoff');
+});
+
+check('a cutoff confirmation is stale when ledger entries dated on or before it were recorded after it (batch: on its lots)', async () => {
+  const conf = { state: 'confirmed', cutoff_date: '2026-12-01', confirmed_at: '2026-12-04T03:00:00Z', open_items: [] };
+  const tx = [{ id: 't1', community_id: C, property_id: 'p9', transaction_date: '2026-11-10', created_at: '2026-12-04T20:10:00Z' },
+    { id: 't2', community_id: C, property_id: 'p1', transaction_date: '2026-11-10', created_at: '2026-12-03T20:10:00Z' }];
+  const args = { community_id: C, fiscal_year: 2027, balance_cutoff: '2026-12-01', params: P };
+  assert.deepStrictEqual(await SR.finalRunGate(gateDb(conf, { homeowner_transactions: tx }), { ...args, lots: new Set(['p1']) }), [], 'an entry on another lot does not stale this batch');
+  const stale = await SR.finalRunGate(gateDb(conf, { homeowner_transactions: tx }), { ...args, lots: new Set(['p9']) });
+  assert.ok(/1 owner-ledger entry dated on or before 2026-12-01 was recorded after Kat confirmed the cutoff \(on lots in this batch\)/.test(stale.join()), stale.join());
+  assert.ok((await SR.finalRunGate(gateDb(conf, { homeowner_transactions: tx }), args)).length, 'a whole-association check counts every lot');
 });
 
 function runDb(runs, lots = []) {
