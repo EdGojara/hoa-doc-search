@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Account Balance · Bedrock Homeowner Portal</title>
+<script src="/js/balance-summary.js"></script>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,400;0,500;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
 <style>
   * { box-sizing: border-box; }
@@ -362,6 +363,7 @@
 </header>
 
 <main>
+  <div id="summarySlot" style="display:none;"></div>
   <div id="heroSlot"></div>
   <div id="upcomingSlot"></div>
   <div id="planSlot"></div>
@@ -504,8 +506,18 @@ function renderPage(ctx) {
 
   // Hero
   $('heroSlot').innerHTML = renderHero(ctx);
-  // Upcoming assessment (Ed 2026-12-01): its own card, apart from the balance and Pay.
-  $('upcomingSlot').innerHTML = renderUpcoming(ctx.upcoming_assessment);
+  // Account summary at the top (Ed 2026-12-04): current balance, the coming year's assessment (not yet
+  // due), payments in process and the total to pay, as of the verified ledger-through date. When the
+  // server sent one it replaces the separate upcoming card, so nothing is said twice.
+  const bsum = ctx.balance_summary || null;
+  const canPaySummary = !!(ctx.community && ctx.community.payments_enabled === true && (ctx.property && ctx.property.id));
+  if (bsum && window.BalanceSummary) {
+    window.BalanceSummary.render($('summarySlot'), bsum, { canPay: canPaySummary, onPay: () => { location.href = '/portal/pay?property_id=' + encodeURIComponent(ctx.property.id); } });
+    $('upcomingSlot').innerHTML = '';
+  } else {
+    // Upcoming assessment (Ed 2026-12-01): its own card, apart from the balance and Pay.
+    $('upcomingSlot').innerHTML = renderUpcoming(ctx.upcoming_assessment);
+  }
 
   // Payment plan (if active)
   if (ctx.current?.payment_plan_active) {
@@ -658,7 +670,7 @@ function renderHero(ctx) {
   }
 
   const bal = c.balance_total || 0;
-  const asOf = `<div class="as-of">Balance as of <strong>${fmtDateLong(c.snapshot_date)}</strong></div>`;
+  const asOf = `<div class="as-of">Account balance as of <strong>${fmtDateLong(c.snapshot_date)}</strong></div>`;
 
   if (status === 'current') {
     return `

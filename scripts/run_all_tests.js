@@ -129,6 +129,7 @@ const CHECKS = [
   'tests/test_portal_launch_hold.js',            // the public launch hold on every invitation / sign-in-link path; owner-only release
   'tests/test_portal_multi_lot_access.js',       // second+ lots need a verified identity link; unverified lots inert, nothing changed
   'tests/test_portal_upcoming_assessment.js',    // upcoming assessment line, separate from the balance, never posted
+  'tests/test_portal_balance_summary.js',        // account summary at the top: current / upcoming / in process / total, verified as-of
   'tests/test_portal_account.js',          // My Account & Payments: scoping, fail-closed, instructions, running balance = balance
   'tests/test_arc_completeness_portal.js',
   // Violation letters: the stage on the mail record, certified-mail guards,

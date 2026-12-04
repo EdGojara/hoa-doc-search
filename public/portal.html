@@ -655,6 +655,11 @@
 
 <main>
 
+<!-- Account summary (Ed 2026-12-04): current balance, the coming year's assessment (not yet due),
+     payments in process and the total to pay, as of the verified ledger-through date.
+     Rendered from /me balance_summary by /js/balance-summary.js. -->
+<div id="balanceSummary" style="display:none;"></div>
+
 <!-- Hero / property card -->
 <div class="hero">
   <div class="greeting" id="greeting">Good morning</div>
@@ -798,6 +803,7 @@
 </template>
 
 <script src="/js/chamber-poll.js"></script>
+<script src="/js/balance-summary.js"></script>
 <script>
 'use strict';
 
@@ -1581,11 +1587,18 @@ function renderPortal(ctx) {
       upNote.style.display = 'none';
     }
   }
+  // Account summary at the top (Ed 2026-12-04): when the server sent one, it IS the balance block:
+  // the hero's upcoming note and Pay button step aside so nothing is said twice.
+  const bsum = bal.status !== 'hidden' ? (ctx.balance_summary || null) : null;
+  if (bsum && window.BalanceSummary) {
+    if (upNote) upNote.style.display = 'none';
+  }
   // Show "Pay now" when there's a balance due. Stores context for the modal.
   const upPay = bal.status !== 'hidden' && ctx.upcoming_assessment && ctx.upcoming_assessment.total_payable_cents != null ? ctx.upcoming_assessment : null;
   window._payCtx = {
-    // The full amount payable now: the current balance plus the upcoming assessment (Ed 2026-12-04).
-    amount_cents: upPay ? Number(upPay.total_payable_cents) || 0 : (Number(bal.amount_cents) || 0),
+    // The full amount payable now: the current balance plus the upcoming assessment, net of
+    // credits and payments in process (Ed 2026-12-04). The summary's total when there is one.
+    amount_cents: bsum ? Number(bsum.total_payable_cents) || 0 : upPay ? Number(upPay.total_payable_cents) || 0 : (Number(bal.amount_cents) || 0),
     // The pay modal is the moment of commitment, so it repeats how current this
     // figure actually is. Paying a balance that is weeks stale is how an owner
     // ends up short without knowing it. (Ed 2026-08-18.)
@@ -1607,7 +1620,11 @@ function renderPortal(ctx) {
     const canPay = window._payCtx.amount_cents > 0
       && window._payCtx.property_id
       && window._payCtx.payments_enabled;
-    payBtn.style.display = canPay ? 'inline-block' : 'none';
+    payBtn.style.display = canPay && !(bsum && window.BalanceSummary) ? 'inline-block' : 'none';
+  }
+  if (window.BalanceSummary) {
+    const canPaySummary = !!(window._payCtx.amount_cents > 0 && window._payCtx.property_id && window._payCtx.payments_enabled);
+    window.BalanceSummary.render($('balanceSummary'), bsum, { canPay: canPaySummary, onPay: () => window.openPayModal() });
   }
 
   // Autopay state on the balance card.
@@ -1634,6 +1651,7 @@ function renderPortal(ctx) {
         window._payCtx.payments_enabled = false;
         window._payCtx.autopay_available = false;
         const pb = $('payNowBtn'); if (pb) pb.style.display = 'none';
+        if (window.BalanceSummary) window.BalanceSummary.hidePay($('balanceSummary'));
         const c = j.legal_hold.counsel || {};
         const lines = [];
         if (c.firm) lines.push('<b>' + escapeHtml(c.firm) + '</b>');
