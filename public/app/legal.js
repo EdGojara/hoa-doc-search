@@ -344,9 +344,15 @@
       (isApproved ? pill('ok', 'Approved by ' + (d.review.approved_by || 'owner') + ', ' + fmtTime(d.review.approved_at)) : p.ready ? pill('info', 'Ready for the owner to approve') : pill('warn', 'Not ready')) + '</div>' +
       '<div class="tx-muted" style="font-size:13px;margin:6px 0 10px">Approving the treatment bills the owner-specific fees back (Dr 1300 / Cr the accrued legal expense, plus the owner ledger charge). It does not approve or pay the attorney’s bill.</div>';
     var tot = p.totals || {};
-    var sums = '<div class="lg-facts"><span>Owners ' + money(tot.homeowner_cents) + '</span><span>Association ' + money(tot.association_cents) + '</span><span>Bedrock ' + money(tot.bedrock_cents) + '</span><span>Invoice ' + money(p.invoice_total_cents) + '</span>' + (p.posting_date ? '<span>Posting date ' + esc(fmtDate(p.posting_date)) + '</span>' : '') + '</div>';
-    var blocking = !isApproved && p.blocking && p.blocking.length ? '<ul class="lg-reasons">' + p.blocking.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>' : '';
-    var planned = !isApproved && p.postings && p.postings.length ? '<table class="tx-table" style="margin-top:10px"><thead><tr><th>Entry</th><th>Property</th><th style="text-align:right">Amount</th></tr></thead><tbody>' + p.postings.map(function (x) {
+    var sums = '<div class="lg-facts"><span>Owners ' + money(tot.homeowner_cents) + '</span><span>Association ' + money(tot.association_cents) + '</span><span>Bedrock ' + money(tot.bedrock_cents) + '</span>' + (tot.held_cents ? '<span>Held ' + money(tot.held_cents) + '</span>' : '') + '<span>Invoice ' + money(p.invoice_total_cents) + '</span>' + (p.posting_date ? '<span>Posting date ' + esc(fmtDate(p.posting_date)) + '</span>' : '') + '</div>';
+    // More to post on an approved review: held charges resolved since (partial approval, Ed 2026-12-04).
+    var more = isApproved && p.postings && p.postings.length > 0;
+    var blocking = (!isApproved || more) && p.blocking && p.blocking.length ? '<ul class="lg-reasons">' + p.blocking.map(function (b) { return '<li>' + esc(b) + '</li>'; }).join('') + '</ul>' : '';
+    // Held charges: individual allocations that wait for review. They do not stop the rest from posting and stay
+    // association legal expense until resolved.
+    var held = p.held && p.held.length ? '<div style="margin-top:10px"><div class="tx-lbl">Held for review (' + p.held.length + ', ' + money(tot.held_cents) + '): not posted now; stays legal expense until resolved</div><table class="tx-table"><thead><tr><th>Item</th><th>Property</th><th style="text-align:right">Amount</th><th>Why held</th></tr></thead><tbody>' + p.held.map(function (h) {
+      return '<tr><td>' + esc(String(h.item)) + '</td><td>' + esc(h.property_id ? props[h.property_id] || 'property' : 'n/a') + '</td><td style="text-align:right">' + money(h.amount_cents) + '</td><td>' + esc(h.reason) + '</td></tr>'; }).join('') + '</tbody></table></div>' : '';
+    var planned = (!isApproved || more) && p.postings && p.postings.length ? '<table class="tx-table" style="margin-top:10px"><thead><tr><th>Entry</th><th>Property</th><th style="text-align:right">Amount</th></tr></thead><tbody>' + p.postings.map(function (x) {
       return '<tr><td>' + esc(KIND[x.kind]) + '</td><td>' + esc(x.property_id ? props[x.property_id] || 'property' : 'n/a') + '</td><td style="text-align:right">' + money(x.amount_cents) + '</td></tr>'; }).join('') + '</tbody></table>' : '';
     var posted = (t.postings || []).length ? '<table class="tx-table" style="margin-top:10px"><thead><tr><th>Posted</th><th>Property</th><th style="text-align:right">Amount</th><th>Status</th><th></th></tr></thead><tbody>' + t.postings.map(function (x) {
       return '<tr><td>' + esc(KIND[x.kind]) + ' · ' + esc(fmtDate(x.posting_date)) + '</td><td>' + esc(x.property_id ? props[x.property_id] || 'property' : 'n/a') + '</td><td style="text-align:right">' + money(x.amount_cents) + '</td><td>' +
@@ -358,6 +364,7 @@
     if (owner && t.migration_508 && !d.read_only) {
       if (!isApproved) btns = (p.postings && p.postings.length ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-right:auto"><span class="tx-lbl">Posting date</span><input type="date" class="lg-in" id="lg-postdate" value="' + esc(state.postDate || p.posting_date || '') + '"></label>' : '') +
         '<button type="button" class="tx-btn tx-btn--pri" id="lg-approve"' + (p.ready && !state.dirty && !state.approving ? '' : ' disabled') + '>' + (state.approving ? 'Posting…' : 'Approve treatment') + '</button>';
+      else if (more) btns = '<button type="button" class="tx-btn tx-btn--pri" id="lg-approve"' + (p.ready && !state.dirty && !state.approving ? '' : ' disabled') + '>' + (state.approving ? 'Posting…' : 'Approve resolved charges (' + p.postings.length + ')') + '</button>';
       else if (live.some(function (x) { return x.status === 'pending'; })) btns = '<button type="button" class="tx-btn tx-btn--pri" id="lg-approve"' + (state.approving ? ' disabled' : '') + '>' + (state.approving ? 'Posting…' : 'Finish posting') + '</button>';
       else if (!live.length) btns = '<button type="button" class="tx-btn tx-btn--sec" id="lg-reopen">Reopen review (correction)</button>';
     }
@@ -372,7 +379,7 @@
         (ask.kind === 'reverse' ? '<label style="display:flex;gap:6px;align-items:center;font-size:13px;margin-top:8px"><span class="tx-lbl">Reversal date</span><input type="date" class="lg-in" id="lg-ask-date" value="' + esc(ask.date || '') + '"><span class="tx-muted">the posting’s own date keeps the correction in the same month</span></label>' : '') +
         '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:10px"><button type="button" class="tx-btn tx-btn--sec" id="lg-ask-no">Keep it</button><button type="button" class="tx-btn tx-btn--pri" id="lg-ask-go"' + (state.asking ? ' disabled' : '') + '>' + (state.asking ? 'Working…' : esc(askLabel)) + '</button></div></div>';
     }
-    box.innerHTML = head + sums + blocking + planned + posted + migration + askHtml + (state.treatErr ? '<div class="tx-err">' + icon('alert', { size: 16 }) + '<span>' + esc(state.treatErr) + '</span></div>' : '') +
+    box.innerHTML = head + sums + blocking + planned + held + posted + migration + askHtml + (state.treatErr ? '<div class="tx-err">' + icon('alert', { size: 16 }) + '<span>' + esc(state.treatErr) + '</span></div>' : '') +
       (btns ? '<div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:12px">' + btns + '</div>' : '');
     var ap = $('lg-approve'); if (ap) ap.addEventListener('click', approveTreatment);
     var ro = $('lg-reopen'); if (ro) ro.addEventListener('click', reopenReview);
@@ -391,7 +398,8 @@
   async function approveTreatment() {
     var d = state.detail, p = state.treatment.plan;
     if (state.approving) return;
-    if (!(await txConfirm('Approve this treatment and post it?\n\nOwners: ' + money(p.totals.homeowner_cents) + '\nAssociation: ' + money(p.totals.association_cents) + '\nBedrock: ' + money(p.totals.bedrock_cents) + '\n\nThis does not approve or pay the attorney’s bill.'))) return;
+    var pc = p.postable || {};
+    if (!(await txConfirm('Approve this treatment and post it?\n\nOwner charges posting now: ' + (pc.homeowner_count || 0) + ', ' + money(pc.homeowner_cents || 0) + (p.held && p.held.length ? '\nHeld for review (not posted, stays legal expense): ' + p.held.length + ', ' + money(p.totals.held_cents) : '') + '\nAssociation: ' + money(p.totals.association_cents) + '\nBedrock: ' + money(p.totals.bedrock_cents) + '\n\nThis does not approve or pay the attorney’s bill.'))) return;
     state.approving = true; state.treatErr = null; renderTreatment();
     var r = await TX.post('/api/legal-review/invoices/' + encodeURIComponent(d.invoice.id) + '/approve-treatment', { revision: d.revision, posting_date: state.postDate || undefined });
     state.approving = false;
