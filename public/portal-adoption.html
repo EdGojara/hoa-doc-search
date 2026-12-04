@@ -1166,7 +1166,7 @@ async function pilotAdd(contactId) {
     }
     if (r.status === 403) throw new Error('only the owner can do this');
     if (!r.ok) throw new Error(j.reason ? `${SKIP_REASON_LABEL[j.reason] || j.reason}${j.detail ? ' (' + j.detail + ')' : ''}` : (j.error || `API ${r.status}`));
-    toast(`${c.name || c.email} is on the pilot. No email was sent.`, 'success');
+    toast(`${c.name || c.email} is on the pilot.${j.email_updated ? ` Their unused account now uses ${j.email_updated.to} (was ${j.email_updated.from}).` : ''} No email was sent.`, 'success');
     showHandoverLink(c.name || c.email, j.sign_in_link);
     await loadAdoption(_currentCommunityId);
   } catch (err) {
