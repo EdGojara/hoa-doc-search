@@ -1,0 +1,99 @@
+{
+  "migration": "655_statement_reissues.sql",
+  "summary": "Reprints and corrected assessment statements, tracked apart from originals (Ed 2026-12-04). New table statement_reissues: each row is tied to a lot's original issued statement in an approved batch (statement_run_lots), with kind (reprint or corrected), reason, who asked, the rebuilding run for a corrected statement, and its own printed and mailed record (once each, in order). Never deleted. Originals are untouched, so the one-original-per-lot index and the mailing register still count originals only. Grants the server SELECT, INSERT, UPDATE (no DELETE). No existing rows change.",
+  "requires": [
+    "653_statement_batches.sql",
+    "654_statement_batch_grants.sql"
+  ],
+  "preflight": [
+    {
+      "name": "statement_run_lots exists (653 applied)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'statement_run_lots'",
+      "expect": 1
+    },
+    {
+      "name": "statement_reissues does not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'statement_reissues'",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "New table statement_reissues (empty, RLS on) with its guard trigger and two indexes.",
+    "service_role may SELECT, INSERT and UPDATE statement_reissues (never DELETE).",
+    "No existing row changes; no statement is built, approved, printed or mailed."
+  ],
+  "objects": {
+    "added": [
+      "table:statement_reissues",
+      "column:statement_reissues.id",
+      "column:statement_reissues.original_lot_id",
+      "column:statement_reissues.community_id",
+      "column:statement_reissues.fiscal_year",
+      "column:statement_reissues.property_id",
+      "column:statement_reissues.account_number",
+      "column:statement_reissues.kind",
+      "column:statement_reissues.reason",
+      "column:statement_reissues.requested_by",
+      "column:statement_reissues.requested_provenance",
+      "column:statement_reissues.corrected_run_id",
+      "column:statement_reissues.printed_at",
+      "column:statement_reissues.printed_by",
+      "column:statement_reissues.mailed_at",
+      "column:statement_reissues.mailed_by",
+      "column:statement_reissues.created_at",
+      "constraint:statement_reissues.statement_reissues_pkey",
+      "index:statement_reissues_pkey",
+      "constraint:statement_reissues.statement_reissues_original_lot_id_fkey",
+      "constraint:statement_reissues.statement_reissues_community_id_fkey",
+      "constraint:statement_reissues.statement_reissues_corrected_run_id_fkey",
+      "constraint:statement_reissues.statement_reissues_kind_check",
+      "constraint:statement_reissues.statement_reissues_reason_check",
+      "constraint:statement_reissues.statement_reissues_printed_shape",
+      "constraint:statement_reissues.statement_reissues_mailed_shape",
+      "constraint:statement_reissues.statement_reissues_mail_after_print",
+      "index:idx_statement_reissues_lot",
+      "index:idx_statement_reissues_assoc",
+      "function:statement_reissues_guard",
+      "trigger:statement_reissues.trg_statement_reissues_guard"
+    ],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "statement_runs": 0,
+    "statement_run_lots": 0,
+    "statement_mail_holds": 0
+  },
+  "protected": [
+    {
+      "table": "statement_runs",
+      "order_by": "id"
+    },
+    {
+      "table": "statement_run_lots",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "statement_reissues exists with its guard",
+      "sql": "SELECT count(*)::int FROM pg_trigger WHERE tgname = 'trg_statement_reissues_guard'",
+      "expect": 1
+    },
+    {
+      "name": "the server can read and record reissues",
+      "sql": "SELECT (CASE WHEN has_table_privilege('service_role', 'statement_reissues', 'SELECT') AND has_table_privilege('service_role', 'statement_reissues', 'INSERT') AND has_table_privilege('service_role', 'statement_reissues', 'UPDATE') THEN 1 ELSE 0 END)::int",
+      "expect": 1
+    },
+    {
+      "name": "the server cannot delete reissues",
+      "sql": "SELECT (CASE WHEN has_table_privilege('service_role', 'statement_reissues', 'DELETE') THEN 1 ELSE 0 END)::int",
+      "expect": 0
+    },
+    {
+      "name": "no reissue rows yet",
+      "sql": "SELECT count(*)::int FROM statement_reissues",
+      "expect": 0
+    }
+  ]
+}

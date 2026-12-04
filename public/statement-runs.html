@@ -44,6 +44,19 @@
   <div class="bar"><button class="btn ghost" id="rdRefresh">Regenerate the report now</button><span class="k" id="rdAsOf"></span></div>
   <div id="rd"><div class="k">Loading...</div></div>
 
+  <h2>Master mailing register</h2>
+  <div class="k" style="margin-bottom:6px;">Every lot of every association, from the batch records: one original statement per lot. A lot in an approved batch is never included in a later one. Reprints and corrected statements are listed separately and never count as a second original.</div>
+  <div id="reg"><div class="k">Loading...</div></div>
+  <div class="card" id="rxForm" hidden>
+    <div class="bar">
+      <div><label for="rxComm">Association</label><select id="rxComm"><option value="">Select...</option></select></div>
+      <div><label for="rxAcct">Account</label><input id="rxAcct" placeholder="Account number"></div>
+      <div><label for="rxKind">Kind</label><select id="rxKind"><option value="reprint">Reprint (same statement)</option><option value="corrected">Corrected statement</option></select></div>
+      <div style="flex:1;min-width:220px;"><label for="rxReason">Reason</label><input id="rxReason" style="width:100%;" placeholder="Why it is reissued"></div>
+      <button class="btn" id="rxAdd">Record reissue</button>
+    </div>
+  </div>
+
   <h2>Approval package</h2>
   <div id="pkg"><div class="k">Loading...</div></div>
 
@@ -165,6 +178,27 @@ async function markRun(id,what){
 }
 async function openFile(id,name){ const r=await af('/api/statement-runs/runs/'+id+'/file?name='+encodeURIComponent(name)); const d=await r.json().catch(()=>({})); if(d.url) window.open(d.url,'_blank','noopener'); else say(d.error||'Could not open the file',true); }
 
+const REG_STATES=[['awaiting','Awaiting a statement'],['on_hold','On hold'],['in_batch_unapproved','In a batch awaiting approval'],['approved','Approved, not printed'],['printed','Printed, not mailed'],['mailed','Mailed']];
+async function loadRegister(){
+  const y=$('year').value; const parts=[]; const allRx=[];
+  const r=await af('/api/statement-runs/register?year='+encodeURIComponent(y)); const all=await r.json().catch(()=>({}));
+  if(!r.ok){ $('reg').innerHTML='<div class="card" style="color:#991b1b;">'+esc(all.error||'Could not load the register')+'</div>'; return; }
+  if(!all.associations.length){ $('reg').innerHTML='<div class="card k">No association has statement inputs for '+esc(y)+'.</div>'; return; }
+  $('rxComm').innerHTML='<option value="">Select...</option>'+all.associations.map(a=>'<option value="'+esc(a.community_id)+'">'+esc(a.community)+'</option>').join('');
+  for(const d of all.associations){
+    const c={name:d.community};
+    const rec=d.reconciliation||{}; const rx=d.reissues||{};
+    (d.reissue_list||[]).forEach(x=>allRx.push(Object.assign({community:c.name},x)));
+    parts.push('<tr><td>'+esc(c.name)+'</td><td>'+esc(d.total_lots)+'</td>'+REG_STATES.map(([k])=>'<td>'+esc((d.counts||{})[k]||0)+'</td>').join('')
+      +'<td>'+esc((rx.reprint||0)+(rx.corrected||0))+'</td><td>'+(rec.reconciled?'<span class="pill ok">Reconciled</span>':'<span class="pill bad" title="'+esc(rec.text)+'">Not reconciled</span>')+'</td></tr>'
+      +(rec.reconciled?'':'<tr><td></td><td colspan="9" style="color:#991b1b;">'+esc(rec.text)+'</td></tr>')
+      +((d.batches||[]).length?'<tr><td></td><td colspan="9" class="k">'+d.batches.map(b=>'Batch '+esc(b.batch_number)+': '+esc(b.issued)+' issued'+(b.held_or_exception?', '+esc(b.held_or_exception)+' held':'')+(b.mailed_at?', mailed':b.printed_at?', printed':b.approved_at?', approved':', awaiting approval')).join(' &middot; ')+'</td></tr>':''));
+  }
+  $('reg').innerHTML='<div class="card scroll"><table><tr><th>Association</th><th>Lots</th>'+REG_STATES.map(([,l])=>'<th>'+esc(l)+'</th>').join('')+'<th>Reissues</th><th></th></tr>'+parts.join('')+'</table></div>'
+    +(allRx.length?'<div class="card scroll"><table><tr><th>Association</th><th>Account</th><th>Kind</th><th>Reason</th><th>Asked by</th><th>Printed</th><th>Mailed</th></tr>'+allRx.map(x=>'<tr><td>'+esc(x.community)+'</td><td>'+esc(x.account_number)+'</td><td>'+esc(x.kind)+'</td><td>'+esc(x.reason)+'</td><td>'+esc(x.requested_by)+'</td><td>'+(x.printed_at?esc(String(x.printed_at).slice(0,10)):'<button class="btn ghost" data-rx="'+esc(x.id)+'" data-step="printed">Printed</button>')+'</td><td>'+(x.mailed_at?esc(String(x.mailed_at).slice(0,10)):(x.printed_at?'<button class="btn ghost" data-rx="'+esc(x.id)+'" data-step="mailed">Mailed</button>':''))+'</td></tr>').join('')+'</table></div>':'');
+  $('rxForm').hidden=false;
+  document.querySelectorAll('[data-rx]').forEach(b=>b.onclick=async()=>{ try{ await jpost('/api/statement-runs/reissues/'+b.dataset.rx+'/'+b.dataset.step,{}); say('Recorded.'); loadRegister(); }catch(e){ say(e.message,true); } });
+}
 async function loadHolds(){
   const c=$('community').value; $('addHold').hidden=!c; if(!c){ $('holds').innerHTML=''; return; }
   const r=await af('/api/statement-runs/holds?community_id='+encodeURIComponent(c)+'&year='+encodeURIComponent($('year').value)); const d=await r.json().catch(()=>({}));
@@ -193,14 +227,15 @@ $('hAdd').onclick=async()=>{ try{ await jpost('/api/statement-runs/holds',{ comm
 $('rGo').onclick=async()=>{ try{ const final=$('rMode').value==='final'; const d=await jpost('/api/statement-runs/runs',{ community_id:$('rComm').value, fiscal_year:Number($('year').value), balance_cutoff:$('rCut').value, mode:$('rMode').value, sample_count:Number($('rCount').value)||5, ...(final?{batch:{rule:$('rRule').value}}:{}) }); say(d.existing?'A build is already running for this association.':(d.batch?'Batch '+d.batch.number+' ('+d.batch.lots+' lots) is building. ':'Building now. ')+'Refresh the package in a few minutes.'); }catch(e){ say(e.message,true); } };
 $('rCountBtn').onclick=async()=>{ try{ if(!$('rComm').value||!$('rCut').value) return say('Pick the association and the balance cutoff first.',true); const r=await af('/api/statement-runs/batch-selection?community_id='+encodeURIComponent($('rComm').value)+'&year='+encodeURIComponent($('year').value)+'&cutoff='+encodeURIComponent($('rCut').value)+'&rule='+encodeURIComponent($('rRule').value)); const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||('HTTP '+r.status));
   const ex=Object.entries(d.counts.excluded||{}).map(([k,n])=>k.replace(/_/g,' ')+' '+n).join(', ')||'none'; say(d.counts.selected+' of '+d.counts.lots_on_file+' lots qualify. Left out: '+ex+'.'+(d.unidentified_unnarrowed?' '+d.unidentified_unnarrowed+' unidentified receipt group(s) cannot be tied to lots yet.':'')); }catch(e){ say(e.message,true); } };
-$('reload').onclick=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
-$('year').onchange=()=>{ loadReadiness(); loadPackage(); loadHolds(); };
+$('reload').onclick=()=>{ loadReadiness(); loadRegister(); loadPackage(); loadHolds(); };
+$('rxAdd').onclick=async()=>{ try{ const r=await jpost('/api/statement-runs/reissues',{ community_id:$('rxComm').value, year:Number($('year').value), account_number:$('rxAcct').value.trim(), kind:$('rxKind').value, reason:$('rxReason').value.trim() }); say('Recorded: '+r.kind+' of batch '+r.original.batch_number+' (pages '+r.original.pdf_first_page+'-'+r.original.pdf_last_page+' of that batch file).'); $('rxAcct').value=''; $('rxReason').value=''; loadRegister(); }catch(e){ say(e.message,true); } };
+$('year').onchange=()=>{ loadReadiness(); loadRegister(); loadPackage(); loadHolds(); };
 $('community').onchange=loadHolds;
 (async()=>{
   const y=new Date().getFullYear(); $('year').innerHTML=[y+1,y].map(v=>'<option>'+v+'</option>').join('');
   try{ const cfg=await (await fetch('/api/auth/config')).json(); if(cfg&&cfg.enabled&&window.supabase){ _supa=window.supabase.createClient(cfg.supabase_url,cfg.supabase_anon_key); } }catch(_){}
   try{ const r=await af('/api/communities'); const j=await r.json(); _comms=(j.communities||j||[]).filter(Boolean).sort((a,b)=>String(a.name).localeCompare(b.name));
     const opts='<option value="">Select...</option>'+_comms.map(c=>'<option value="'+esc(c.id)+'">'+esc(c.name)+'</option>').join(''); $('community').innerHTML=opts; $('rComm').innerHTML=opts; }catch(_){}
-  loadReadiness(); loadPackage();
+  loadReadiness(); loadRegister(); loadPackage();
 })();
 </script>
