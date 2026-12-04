@@ -398,6 +398,21 @@ async function resolveScopedProperty(req, supabase, user) {
   return { property: focus, allProperties: props, isManager: false };
 }
 
+// The Make a Payment button's answer for one lot (Ed 2026-12-04): the SAME
+// lib/payments/homeowner_checkout.paymentAccess the /pay routes use, on the same
+// inputs (the lot id, resolved through resolveScopedProperty), so the button and
+// the Pay page never disagree. Fails closed to 'none' with the generic message.
+async function paymentAccessForLot(user, mimic, propertyId) {
+  const HC = require('../lib/payments/homeowner_checkout');
+  try {
+    const scoped = await resolveScopedProperty({ query: propertyId ? { property_id: String(propertyId) } : {} }, supabase, user);
+    return HC.accessForClient(HC.paymentAccess({ user, mimic, scoped, propertyId }));
+  } catch (e) {
+    console.warn('[portal] payment access check failed (no Pay button):', e.message);
+    return HC.accessForClient(HC.noPaymentAccess('payment_access_unavailable'));
+  }
+}
+
 function makeMagicToken() {
   return crypto.randomBytes(32).toString('hex');
 }
@@ -2016,6 +2031,8 @@ router.get('/me', async (req, res) => {
         // A connected account alone never enables Pay (lib/portal/financial_access).
         payments_enabled: financialAccess.payments,
       },
+      // Who may pay this lot online: 'pay' | 'preview' | 'none' + the button label / message.
+      payment_access: await paymentAccessForLot(user, mimic, prop.id),
       balance,
       upcoming_assessment: upcomingAssessment,
       balance_summary: balanceSummary,
@@ -2894,6 +2911,8 @@ router.get('/balance', async (req, res) => {
         hoa_legal_name: community.hoa_legal_name,
         // Online payment open for this association right now (boolean only).
         payments_enabled: access.payments === true,
+        // Who may pay this lot: the same answer as the Pay page (paymentAccessForLot).
+        payment_access: await paymentAccessForLot(roleCheck.user, roleCheck.mimic, prop.id),
         // Where to mail a check: the association's lockbox / PO Box if it has
         // one, else c/o Bedrock's office (same source as the printed statement).
         remit: await (async () => {
@@ -4616,28 +4635,38 @@ router.post('/pay/checkout', (req, res) => {
 // decided ONLY on the server (lib/payments/fee_quote.js); confirm recomputes
 // them and never reads a client total.
 // ============================================================================
-async function authorizeIntentPayment(req, res) {
+// Who may use the Pay page is ONE decision (Ed 2026-12-04): lib/payments/
+// homeowner_checkout.paymentAccess, the same one /me and /account use for the
+// Make a Payment button. 'pay' = the owner (homeowner or board member) of the lot.
+// 'preview' = a staff "view as homeowner" session or a manager with the lot in
+// scope: allowed ONLY on /pay/setup (allowPreview), which then reads and writes
+// nothing; /pay/quote and /pay/confirm refuse it here, whatever the browser sends.
+async function authorizeIntentPayment(req, res, { allowPreview = false } = {}) {
   const resolved = await resolveUserWithRole(req, res);
   if (!resolved) return null;
-  const scoped = await resolveScopedProperty({ query: {} }, supabase, resolved.user);
-  const { authorizeHomeownerPayment } = require('../lib/payments/homeowner_checkout');
-  const auth = authorizeHomeownerPayment({
-    user: resolved.user, mimic: resolved.mimic, scoped,
-    requestedPropertyId: (req.body && req.body.property_id) || null,
-  });
-  if (!auth.ok) { res.status(auth.status).json({ error: auth.error, detail: auth.detail }); return null; }
-  const { data: prop, error: pErr } = await supabase.from('properties').select('community_id').eq('id', auth.propertyId).maybeSingle();
+  const askedId = (req.body && req.body.property_id) ? String(req.body.property_id) : null;
+  // The manager path scopes the lot from property_id (checked against portal_manager_scope).
+  const scoped = await resolveScopedProperty({ query: askedId ? { property_id: askedId } : {} }, supabase, resolved.user);
+  const HC = require('../lib/payments/homeowner_checkout');
+  const access = HC.paymentAccess({ user: resolved.user, mimic: resolved.mimic, scoped, propertyId: askedId });
+  const refuse = (status, error, hint) => { res.status(status).json({ error, message: HC.friendlyPaymentMessage(error, hint), preview: access.mode === 'preview' || undefined }); return null; };
+  if (access.mode === 'none') return refuse(access.status, access.reason);
+  if (access.mode === 'preview' && !allowPreview) return refuse(403, 'preview_only');
+  const { data: prop, error: pErr } = await supabase.from('properties').select('community_id').eq('id', access.propertyId).maybeSingle();
   if (pErr) throw pErr;
-  if (!prop) { res.status(404).json({ error: 'no_property' }); return null; }
+  if (!prop) return refuse(404, 'no_property');
   const { canDo } = require('../lib/community/lifecycle');
   const gate = await canDo('payments', prop.community_id);
-  if (!gate.allowed) { res.status(409).json({ error: 'community_not_taking_payments', detail: gate.reason }); return null; }
-  return { user: resolved.user, propertyId: auth.propertyId };
+  if (!gate.allowed) return refuse(409, 'community_not_taking_payments');
+  return { user: resolved.user, propertyId: access.propertyId, preview: access.mode === 'preview' };
 }
 const intentDeps = () => ({ supabase, stripeLib: require('../lib/payments/stripe') });
 // Partial payment (Ed 2026-12-03): amount_cents in the body, absent/null = full balance.
 const requestedCentsOf = (b) => (b && b.amount_cents != null && b.amount_cents !== '' ? b.amount_cents : null);
-const sendIntentResult = (res, r) => (r.ok ? res.json(r) : res.status(r.status || 500).json({ error: r.error, hint: r.hint, quote: r.quote, legal_hold: r.legal_hold, terms: r.terms }));
+// Every refusal carries homeowner words in `message` (the page shows it, never the code).
+// allowHint: quote/confirm hints (amount checks, a decline) are already homeowner words.
+const sendIntentResult = (res, r, { allowHint = true } = {}) => (r.ok ? res.json(r) : res.status(r.status || 500).json({ error: r.error, hint: r.hint,
+  message: require('../lib/payments/homeowner_checkout').friendlyPaymentMessage(r.error, r.hint, { allowHint }), quote: r.quote, legal_hold: r.legal_hold, terms: r.terms }));
 
 // GET /payment-terms: the published Payment Terms, readable by anyone at any
 // time (public page /portal/payment-terms; no homeowner data). 404 until the
@@ -4659,11 +4688,20 @@ router.get('/payment-terms', async (req, res) => {
 
 router.post('/pay/setup', express.json({ limit: '4kb' }), async (req, res) => {
   try {
-    const a = await authorizeIntentPayment(req, res);
+    const a = await authorizeIntentPayment(req, res, { allowPreview: true });
     if (!a) return;
+    // setupAssessmentPayment only READS (payable amount, fee schedule, terms; no
+    // Stripe object, no payments row), so a preview runs the identical code and
+    // shows exactly what the homeowner would see. In preview the publishable key
+    // is withheld, so the page cannot even start Stripe.
     const { setupAssessmentPayment } = require('../lib/payments/assessment_intent');
     const r = await setupAssessmentPayment(intentDeps(), { propertyId: a.propertyId, initiatedBy: 'homeowner_portal' });
-    sendIntentResult(res, r.ok ? { ...r, property_id: a.propertyId } : r);
+    if (!r.ok) return sendIntentResult(res, r, { allowHint: false });
+    if (a.preview) {
+      const { publishable_key: _pk, ...shown } = r;
+      return res.json({ ...shown, property_id: a.propertyId, preview: true, preview_notice: require('../lib/payments/homeowner_checkout').PREVIEW_NOTICE });
+    }
+    sendIntentResult(res, { ...r, property_id: a.propertyId });
   } catch (err) {
     console.error('[portal] pay setup failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
@@ -5155,7 +5193,7 @@ function escapeHtml(s) {
 
 // My Account & Payments (Ed 2026-12-01): GET /account, /account/statement,
 // /account/receipt/:id (api/portal_account.js), behind the same owner gates.
-require('./portal_account').mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScopedProperty, applyConnectedAccountCheck, noActivityZeroBalance });
+require('./portal_account').mountAccountRoutes(router, { supabase, assertOwnerLikeRole, resolveScopedProperty, applyConnectedAccountCheck, noActivityZeroBalance, paymentAccessForLot });
 
 module.exports = {
   router,

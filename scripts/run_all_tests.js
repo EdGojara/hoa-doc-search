@@ -469,6 +469,7 @@ const CHECKS = [
   'tests/test_refund_fee_retention.js',  // refunds: homeowner request keeps the fee; our error / duplicate refund it (Terms 4.7)
   'tests/test_refund_owner_only.js',     // refund execution is owner-only (same check as the fee schedule save)
   'tests/test_payment_quote.js',          // funding-aware fees: credit-only surcharge cap, server-side confirm, PI webhook settlement
+  'tests/test_portal_pay_access.js',      // one pay permission check: owner pays, manager/staff view previews (setup only), friendly messages
   'tests/test_homeowner_pay_paths.js',    // every homeowner pay entry (home, balance page, pay link) -> /portal/pay; fee only from the schedule, fail-closed; fee never on the ledger
   'tests/test_payments_go_live.js', // per-association go-live gates (Online Payments, readiness report); ACH preselected; payments switch refuses when payments cannot post to the books
   'tests/test_stripe_live_activation.js', // live activation: stored account must exist in this Stripe mode (E1); owner's $1 live verification + auto-refund (E2)

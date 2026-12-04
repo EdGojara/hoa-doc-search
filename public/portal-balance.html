@@ -510,9 +510,11 @@ function renderPage(ctx) {
   // due), payments in process and the total to pay, as of the verified ledger-through date. When the
   // server sent one it replaces the separate upcoming card, so nothing is said twice.
   const bsum = ctx.balance_summary || null;
-  const canPaySummary = !!(ctx.community && ctx.community.payments_enabled === true && (ctx.property && ctx.property.id));
+  // Who may pay (server paymentAccess, the same check as the Pay page): 'none' = no button.
+  const pacc = (ctx.community && ctx.community.payment_access) || null;
+  const canPaySummary = !!(ctx.community && ctx.community.payments_enabled === true && (ctx.property && ctx.property.id)) && !(pacc && pacc.mode === 'none');
   if (bsum && window.BalanceSummary) {
-    window.BalanceSummary.render($('summarySlot'), bsum, { canPay: canPaySummary, onPay: () => { location.href = '/portal/pay?property_id=' + encodeURIComponent(ctx.property.id); } });
+    window.BalanceSummary.render($('summarySlot'), bsum, { canPay: canPaySummary, payLabel: pacc && pacc.mode === 'preview' ? pacc.button_label : undefined, onPay: () => { location.href = '/portal/pay?property_id=' + encodeURIComponent(ctx.property.id); } });
     $('upcomingSlot').innerHTML = '';
   } else {
     // Upcoming assessment (Ed 2026-12-01): its own card, apart from the balance and Pay.
@@ -723,12 +725,19 @@ function renderPayCard(ctx) {
   const pid = (ctx.property?.id) || propertyId || '';
   // Online payment off for this association (server-decided, fail-closed): no Pay
   // online button; the mailing address still shows.
-  const canPay = !!(cid && pid && ctx.community && ctx.community.payments_enabled === true);
+  const online = !!(cid && pid && ctx.community && ctx.community.payments_enabled === true);
+  // Who may pay this lot: the server's paymentAccess (the same check the Pay page makes).
+  const pacc = (ctx.community && ctx.community.payment_access) || null;
+  const blocked = online && pacc && pacc.mode === 'none';
+  const preview = online && pacc && pacc.mode === 'preview';
+  const canPay = online && !blocked;
+  const lead = blocked ? escapeHtml(pacc.message || '') : preview ? escapeHtml(pacc.message || '')
+    : canPay ? 'Pay securely online, or mail a check to the address below.' : 'Online payment is not available for this association.';
   return `
     <div class="pay-card">
       <h2><span class="ic">💳</span>Pay your assessment</h2>
-      <p>${canPay ? 'Pay securely online, or mail a check to the address below.' : 'Online payment is not available for this association.'}</p>
-      <button class="pay-btn" onclick="payOnline(this)" data-community="${escapeHtml(cid)}" data-property="${escapeHtml(pid)}" ${!canPay ? 'style="display:none;"' : ''}>💳 Pay online →</button>
+      <p${blocked ? ` data-code="${escapeHtml(pacc.reason || '')}"` : ''}>${lead}</p>
+      <button class="pay-btn" onclick="payOnline(this)" data-community="${escapeHtml(cid)}" data-property="${escapeHtml(pid)}" ${!canPay ? 'style="display:none;"' : ''}>${preview ? escapeHtml(pacc.button_label || 'Preview payment page') + ' →' : '💳 Pay online →'}</button>
       <div id="payMsg" style="display:none; margin-top:10px; font-size:13px; color: var(--ink);"></div>
       <p style="margin-top:14px; font-size:12.5px; color: var(--ink-faint);">
         ${canPay ? 'Or mail' : 'Mail'} a check to: ${remitLine(ctx)}.
