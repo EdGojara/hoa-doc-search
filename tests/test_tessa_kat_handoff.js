@@ -177,7 +177,7 @@ t('oversight: only a decision that is Ed\'s, one at a time, never a digest', () 
   void now;
 });
 
-t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, only Ed\'s decisions go to Ed in ONE request, interest untouched', async () => {
+t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, only Ed\'s decisions go to Ed in ONE request, interest worked under Kat authority and never sent to Ed', async () => {
   const KQ = require('../lib/accounting/kat_queue');
   const runs = [
     { id: 'r-post', process: 'journal_entry', status: 'prepared', community_id: 'c-1', created_at: '1' },
@@ -204,7 +204,9 @@ t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, o
   } };
   const out = await KQ.workQueue(db, { deps: { standing, requestEscalation: async (esc) => { requests.push(esc); return { id: 'oa-new', subject: 'Owner authorization ABCDEF12: 2 accounting runs' }; } } });
   assert.ok(asked.every(([, p]) => p === 'kat'), 'decided as Kat, through standing authority');
-  assert.ok(!asked.some(([id]) => ['r-interest', 'r-pending', 'r-inreview'].includes(id)), 'interest, pending owner requests and open reviews are never re-decided');
+  assert.ok(!asked.some(([id]) => ['r-pending', 'r-inreview'].includes(id)), 'pending owner requests and open reviews are never re-decided');
+  assert.ok(asked.some(([id]) => id === 'r-interest'), 'interest runs are worked under Kat interest authority (Ed 12/2-12/3)');
+  assert.ok(out.refused.some((x) => x.run_id === 'r-interest'), 'an interest run standing authority will not post is held with its reasons, never put in an owner request');
   assert.deepStrictEqual(out.posted, [{ run_id: 'r-post', references: ['JE-2026-09999'], entries: 1 }], 'posted and read back with the JE reference');
   assert.strictEqual(out.review[0].run_id, 'r-review');
   assert.strictEqual(requests.length, 1, 'ONE owner request'); assert.deepStrictEqual(requests[0].targets, ['r-credit1', 'r-credit2', 'r-writeoff']);
@@ -213,7 +215,7 @@ t('Kat\'s queue: routine posts and is read back, the unsupported go to Amanda, o
   assert.ok(!acted.includes('r-evidence') && !acted.includes('r-credit1') && acted.includes('r-post') && acted.includes('r-review'), 'only execute and review act');
   assert.deepStrictEqual(KQ.writeOffItems({ process: 'journal_entry', preview: { items: [{ id: 'a', entries: [{ lines: [{ account_number: '1305', debit_cents: 5 }, { account_number: '1300', credit_cents: 5 }] }] }, { id: 'b', homeowner: { property_id: 'p' }, entries: [{ lines: [{ account_number: '3050', debit_cents: 5 }, { account_number: '1300', credit_cents: 5 }] }] }, { id: 'c', entries: [{ lines: [{ account_number: '1300', debit_cents: 5 }, { account_number: '4010', credit_cents: 5 }] }] }] } }).map((x) => x.id), ['a'], 'allowance write-off caught; an owner item or a charge is not');
   assert.strictEqual(out.owner_request.id, 'oa-new');
-  assert.strictEqual(KQ.skipReason(runs.find((r) => r.id === 'r-interest')).startsWith('interest is the owner'), true);
+  assert.strictEqual(KQ.skipReason({ id: 'r-i2', process: 'interest', status: 'prepared' }), null, 'interest is decided, not skipped');
   const dry = await KQ.workQueue(fakeDb({ accounting_runs: [{ id: 'r9', process: 'journal_entry', status: 'prepared', community_id: 'c-1' }], owner_authorizations: [], objectives: [] }), { dryRun: true, deps: { standing: { authorize: async () => ({ decision: 'escalate', results: [{ reasons: [] }], escalation: { reasons: [], targets: ['r9'] } }) }, requestEscalation: async () => { throw new Error('a dry run asks nobody'); } } });
   assert.strictEqual(dry.owner_request, null);
   const ov = fs.readFileSync(path.join(__dirname, '../lib/team/oversight.js'), 'utf8');

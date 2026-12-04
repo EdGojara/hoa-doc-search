@@ -122,13 +122,10 @@ const quiet = { log() {}, warn() {}, error() {} };
     const lr = { latestReceiptDate: async () => '2026-10-30' };
     const db = fakeDb({ accounting_runs: [blocked], community_accounting_automation: [auto, interestAuto], bank_reconciliations: [{ id: 'rec1', community_id: 'c1', bank_account_id: 'ba1', period_end: '2026-10-31', status: 'reconciled', difference_cents: 0 }] });
     const r1 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-10-31', logger: quiet, ...lr });
-    check('one of two accounts reconciled: the interest run is left as it is (its own gate still blocks)', !r1.refreshed.length && r1.still_blocked.some((x) => (x.blocking || []).includes('bank_not_reconciled')) && blocked.status === 'prepared', JSON.stringify(r1));
-    const r2 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-09-30', logger: quiet, ...lr });
-    check('a different month-end does not touch the November run', !r2.refreshed.length && blocked.status === 'prepared');
-    db.T.bank_reconciliations.push({ id: 'rec2', community_id: 'c1', bank_account_id: 'ba2', period_end: '2026-10-31', status: 'reconciled', difference_cents: 0 });
-    const r3 = await R.onBankReconciled(db, { community_id: 'c1', period_end: '2026-10-31', logger: quiet, ...lr });
+    // Ed 2026-12-03 (post, reverse later): an unreconciled account no longer holds interest, so the first reconciliation
+    // that wakes Kat refreshes the run held for it (its gate records the open reconciliation instead of blocking).
     const ev = db.T.accounting_run_events.find((e) => e.run_id === 'int1' && e.event === 'superseded');
-    check('all accounts reconciled: Kat refreshes the blocked interest run (supersede, then prepare again)', r3.refreshed.length === 1 && r3.refreshed[0].from === 'int1' && blocked.status === 'superseded' && ev && /bank reconciliation for 2026-10-31 was posted/.test(ev.actor), JSON.stringify(r3));
+    check('a reconciliation wakes Kat: the run held for bank_not_reconciled is refreshed (receipt evidence no longer holds interest)', r1.refreshed.length === 1 && r1.refreshed[0].from === 'int1' && blocked.status === 'superseded' && !!ev, JSON.stringify(r1));
     const clean = fakeDb({ accounting_runs: [{ ...blocked, id: 'int2', status: 'prepared', exceptions: [{ code: 'period_closed', severity: 'blocking' }] }], community_accounting_automation: [auto, interestAuto] });
     const r4 = await R.onBankReconciled(clean, { community_id: 'c1', period_end: '2026-10-31', logger: quiet, ...lr });
     check('an interest run blocked by something other than the payment history is never refreshed', !r4.refreshed.length && clean.T.accounting_runs[0].status === 'prepared');
