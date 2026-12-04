@@ -61,13 +61,14 @@ check('the output gate measures the built print PDF before anything is uploaded'
 
 // executeRun with the verify hook: a refused build fails the run and uploads nothing.
 function fakeDb(run) {
-  const uploads = [];
+  const uploads = []; const lotRows = [];
   const from = (table) => {
     const st = { patch: null, f: [] };
     const q = { select() { return q; }, order() { return q; }, limit() { return q; }, eq(k, v) { st.f.push([k, v]); return q; }, single() { return q; },
-      update(p) { st.patch = p; return q; },
+      update(p) { st.patch = p; return q; }, insert(rows) { if (table === 'statement_run_lots') lotRows.push(...rows); st.ins = true; return q; },
       then(res, rej) {
         let data = [];
+        if (st.ins) return Promise.resolve({ data: null, error: null }).then(res, rej);
         if (table === 'statement_runs') {
           const hit = st.f.every(([k, v]) => run[k] === v);
           if (st.patch && hit) Object.assign(run, st.patch);
@@ -77,13 +78,14 @@ function fakeDb(run) {
       } };
     return q;
   };
-  return { db: { from, storage: { from: () => ({ upload: async (p) => { uploads.push(p); return { error: null }; }, download: async () => ({ data: null, error: { message: 'none' } }) }) } }, uploads };
+  return { db: { from, storage: { from: () => ({ upload: async (p) => { uploads.push(p); return { error: null }; }, download: async () => ({ data: null, error: { message: 'none' } }) }) } }, uploads, lotRows };
 }
 check('executeRun: the verify hook fails the run before upload; without a problem the run is built as before', async () => {
   const B = require('../lib/statements/annual_batch');
   const SR = require('../lib/statements/statement_runs');
   const orig = B.buildBatch;
-  B.buildBatch = async () => ({ files: { 'S.pdf': Buffer.from('pdf'), 'S_manifest.csv': 'a,b' }, summary: { statements: 1, verification: { reconciles: true } } });
+  const records = JSON.stringify({ lots: [{ status: 'mailed', seq: 0, property_id: 'p1', remittance_account_number: '101', pdf_pages: { first: 1, last: 1 }, prior_balance_cents: 0, assessment_cents: 61500, pay_this_amount_cents: 61500 }] });
+  B.buildBatch = async () => ({ files: { 'S.pdf': Buffer.from('pdf'), 'S_manifest.csv': 'a,b', 'S_statements.json': records }, summary: { statements: 1, verification: { reconciles: true } } });
   try {
     let f = fakeDb({ id: 'r1', status: 'requested', community_id: 'c', fiscal_year: 2027, mode: 'final', balance_cutoff: '2026-12-02', params: { rate_cents: 61500, due_date: '2027-01-01' } });
     let out = await SR.executeRun(f.db, 'r1', { verify: async () => 'font differs' });
@@ -92,7 +94,8 @@ check('executeRun: the verify hook fails the run before upload; without a proble
     f = fakeDb({ id: 'r2', status: 'requested', community_id: 'c', fiscal_year: 2027, mode: 'final', balance_cutoff: '2026-12-02', params: { rate_cents: 61500, due_date: '2027-01-01' } });
     out = await SR.executeRun(f.db, 'r2', { verify: async () => null });
     assert.strictEqual(out.status, 'built');
-    assert.strictEqual(f.uploads.length, 2);
+    assert.strictEqual(f.uploads.length, 3);
+    assert.deepStrictEqual(f.lotRows.map((l) => [l.property_id, l.status, l.batch_number]), [['p1', 'issued', 1]], 'a final build records each lot (migration 653)');
   } finally { B.buildBatch = orig; }
 });
 check('a request leaves the run requested (for the local renderer) when the server has no licensed font', () => {
@@ -113,7 +116,7 @@ function gateDb(T) {
   const from = (table) => {
     const st = { f: [], ins: null };
     const rows = () => (T[table] || []).filter((r) => st.f.every(([k, op, v]) => (op === 'in' ? v.includes(r[k]) : r[k] === v)));
-    const q = { select() { return q; }, order() { return q; }, limit() { return q; }, neq() { return q; }, eq(k, v) { st.f.push([k, 'eq', v]); return q; }, in(k, v) { st.f.push([k, 'in', v]); return q; },
+    const q = { select() { return q; }, order() { return q; }, limit() { return q; }, range() { return q; }, neq() { return q; }, eq(k, v) { st.f.push([k, 'eq', v]); return q; }, in(k, v) { st.f.push([k, 'in', v]); return q; },
       insert(r) { st.ins = r; return q; }, update() { return q; }, single() { return q; }, maybeSingle() { return q; },
       then(res, rej) { if (st.ins) { const row = { id: 'run-new', status: 'requested', ...st.ins }; inserted.push(row); return Promise.resolve({ data: row, error: null }).then(res, rej); } return Promise.resolve({ data: rows(), error: null }).then(res, rej); } };
     return q;
@@ -121,7 +124,8 @@ function gateDb(T) {
   return { db: { from }, inserted };
 }
 const OWNER = require('../lib/auth/owner_email').OWNER_EMAIL;
-const cfg = (params) => ({ statement_batch_configs: [{ id: 'cfg', community_id: 'c', fiscal_year: 2027, status: 'active', params: { rate_cents: 61500, due_date: '2027-01-01', ...params } }], statement_runs: [] });
+const cfg = (params) => ({ statement_batch_configs: [{ id: 'cfg', community_id: 'c', fiscal_year: 2027, status: 'active', params: { rate_cents: 61500, due_date: '2027-01-01', ...params } }], statement_runs: [],
+  v_current_property_owners: [{ community_id: 'c', property_id: 'p1' }], statement_run_lots: [] });
 check('final runs: only the owner, and only with a verified rate approval and the confirmed Kat cutoff at that date', async () => {
   const SR = require('../lib/statements/statement_runs');
   const amanda = { who: 'Amanda (AI COO)', provenance: 'teammate_independent' };

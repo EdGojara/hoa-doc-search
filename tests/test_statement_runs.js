@@ -74,7 +74,8 @@ check('Amanda coordinates the mailing with her own tools and can never approve',
   const names = ['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'satisfy_statement_hold_requirement', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release'];
   const W = require('../lib/team/work_tools');
   for (const n of names) assert.ok(W.isWorkTool(n), n);
-  assert.ok(/amanda: \{[^\n]*work_tools: \['statement_mailing_status', 'record_statement_hold', 'import_statement_holds', 'release_statement_hold', 'satisfy_statement_hold_requirement', 'record_statement_batch_config', 'request_statement_run', 'record_statement_mailing_release', 'assessment_readiness_report']/.test(src('lib/team/capabilities.js')));
+  const amandaLine = src('lib/team/capabilities.js').split('\n').find((l) => /^\s*amanda: \{/.test(l)) || '';
+  for (const n of [...names, 'assessment_readiness_report']) assert.ok(amandaLine.includes(`'${n}'`), `Amanda has ${n}`);
   assert.ok(!Object.keys(W.TOOLS).some((n) => /approve_statement/.test(n)));
   assert.ok(caps);
 });

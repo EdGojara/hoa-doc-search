@@ -1,0 +1,141 @@
+{
+  "migration": "653_statement_batches.sql",
+  "summary": "Assessment statement batches (Ed 2026-12-04). statement_runs gains batch_number (one open final run per batch instead of per association-year) and printed/mailed recorded once each after release. New statement_run_lots: each lot of each built final run (issued, held or exception) with its PDF pages and amounts; a lot is issued in at most one live batch per association-year; never deleted; retired when its run is superseded, fails or is blocked. The owner-approval guard's hold check is scoped to a batch's own lots. Adds v_statement_lot_history. Changes no existing row values (existing runs get batch_number 1).",
+  "requires": [
+    "629_statement_runs_holds_and_run_provenance.sql"
+  ],
+  "preflight": [
+    {
+      "name": "no final statement run exists yet (the open-final index is replaced)",
+      "sql": "SELECT count(*)::int FROM statement_runs WHERE mode = 'final'",
+      "expect": 0
+    },
+    {
+      "name": "statement_run_lots does not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'statement_run_lots'",
+      "expect": 0
+    },
+    {
+      "name": "the 629 guard is present",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'statement_runs_guard'",
+      "expect": 1
+    }
+  ],
+  "expected_changes": [
+    "statement_runs: nine new columns (batch_number default 1; printed_* and mailed_*), three CHECK constraints, a guard trigger; the one-open-final index is replaced by one open final per batch.",
+    "statement_runs_guard replaced: identical to 629 except a batch's approval checks hold changes only on its own lots.",
+    "New table statement_run_lots (empty, RLS on) with its guard trigger and indexes; trigger on statement_runs retires a run's lots when it is superseded, fails or is blocked.",
+    "New view v_statement_lot_history (security invoker).",
+    "No row values change; no statement is built, approved, released or mailed."
+  ],
+  "objects": {
+    "added": [
+      "column:statement_runs.batch_number",
+      "column:statement_runs.printed_at",
+      "column:statement_runs.printed_by",
+      "column:statement_runs.printed_provenance",
+      "column:statement_runs.print_note",
+      "column:statement_runs.mailed_at",
+      "column:statement_runs.mailed_by",
+      "column:statement_runs.mailed_provenance",
+      "column:statement_runs.mail_note",
+      "constraint:statement_runs.statement_runs_batch_positive",
+      "constraint:statement_runs.statement_runs_printed_shape",
+      "constraint:statement_runs.statement_runs_mailed_shape",
+      "index:uq_statement_runs_one_open_final_batch",
+      "function:statement_runs_batch_guard",
+      "trigger:statement_runs.trg_statement_runs_batch_guard",
+      "table:statement_run_lots",
+      "column:statement_run_lots.id",
+      "column:statement_run_lots.run_id",
+      "column:statement_run_lots.community_id",
+      "column:statement_run_lots.fiscal_year",
+      "column:statement_run_lots.batch_number",
+      "column:statement_run_lots.property_id",
+      "column:statement_run_lots.account_number",
+      "column:statement_run_lots.status",
+      "column:statement_run_lots.reason",
+      "column:statement_run_lots.seq",
+      "column:statement_run_lots.pdf_first_page",
+      "column:statement_run_lots.pdf_last_page",
+      "column:statement_run_lots.prior_balance_cents",
+      "column:statement_run_lots.assessment_cents",
+      "column:statement_run_lots.pay_this_amount_cents",
+      "column:statement_run_lots.active",
+      "column:statement_run_lots.retired_at",
+      "column:statement_run_lots.created_at",
+      "constraint:statement_run_lots.statement_run_lots_pkey",
+      "index:statement_run_lots_pkey",
+      "constraint:statement_run_lots.statement_run_lots_run_id_fkey",
+      "constraint:statement_run_lots.statement_run_lots_community_id_fkey",
+      "constraint:statement_run_lots.statement_run_lots_status_check",
+      "constraint:statement_run_lots.statement_run_lots_issued_shape",
+      "constraint:statement_run_lots.statement_run_lots_retired_shape",
+      "constraint:statement_run_lots.statement_run_lots_one_per_run",
+      "index:statement_run_lots_one_per_run",
+      "index:idx_statement_run_lots_property",
+      "index:idx_statement_run_lots_run",
+      "index:uq_statement_run_lots_issued_once",
+      "function:statement_run_lots_guard",
+      "trigger:statement_run_lots.trg_statement_run_lots_guard",
+      "function:statement_runs_retire_lots",
+      "trigger:statement_runs.trg_statement_runs_retire_lots",
+      "view:v_statement_lot_history",
+      "table:v_statement_lot_history"
+    ],
+    "changed": [
+      "function:statement_runs_guard"
+    ],
+    "removed": [
+      "index:uq_statement_runs_one_open_final"
+    ]
+  },
+  "row_changes": {
+    "statement_runs": 0,
+    "statement_mail_holds": 0,
+    "statement_batch_configs": 0,
+    "statement_run_lots": 0
+  },
+  "protected": [
+    {
+      "table": "statement_mail_holds",
+      "order_by": "id"
+    },
+    {
+      "table": "statement_batch_configs",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "one open final run per batch",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'uq_statement_runs_one_open_final_batch' AND indexdef LIKE '%batch_number%'",
+      "expect": 1
+    },
+    {
+      "name": "the old one-per-year index is gone",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'uq_statement_runs_one_open_final'",
+      "expect": 0
+    },
+    {
+      "name": "a lot is issued once per association-year",
+      "sql": "SELECT count(*)::int FROM pg_indexes WHERE indexname = 'uq_statement_run_lots_issued_once' AND indexdef LIKE '%UNIQUE%'",
+      "expect": 1
+    },
+    {
+      "name": "every existing run is batch 1",
+      "sql": "SELECT count(*)::int FROM statement_runs WHERE batch_number <> 1",
+      "expect": 0
+    },
+    {
+      "name": "the approval guard is batch-scoped",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'statement_runs_guard' AND prosrc LIKE '%batch%property_ids%'",
+      "expect": 1
+    },
+    {
+      "name": "statement_run_lots has RLS on",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname = 'statement_run_lots' AND relrowsecurity",
+      "expect": 1
+    }
+  ]
+}

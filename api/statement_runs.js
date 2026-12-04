@@ -20,7 +20,7 @@ const UUID = /^[0-9a-f-]{36}$/i;
 const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}`, user_id: u.user && u.user.id });
 const fail = (res, what, err) => {
   const code = err && err.code;
-  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'not_approved', '23514', 'check_violation', 'final_gate'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
+  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'batch_taken', 'batch_empty', 'not_approved', '23514', 'check_violation', 'final_gate'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
   console.error(`[statement_runs] ${what} failed:`, err && err.message);
   res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
 };
@@ -164,10 +164,11 @@ router.post('/runs', express.json(), async (req, res) => {
     const b = req.body || {};
     if (!UUID.test(String(b.community_id || '')) || !Number(b.fiscal_year)) return res.status(400).json({ error: 'community_id and fiscal_year are required' });
     const sample = b.mode === 'preview' ? { count: Number(b.sample_count) || 5, property_ids: Array.isArray(b.sample_property_ids) ? b.sample_property_ids : [] } : null;
-    const r = await SR.requestRun(supabase, { community_id: b.community_id, fiscal_year: Number(b.fiscal_year), mode: b.mode || 'final', balance_cutoff: b.balance_cutoff, by: staffBy(u), sample });
+    const batch = (b.mode || 'final') === 'final' && b.batch ? { rule: b.batch.rule || 'all_remaining', property_ids: Array.isArray(b.batch.property_ids) ? b.batch.property_ids : null, number: b.batch.number != null && b.batch.number !== '' ? Number(b.batch.number) : null } : null;
+    const r = await SR.requestRun(supabase, { community_id: b.community_id, fiscal_year: Number(b.fiscal_year), mode: b.mode || 'final', balance_cutoff: b.balance_cutoff, by: staffBy(u), sample, batch });
     const font = r.run ? await SR.fontAvailable(supabase) : true;
     if (r.run && font) setImmediate(() => SR.executeRun(supabase, r.run.id).catch((e) => console.error('[statement_runs] background build failed:', e.message)));
-    res.json(r.run ? { run_id: r.run.id, status: 'requested', note: font ? 'Building now; the package updates when it is built.' : 'Requested. The server has no licensed OCR-A font yet, so this run waits to be rendered locally through this same run (scripts/render_statement_run_local.js); it then appears here for approval.' } : r);
+    res.json(r.run ? { run_id: r.run.id, status: 'requested', batch: r.batch || null, note: font ? 'Building now; the package updates when it is built.' : 'Requested. The server has no licensed OCR-A font yet, so this run waits to be rendered locally through this same run (scripts/render_statement_run_local.js); it then appears here for approval.' } : r);
   } catch (err) { fail(res, 'request run', err); }
 });
 router.get('/runs/:id', async (req, res) => {
@@ -183,6 +184,17 @@ router.get('/runs/:id/file', async (req, res) => {
     if (!(await requireStaff(req, res))) return;
     res.json({ url: await SR.signedUrl(supabase, req.params.id, String(req.query.name || '')) });
   } catch (err) { fail(res, 'file', err); }
+});
+
+// How many lots a batch would select now (Ed 2026-12-04): read-only, nothing is requested or built.
+router.get('/batch-selection', async (req, res) => {
+  try {
+    if (!(await requireStaff(req, res))) return;
+    const q = req.query || {};
+    if (!UUID.test(String(q.community_id || '')) || !Number(q.year)) return res.status(400).json({ error: 'community_id and year are required' });
+    const sel = await require('../lib/statements/batch_selection').selectLots(supabase, { community_id: q.community_id, fiscal_year: Number(q.year), cutoff: q.cutoff, rule: q.rule || 'zero_balance_clear' });
+    res.json({ rule: sel.rule, cutoff: sel.cutoff, counts: sel.counts, already_issued: sel.already_issued, unidentified_unnarrowed: sel.unidentified_unnarrowed });
+  } catch (err) { fail(res, 'batch selection', err); }
 });
 
 // The approval package for the owner (everyone on staff can read it; only the owner approves).
@@ -203,6 +215,20 @@ router.post('/runs/:id/release', express.json(), async (req, res) => {
     const u = await requireStaff(req, res); if (!u) return;
     res.json(await SR.releaseRun(supabase, { run_id: req.params.id, by: staffBy(u), note: (req.body || {}).note || null }));
   } catch (err) { fail(res, 'release', err); }
+});
+
+// Printing and mailing, recorded separately (Ed 2026-12-04; migration 653).
+router.post('/runs/:id/printed', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    res.json(await SR.recordPrinted(supabase, { run_id: req.params.id, by: staffBy(u), note: (req.body || {}).note || null }));
+  } catch (err) { fail(res, 'printed', err); }
+});
+router.post('/runs/:id/mailed', express.json(), async (req, res) => {
+  try {
+    const u = await requireStaff(req, res); if (!u) return;
+    res.json(await SR.recordMailed(supabase, { run_id: req.params.id, by: staffBy(u), note: (req.body || {}).note || null }));
+  } catch (err) { fail(res, 'mailed', err); }
 });
 
 module.exports = router;
