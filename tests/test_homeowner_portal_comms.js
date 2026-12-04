@@ -149,6 +149,13 @@ t('autopay paragraph: pending until Ed confirms (preview only; a final run is re
   assert.ok(/PENDING ED&#39;S CONFIRMATION|PENDING ED'S CONFIRMATION/.test(h));
 });
 const page = (c) => { const r = AS.resolveAnnouncement(v5(), { community: c, year: 2027 }); assert.ok(r.ok, r.errors.join('; ')); return AS.renderStatementsHTML([stmt()], { announcement: r.ann }); };
+t("Existing Automatic Payments: Ed's 12/4 text verbatim; no promise of direct notice", () => {
+  const h = page(comm()).replace(/&#39;/g, "'");
+  for (const s of ['Existing Automatic Payments',
+    'If you have automatic payments set up through our previous homeowner portal (Vantaca), those arrangements do not automatically transfer to the new Homeowner Portal.',
+    'Please do not establish a second recurring payment without first confirming the status of your existing arrangement. If you have questions about your automatic payments or your 2027 assessment, please contact our office.']) assert.ok(h.includes(s), s);
+  assert.ok(!/contact you directly|before anything about them changes/i.test(h), 'no promise of direct notification');
+});
 t("Ed's text with every feature", () => {
   const h = page(comm());
   for (const s of ['Welcome to Your New Homeowner Portal', 'Bedrock Association Management is pleased to introduce your new Homeowner Portal, designed to make managing your HOA account easier and more convenient.',
