@@ -95,6 +95,11 @@ t('the sweep re-checks the balance cutoffs even when the daily review already ra
   assert.strictEqual((fn.match(/confirmCutoffs\(supabase/g) || []).length, 2, 'cutoffs re-checked on a reviewed day, and after a fresh review');
 });
 
+t('a run still held by a retired receipt-evidence exception is refreshed by the presentation', () => {
+  const ip = fs.readFileSync(path.join(__dirname, '..', 'lib/accounting/interest_presentation.js'), 'utf8');
+  assert.ok(/retiredHold = \(run\.exceptions \|\| \[\]\)\.some/.test(ip) && /POLICY_AT \|\| retiredHold/.test(ip));
+});
+
 (async () => {
   let pass = 0; let fail = 0;
   for (const [n, fn] of tests) { try { await fn(); pass++; console.log(`  ok   ${n}`); } catch (e) { fail++; console.log(`  FAIL ${n}\n        ${e.stack.split('\n').slice(0, 3).join('\n        ')}`); } }
