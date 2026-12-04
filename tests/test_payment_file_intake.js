@@ -68,6 +68,15 @@ test('a bank file covering several associations is filed once and every associat
   assert.strictEqual(docs.length, 1); assert.strictEqual(inserts, 1, 'no second insert, so no exception');
 });
 
+test('a pass left unprocessed (unread or unfiled file) is retried; one with only held payments is not', () => {
+  const PFI = require('../lib/banking/payment_file_intake');
+  const m = (pf, pr) => ({ extracted: { payment_file_intake: { status: pf }, payment_report_intake: { status: pr } } });
+  assert.strictEqual(PFI.retryable(m('exceptions', 'exceptions')), true, 'filing failed: retry');
+  assert.strictEqual(PFI.retryable(m('exceptions', 'processed')), false, 'only held payments: done');
+  assert.strictEqual(PFI.retryable(m('done', 'processed')), false);
+  assert.strictEqual(PFI.retryable({ extracted: {} }), false);
+});
+
 test('Vantaca Pay text: rows pair with amounts and tie to the printed totals', () => {
   const r = VP.parsePayoutContentsText(vantacaText(VROWS, ['$410.50', '$410.50']));
   assert.deepStrictEqual(r.defects, []);
