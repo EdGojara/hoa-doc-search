@@ -25,8 +25,8 @@ const check = (name, cond, detail) => { if (cond) console.log(`  ok  ${name}`); 
 function fakeThreads({ ensure = { id: 'th-1', created: true } } = {}) {
   const calls = { ensure: [], post: [], hooks: {} };
   return { calls, mod: {
-    ensureThread: async (a) => { calls.ensure.push(a); return ensure; },
-    postToThread: async (a) => { calls.post.push(a); return { message_id: 'm-1', notification: null }; },
+    ensureThread: async (sb, a) => { calls.ensure.push(a); calls.sb = sb; return ensure; },
+    postToThread: async (sb, a) => { calls.post.push(a); return { message_id: 'm-1', notification: null }; },
     registerThreadHook: (type, fn) => { calls.hooks[type] = fn; },
   } };
 }
@@ -38,14 +38,14 @@ const DEC = { id: 'case-1', community_id: 'comm-1', property_id: 'prop-1', refer
   console.log('posting Annie\'s correspondence');
   {
     const { calls, mod } = fakeThreads();
-    const r = await CT.postCaseCorrespondence(null, { decisionId: 'case-1', dec: DEC, kind: 'decision', text: 'Your application (SAM-ARC-2026-0042) is approved. Reference SAM-ARC-2026-0042.', emailMessageId: '<abc@x>',
+    const r = await CT.postCaseCorrespondence(null, { decisionId: 'case-1', dec: DEC, kind: 'decision', text: 'Your application (SAM-ARC-2026-0042) is approved. Reference SAM-ARC-2026-0042.', emailMessageId: '<abc@x>', emailRowId: 'row-77',
       attachments: [{ storage_path: 'acc_decisions/case-1/letter.pdf', filename: 'Decision letter.pdf', mime: 'application/pdf' }, { filename: 'no path' }] }, { threads: mod, lifecycle: OPEN });
     const e = calls.ensure[0] || {}; const p = calls.post[0] || {};
     check('posted', r.posted && r.thread_id === 'th-1');
     check('one thread per case, Annie, ARC', e.related_type === 'acc_decision' && e.related_id === 'case-1' && e.assigned_persona === 'annie' && e.topic_tag === 'arc' && e.property_id === 'prop-1');
     check('subject is the project, never the reference', e.subject === 'Architectural application: Cedar fence, rear yard' && !/ARC-\d/.test(e.subject));
     check('body carries no reference number', !/SAM-ARC|ARC-2026/.test(p.body) && /is approved/.test(p.body), p.body);
-    check('one email per event: notify false, the email id kept', p.notify === false && p.email_message_id === '<abc@x>' && p.author.persona === 'annie');
+    check("one email per event: notify false, linked to Annie's own sent-mail row", p.notify === false && p.email_message_id === 'row-77' && p.author.persona === 'annie');
     check('letter attached by storage path; pathless items dropped', p.attachments.length === 1 && p.attachments[0].storage_path === 'acc_decisions/case-1/letter.pdf');
     check('provenance names the case and the kind', p.provenance.acc_decision_id === 'case-1' && p.provenance.kind === 'decision');
   }
@@ -108,10 +108,11 @@ const DEC = { id: 'case-1', community_id: 'comm-1', property_id: 'prop-1', refer
     const dec = { id: 'case-1', created_at: '2026-12-05T15:00:00Z', submitter_email: 'pat.sample@example.com', decision_type: 'request_more_info', letter_body: 'Please send the paint color.' };
     const portal = C.portalRowsAsEmail(dec, [
       { id: 'pm1', body_text: 'The color is Sample Gray SW-0000.', created_at: '2026-12-06T10:00:00Z', email_message_id: null },
-      { id: 'pm2', body_text: 'Copy of my email reply.', created_at: '2026-12-06T11:00:00Z', email_message_id: '<dup@x>' },
+      { id: 'pm2', body_text: 'Copy of my email reply.', created_at: '2026-12-06T11:00:00Z', email_message_id: 'e1' },
     ]);
     const email = [{ id: 'e1', internet_message_id: '<dup@x>', direction: 'inbound', sender_email: 'pat.sample@example.com', received_at: '2026-12-06T11:00:00Z', body_full: 'Copy of my email reply.' }];
-    const conv = C.buildConversation(dec, [...email, ...portal]);
+    const emailIds = new Set(email.map((m) => m.id));
+    const conv = C.buildConversation(dec, [...email, ...portal.filter((p) => !p.email_row_id || !emailIds.has(p.email_row_id))]);
     check('a portal reply counts as the homeowner\'s reply to Annie', conv.replies.some((r) => /Sample Gray/.test(r.text) && r.quotes_annie) && conv.answered_request);
     check('a thread copy of an email is not counted twice', conv.replies.filter((r) => /Copy of my email/.test(r.text)).length === 1);
   }
@@ -123,6 +124,8 @@ const DEC = { id: 'case-1', community_id: 'comm-1', property_id: 'prop-1', refer
     const sv = src('server.js');
     check('reply box (in-thread and new message)', /kind: 'reply'/.test(sv) && /_accPostReply\(threaded\.internet_message_id\)/.test(sv) && /_accPostReply\(_accSent/.test(sv));
     check('information request and decision letter', /kind: isFinal \? 'decision' : 'information_request'/.test(sv));
+    check("each post links Annie's own sent-mail row (no second hub row)", /postThread\(lRow && lRow\.id\)/.test(src('lib/acc/acknowledge.js')) && /_accPostCase\(r && r\.data && r\.data\.id\)/.test(sv) && /_accPostReply\(_accSent && _accSent\.internetMessageId, _accRowId\)/.test(sv) && /postRevised\(sentRow && sentRow\.id\)/.test(src('api/acc_reconsideration.js')));
+    check('correspondence de-duplicates a thread copy of an email by its row id', /emailIds\.has\(p\.email_row_id\)/.test(src('lib/acc/correspondence.js')));
     check('reply hook registered at startup', /registerAccThreadHook\(\)/.test(sv));
     check('every Annie case email passes the former-client check at the transport', /canDo\('arc', pr\.community_id\)/.test(src('lib/email/graph_send.js')));
     check('reconsideration', /kind: 'reconsideration'/.test(src('api/acc_reconsideration.js')));
