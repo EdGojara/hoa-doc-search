@@ -5,6 +5,11 @@ process.env.PORTAL_PUBLIC_BASE_URL = process.env.PORTAL_PUBLIC_BASE_URL || 'http
 // lib/messaging/sla_engine builds a client when loaded; the tests never touch it.
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost:54321';
 process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'test';
+// lib/community/lifecycle stand-in: community 'c-gone' is a former client (Ed 2026-12-04 standing rule).
+const LIFE_PATH = require.resolve('../lib/community/lifecycle');
+require.cache[LIFE_PATH] = { id: LIFE_PATH, filename: LIFE_PATH, loaded: true, exports: {
+  canDo: async (_svc, id) => (id === 'c-gone' ? { allowed: false, reason: 'Bedrock stopped managing Gone Glen on 2026-09-30.', row: { name: 'Gone Glen' } } : { allowed: true, reason: null }),
+} };
 const T = require('../lib/comms/threads');
 const N = require('../lib/comms/notify');
 
@@ -193,6 +198,32 @@ const deps = (over = {}) => ({ heldReplies, sendAs: async (m) => { sent.push(m);
     const db = memDb(s, { failTables: ['messages'] });
     await assert.rejects(() => T.postToThread(db, { thread_id: 't-6', author: { persona: 'claire' }, body: 'x', deps: deps() }), /not recorded/);
     assert.strictEqual(sent.length, 0);
+  });
+
+  // ---- former clients (Ed 2026-12-04) ----
+  await check('former client: no new conversation, no message, no email, no hook; the record stays', async () => {
+    sent.length = 0; T._resetRegistry(); let hooked = 0;
+    T.registerThreadHook('acc_decision', async () => { hooked++; });
+    const s = seed(); s.properties.push({ id: 'p-g', community_id: 'c-gone', street_address: '9 Gone Way' });
+    s.homeowner_threads = [{ id: 't-g', community_id: 'c-gone', property_id: 'p-g', primary_contact_id: 'k-1', subject: 'Old', related_type: 'acc_decision', related_id: 'acc-g', next_action_status: 'awaiting_homeowner' }];
+    const db = memDb(s);
+    const e = await T.ensureThread(db, { related_type: 'acc_decision', related_id: 'acc-new', community_id: 'c-gone', property_id: 'p-g', subject: 'x' });
+    assert.deepStrictEqual([e.id, e.reason], [null, 'former_client']);
+    const r = await T.postToThread(db, { thread_id: 't-g', author: { persona: 'annie' }, body: 'hello', deps: deps() });
+    assert.strictEqual(r.refused, 'former_client'); assert.strictEqual(r.message_id, null);
+    assert.strictEqual(db.tables.messages.length, 0); assert.strictEqual(sent.length, 0);
+    const h = await T.runThreadHooks(db, { thread: s.homeowner_threads[0], message: { id: 'm' } });
+    assert.strictEqual(hooked, 0); assert.strictEqual(h[0].skipped, 'former_client');
+    assert.strictEqual(db.tables.homeowner_threads.length, 1, 'the existing conversation is kept');
+  });
+  await check('ACC mirror: an object provenance is kept on the message; no second send audit for a mirrored email', async () => {
+    const s = seed(); s.homeowner_threads = [{ id: 't-8', community_id: 'c-1', property_id: 'p-1', primary_contact_id: 'k-1', subject: 'Decision', related_type: 'acc_decision', related_id: 'acc-8', next_action_status: 'awaiting_staff_first_response', assigned_persona: 'annie' }];
+    s.email_messages = [{ id: 'e-acc8', mailbox: 'annie@bedrocktx.com', direction: 'outbound' }];
+    const db = memDb(s);
+    const prov = { source: 'acc_case', kind: 'decision', acc_decision_id: 'acc-8' };
+    await T.postToThread(db, { thread_id: 't-8', author: { persona: 'annie' }, body: 'Approved.', provenance: prov, notify: false, email_message_id: 'e-acc8', deps: deps() });
+    assert.deepStrictEqual(db.tables.messages[0].claire_metadata_jsonb.provenance, prov);
+    assert.strictEqual(db.tables.audit_events.length, 0);
   });
 
   // ---- inbound email ----

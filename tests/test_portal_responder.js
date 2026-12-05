@@ -75,6 +75,7 @@ function responderDeps(o = {}) {
     postToThread: async (_db, a) => { gates.push(['post', a]); return { message_id: 'msg-9', notification: { sent: true } }; },
     heldReplies: { recordHeld: async (_d, a) => { held.push(a); return {}; } },
     drv: { findOpenCaseForProperty: async () => null, looksLikeDrvResponse: () => false },
+    lifecycle: { canDo: async (_s, id) => (id === 'c-gone' ? { allowed: false, reason: 'ended' } : { allowed: true }) },
     ...o,
   };
 }
@@ -152,6 +153,13 @@ function responderDeps(o = {}) {
     const db = responderDb(inbound); const d = responderDeps();
     await PR.respond(db, { emailId: 'e-1', threadId: 't-1', messageId: 'm-1', deps: d });
     assert.strictEqual(d.gates[0].draft.generic_drafter, true);
+  });
+  await check('respond: a former client association gets no AI draft and no reply', async () => {
+    const inbound = portalInbound({ community_id: 'c-gone' });
+    const db = responderDb(inbound); const d = responderDeps();
+    const r = await PR.respond(db, { emailId: 'e-1', threadId: 't-1', messageId: 'm-1', deps: d });
+    assert.deepStrictEqual([r.action, r.reasons[0]], ['skipped', 'former_client']);
+    assert.strictEqual(d.drafts.length, 0); assert.strictEqual(d.gates.length, 0); assert.strictEqual(d.held.length, 0);
   });
   await check('respond: never throws (a broken read is reported, the Amanda item stands)', async () => {
     const r = await PR.respond({ from: () => { throw new Error('db down'); } }, { emailId: 'e-1', threadId: 't-1', messageId: 'm-1', deps: responderDeps() });

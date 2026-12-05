@@ -478,16 +478,19 @@ router.get('/portal/threads', async (req, res) => {
     const { data, error } = await supabase
       .from('homeowner_threads')
       .select(`
-        id, community_id, property_id, subject, topic_tag, next_action_status,
+        id, community_id, property_id, primary_contact_id, subject, topic_tag, next_action_status,
         last_message_at, last_responder_type, created_at,
         properties:property_id(street_address, lot_number),
         communities:community_id(name)
       `)
       .in('property_id', propertyIds)
       .neq('next_action_status', 'closed')
-      .order('last_message_at', { ascending: false, nullsFirst: false });
+      .order('last_message_at', { ascending: false, nullsFirst: false })
+      .limit(200);
     if (error) return res.status(500).json({ error: safeErrorMessage(error) });
-    res.json({ threads: data || [] });
+    // Only this homeowner's conversations (or a current co-owner's), never a prior owner's (lib/portal/thread_visibility).
+    const shown = await require('../lib/portal/thread_visibility').visibleThreads(supabase, { contact_id: pUser.contact_id, property_ids: propertyIds }, data);
+    res.json({ threads: shown.map(({ primary_contact_id: _c, ...t }) => t) });
   } catch (err) {
     console.error('[messaging] portal threads failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
@@ -520,15 +523,17 @@ router.get('/portal/properties/:propertyId/threads', async (req, res) => {
     const { data, error } = await supabase
       .from('homeowner_threads')
       .select(`
-        id, subject, topic_tag, next_action_status,
+        id, property_id, primary_contact_id, subject, topic_tag, next_action_status,
         last_message_at, last_responder_type, created_at,
         properties:property_id(street_address, lot_number),
         communities:community_id(name)
       `)
       .eq('property_id', propertyId)
-      .order('last_message_at', { ascending: false, nullsFirst: false });
+      .order('last_message_at', { ascending: false, nullsFirst: false })
+      .limit(200);
     if (error) return res.status(500).json({ error: safeErrorMessage(error) });
-    res.json({ threads: data || [] });
+    const shown = await require('../lib/portal/thread_visibility').visibleThreads(supabase, { contact_id: pUser.contact_id, property_ids: allowed }, data);
+    res.json({ threads: shown.map(({ primary_contact_id: _c, property_id: _p, ...t }) => t) });
   } catch (err) {
     console.error('[messaging] portal property threads failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });

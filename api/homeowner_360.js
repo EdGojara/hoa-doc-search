@@ -321,7 +321,7 @@ async function homeownerCorrespondence(contactId) {
     .eq('contact_id', contactId).is('property_id', null)
     .order('created_at', { ascending: false }).limit(60));
   const emails = await safe(() => supabase.from('email_messages')
-    .select('direction, sender_email, subject, ai_summary, classification, received_at, resolved_property_id')
+    .select('direction, mailbox, sender_email, subject, ai_summary, classification, received_at, resolved_property_id')
     .eq('resolved_contact_id', contactId).is('resolved_property_id', null)
     .order('received_at', { ascending: false }).limit(40));
   // Phone calls are logged by caller, not by lot.
@@ -563,7 +563,7 @@ async function assembleLot(contactId, propertyId) {
     .eq('property_id', pid).order('created_at', { ascending: false }).limit(100)))
     .filter((it) => Lots.inTenure(it.sent_at || it.created_at, period));
   const emails = (await safe(() => supabase.from('email_messages')
-    .select('direction, sender_email, subject, ai_summary, classification, received_at, resolved_property_id')
+    .select('direction, mailbox, sender_email, subject, ai_summary, classification, received_at, resolved_property_id')
     .eq('resolved_property_id', pid).order('received_at', { ascending: false }).limit(60)))
     .filter((e) => Lots.inTenure(e.received_at, period));
   const emailAttachments = (await safe(() => supabase.from('email_attachments')

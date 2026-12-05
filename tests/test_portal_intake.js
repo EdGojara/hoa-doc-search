@@ -98,7 +98,7 @@ const base = { threadId: 't-1', messageId: 'm-1', sender: { email: 'Owner@Exampl
   await check('chat handoff: Claire, high priority, transcript kept, Amanda item opened', async () => {
     held.length = 0;
     const db = fakeDb();
-    const r = await PI.recordChatHandoff(db, { sessionId: 's-1', reason: 'wants a person', visitor: { name: 'Pat', email: 'p@example.com' }, communityId: 'c-1', transcript: [{ speaker: 'visitor', text: 'Can I talk to someone?' }], deps: { heldReplies } });
+    const r = await PI.recordChatHandoff(db, { sessionId: 's-1', reason: 'wants a person', visitor: { name: 'Pat', email: 'p@example.com' }, communityId: 'c-1', transcript: [{ speaker: 'visitor', text: 'Can I talk to someone?' }], deps: { heldReplies, lifecycle: { canDo: async () => ({ allowed: true }) } } });
     assert.ok(r.email_id);
     const [, row] = db.inserts.find(([t]) => t === 'email_messages');
     assert.strictEqual(row.persona, 'claire');
@@ -106,6 +106,13 @@ const base = { threadId: 't-1', messageId: 'm-1', sender: { email: 'Owner@Exampl
     assert.ok(row.body_full.includes('Can I talk to someone?'));
     assert.strictEqual(row.conversation_id, 'claire-chat:s-1');
     assert.strictEqual(held[0].kind, 'portal');
+  });
+
+  await check('chat handoff for a former client association: nothing routed, no Amanda item', async () => {
+    held.length = 0;
+    const db = fakeDb();
+    const r = await PI.recordChatHandoff(db, { sessionId: 's-2', reason: 'help', communityId: 'c-gone', deps: { heldReplies, lifecycle: { canDo: async () => ({ allowed: false }) } } });
+    assert.strictEqual(r.skipped, 'former_client'); assert.strictEqual(db.inserts.length, 0); assert.strictEqual(held.length, 0);
   });
 
   console.log(failures ? `\n${failures} FAILED` : '\nall portal intake checks passed');

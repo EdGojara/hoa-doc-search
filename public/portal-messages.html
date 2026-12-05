@@ -193,7 +193,7 @@
       <label>Message</label>
       <textarea id="composeBody" placeholder="Tell us what you need…"></textarea>
     </div>
-    <p style="font-size:12.5px; color:#64748b; margin:2px 0 12px;">Our team replies by email to the address on your portal account.</p>
+    <p style="font-size:12.5px; color:#64748b; margin:2px 0 12px;">We reply right here, and we'll email you when there's a reply.</p>
     <div class="modal-actions">
       <button type="button" class="cancel" onclick="closeCompose()">Cancel</button>
       <button type="button" class="submit" onclick="submitCompose()">Send</button>
@@ -218,7 +218,11 @@ async function boot() {
     const _urlPid = new URLSearchParams(window.location.search).get('property_id') || '';
     const _propId = _urlPid || _pid;
     const r = await fetch('/api/portal/me' + (_propId ? '?property_id=' + encodeURIComponent(_propId) : ''), { credentials: 'same-origin' });
-    if (r.status === 401) { window.location.href = '/portal-login.html'; return; }
+    if (r.status === 401) {
+      // Signed out: remember the conversation an email linked to, so sign-in returns here (portal-login.html).
+      try { if (/^\?thread=[0-9a-f-]{36}$/i.test(window.location.search)) localStorage.setItem('bedrock_portal_return', JSON.stringify({ path: '/portal-messages.html' + window.location.search, at: Date.now() })); } catch (_) {}
+      window.location.href = '/portal-login.html'; return;
+    }
     const me = await r.json();
     portalScope = me;
     allProperties = (me.properties || []).map((p) => ({
@@ -226,6 +230,9 @@ async function boot() {
       address: p.street_address || '(property)',
       community: p.communities?.name || '',
     }));
+    // A link from one of our emails opens that conversation (the server checks it is yours).
+    const _deepThread = new URLSearchParams(window.location.search).get('thread') || '';
+    if (_deepThread) { await openThread(_deepThread); return; }
     loadList();
   } catch (err) {
     document.getElementById('mainView').innerHTML = `<div class="empty"><div class="icon">⚠️</div><div class="title">Couldn't load</div><div class="sub">${esc(err.message)}</div></div>`;
@@ -336,7 +343,9 @@ async function openThread(threadId) {
     const isClosed = j.thread.next_action_status === 'closed';
     const msgHtml = (j.messages || []).map((m) => {
       const cls = m.direction === 'inbound' ? 'from-you' : (m.sender_type === 'system' ? 'from-system' : 'from-them');
-      const who = m.direction === 'inbound' ? 'You' : (m.sender_display_name || (m.sender_type === 'claire' ? 'Claire (Bedrock AI)' : 'Bedrock'));
+      // Our AI teammates are always identified as AI (honest-AI rule); a person on the team shows by name.
+      const ai = m.sender_type === 'claire' || m.sender_type === 'ai_teammate';
+      const who = m.direction === 'inbound' ? 'You' : ai ? `${m.sender_display_name || 'Claire'} (Bedrock AI)` : (m.sender_display_name || 'Bedrock');
       const time = new Date(m.created_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'America/Chicago' }) + ' CT';
       return `
         <div class="message ${cls}">

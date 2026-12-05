@@ -285,6 +285,12 @@ async function consumeAndRoute(token) {
             if (lastView === 'board' && me.is_board_member) {
               dest = '/board-portal';
             }
+            // A conversation link from one of our emails, opened while signed out (portal-messages.html), wins once.
+            try {
+              const ret = JSON.parse(localStorage.getItem('bedrock_portal_return') || 'null');
+              localStorage.removeItem('bedrock_portal_return');
+              if (ret && Date.now() - ret.at < 86400000 && /^\/portal-messages\.html\?thread=[0-9a-f-]{36}$/i.test(ret.path)) dest = ret.path;
+            } catch (_) {}
           }
         }
       } catch (_) { /* fetch failure → default to /portal */ }

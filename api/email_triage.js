@@ -1519,6 +1519,7 @@ async function sendPortalReply(req, res, { m, body, approver, reviewed_by }) {
   const r = await require('../lib/comms/threads').postToThread(supabase, { thread_id: threadId,
     author: { staff: { id: approver.user && approver.user.id, email: reviewed_by, name: approver.full_name || reviewed_by } },
     body, provenance: 'staff', classification: m.classification });
+  if (r.refused) return res.status(409).json({ error: r.refused, message: `${r.reason || 'Bedrock no longer manages this association.'} Nothing was sent.`, sent: false });
   const ex = m.extracted || {};
   const now = new Date().toISOString();
   const { error: uErr } = await supabase.from('email_messages').update({ triage_status: 'handled', reviewed_by, reviewed_at: now,
@@ -2463,7 +2464,7 @@ router.post('/compose', express.json(), async (req, res) => {
       if (!prop) return res.status(404).json({ error: 'property_not_found' });
       const T = require('../lib/comms/threads');
       const t = await T.ensureThread(supabase, { community_id: prop.community_id, property_id: prop.id, contact_id: (req.body || {}).contact_id || null, subject: (subject && String(subject).trim()) || 'A message from Bedrock', assigned_persona: P });
-      if (!t.id) return res.status(409).json({ error: t.reason, detail: 'There is no owner on file for this home, so a portal conversation cannot be started. Nothing was sent.' });
+      if (!t.id) return res.status(409).json({ error: t.reason, detail: t.reason === 'former_client' ? `${t.detail || 'Bedrock no longer manages this association.'} Nothing was sent.` : 'There is no owner on file for this home, so a portal conversation cannot be started. Nothing was sent.' });
       const r = await T.postToThread(supabase, { thread_id: t.id, author: { staff: { id: admin.user && admin.user.id, email: admin.email, name: admin.full_name || admin.email } }, body: body.trim(), provenance: 'staff' });
       return res.json({ ok: true, sent: true, channel: 'portal', thread_id: t.id, message_id: r.message_id, notification: r.notification });
     }

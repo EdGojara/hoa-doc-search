@@ -3371,6 +3371,18 @@ async function resolveHomeownerScope(req) {
 // message was not sent: nothing is accepted and then lost.
 // ----------------------------------------------------------------------------
 const PORTAL_NOT_SENT = 'Your message could not be delivered to our team just now, so it was not sent. Please try again in a few minutes, or call (832) 588-2485.';
+// Whose conversation: lib/portal/thread_visibility (a prior owner's correspondence never shows to a later owner).
+const visibleThreads = (scope, threads) => require('../lib/portal/thread_visibility').visibleThreads(supabase, scope, threads);
+
+// A former client association (Ed 2026-12-04 standing rule): its conversations stay readable, but no new message
+// is taken, routed or answered. -> the refusal body, or null when messages are open.
+async function formerClientRefusal(communityId) {
+  const life = await require('../lib/comms/threads').correspondenceAllowed(communityId);
+  if (life.allowed) return null;
+  const name = (life.row && life.row.name) || 'this association';
+  return { error: 'former_client', message: `Bedrock no longer manages ${name}, so new messages cannot be sent here. Your past conversations stay available to read. For help now, please contact your association's current management company.` };
+}
+
 async function recordInHub({ threadId, messageId, propertyId, communityId, contactId, scope, subject, body, isReply }) {
   const rec = await require('../lib/comms/portal_intake').recordPortalMessage(supabase, {
     threadId, messageId, sender: { email: scope.email || null, name: scope.full_name || null },
@@ -3412,7 +3424,7 @@ router.get('/messages', async (req, res) => {
     let q = supabase
       .from('homeowner_threads')
       .select(`
-        id, community_id, property_id, subject, topic_tag, next_action_status,
+        id, community_id, property_id, primary_contact_id, subject, topic_tag, next_action_status,
         last_message_at, last_responder_type, created_at, closure_proposed_at,
         properties:property_id(street_address, lot_number),
         communities:community_id(name)
@@ -3428,8 +3440,9 @@ router.get('/messages', async (req, res) => {
     }
     if (String(req.query.include_closed || 'false') !== 'true') q = q.neq('next_action_status', 'closed');
 
-    const { data, error } = await q;
+    const { data: all, error } = await q;
     if (error) return res.status(500).json({ error: 'list_failed' });
+    const data = (await visibleThreads(scope, all)).map(({ primary_contact_id: _c, ...t }) => t);
 
     // Compute unread count per thread for the homeowner side. A message is
     // "unread by homeowner" if direction='outbound' and read_at is null.
@@ -3467,7 +3480,7 @@ router.get('/messages/:threadId', async (req, res) => {
     const { data: thread, error: thErr } = await supabase
       .from('homeowner_threads')
       .select(`
-        id, community_id, property_id, subject, next_action_status,
+        id, community_id, property_id, primary_contact_id, subject, next_action_status,
         last_message_at, closure_proposed_at, closed_at,
         properties:property_id(street_address, lot_number),
         communities:community_id(name)
@@ -3477,6 +3490,8 @@ router.get('/messages/:threadId', async (req, res) => {
     if (thErr) return res.status(500).json({ error: 'fetch_failed' });
     if (!thread) return res.status(404).json({ error: 'not_found' });
     if (!scope.property_ids.includes(thread.property_id)) return res.status(403).json({ error: 'forbidden' });
+    if (!(await visibleThreads(scope, [thread])).length) return res.status(404).json({ error: 'not_found' });
+    delete thread.primary_contact_id;
 
     const { data: messages } = await supabase
       .from('messages')
@@ -3525,6 +3540,8 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
       .eq('id', propertyId)
       .maybeSingle();
     if (!prop) return res.status(404).json({ error: 'property_not_found' });
+    const closed = await formerClientRefusal(prop.community_id);
+    if (closed) return res.status(409).json(closed);
 
     // SLA target: 8 business hours via the shared sla_engine helper.
     const { computeFirstResponseDueAt } = require('../lib/messaging/sla_engine');
@@ -3619,6 +3636,9 @@ router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async
       .maybeSingle();
     if (!thread) return res.status(404).json({ error: 'not_found' });
     if (!scope.property_ids.includes(thread.property_id)) return res.status(403).json({ error: 'forbidden' });
+    if (!(await visibleThreads(scope, [thread])).length) return res.status(404).json({ error: 'not_found' });
+    const closed = await formerClientRefusal(thread.community_id);
+    if (closed) return res.status(409).json(closed);
 
     const { data: msg, error } = await supabase
       .from('messages')
