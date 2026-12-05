@@ -655,6 +655,7 @@ const CHECKS = [
   'tests/test_acc_annie_issue.js',
   'tests/test_acc_committee_voting_retired.js',
   'tests/test_acc_property_history.js',
+  'tests/test_acc_case_thread.js',
   'tests/test_ssot_readers.js',
   'tests/test_acc_intake_exceptions.js',
   'tests/test_acc_saved_drafts.js',
