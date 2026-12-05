@@ -154,6 +154,7 @@ const CHECKS = [
   'tests/test_check_receipts.js',
   'tests/test_receipt_bankruptcy_hold.js',
   'tests/test_recognition_balance_per_account.js',
+  'tests/test_vantaca_receipts.js',
   'tests/test_collection_notices.js',
   'tests/test_lockbox_scanline.js',
   'tests/test_newfirst_payor_file.js',
@@ -501,6 +502,7 @@ const CHECKS = [
   'tests/test_migrations_superseded.js',   // Superseded migrations are never pending or applied (2026-11-28)
   'tests/sql/469_apply_one_e2e.mjs',
   'tests/sql/631_apply_one_e2e.mjs',
+  'tests/sql/598_apply_one_e2e.mjs',
   'tests/sql/640_apply_one_e2e.mjs',
   'tests/sql/653_apply_one_e2e.mjs',
   'tests/sql/654_apply_one_e2e.mjs',
