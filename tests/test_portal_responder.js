@@ -2,6 +2,11 @@
 // lib/amanda/internal_replies.handleExternal. Same authority, role, screen and send check as email; only the
 // delivery differs. Invented data and fake databases only.
 const assert = require('assert');
+// lib/comms/release stand-in (Ed 2026-12-04 release gate): community 'c-real' is a real association not yet released.
+const REL_PATH = require.resolve('../lib/comms/release');
+require.cache[REL_PATH] = { id: REL_PATH, filename: REL_PATH, loaded: true, exports: {
+  released: async (id) => (id === 'c-real' ? { released: false, why: 'not_released' } : { released: true, why: 'released' }), releasedEverywhere: () => false,
+} };
 const IR = require('../lib/amanda/internal_replies');
 const PR = require('../lib/comms/portal_responder');
 
@@ -121,6 +126,13 @@ function responderDeps(o = {}) {
     const att = PR.triagePerson({ email: { body_full: 'Here are my fence plans.', has_attachments: true }, classification: 'homeowner_request' });
     assert.strictEqual(att.person, true, 'attached files go to a person'); assert.strictEqual(att.draft, true, 'drafted for that person, never sent');
     assert.strictEqual(PR.triagePerson({ email: { body_full: 'Please have someone call me. Plans attached.', has_attachments: true }, classification: 'homeowner_request' }).draft, false, 'a request for a person still wins');
+  });
+  await check('respond: before release, a real association gets no AI draft, no gate, no reply (its intake item stands)', async () => {
+    const inbound = portalInbound({ body_full: 'When does the pool open?', resolved_property_id: 'p-1', community_id: 'c-real' });
+    const db = responderDb(inbound); const d = responderDeps();
+    const r = await PR.respond(db, { emailId: 'e-1', threadId: 't-1', messageId: 'm-1', deps: d });
+    assert.deepStrictEqual(r.reasons, ['not_released']);
+    assert.strictEqual(d.drafts.length, 0); assert.strictEqual(d.gates.length, 0);
   });
   await check('respond: asked for a person -> no AI draft, high priority, Amanda item', async () => {
     const inbound = portalInbound({ body_full: 'I would like to speak to a person please.', resolved_property_id: 'p-1' });

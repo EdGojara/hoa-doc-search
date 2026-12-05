@@ -10,6 +10,11 @@ const LIFE_PATH = require.resolve('../lib/community/lifecycle');
 require.cache[LIFE_PATH] = { id: LIFE_PATH, filename: LIFE_PATH, loaded: true, exports: {
   canDo: async (_svc, id) => (id === 'c-gone' ? { allowed: false, reason: 'Bedrock stopped managing Gone Glen on 2026-09-30.', row: { name: 'Gone Glen' } } : { allowed: true, reason: null }),
 } };
+// lib/comms/release stand-in (Ed 2026-12-04 release gate): community 'c-real' is a real association not yet released.
+const REL_PATH = require.resolve('../lib/comms/release');
+require.cache[REL_PATH] = { id: REL_PATH, filename: REL_PATH, loaded: true, exports: {
+  released: async (id) => (id === 'c-real' ? { released: false, why: 'not_released' } : { released: true, why: 'released' }), releasedEverywhere: () => false,
+} };
 const T = require('../lib/comms/threads');
 const N = require('../lib/comms/notify');
 
@@ -215,6 +220,19 @@ const deps = (over = {}) => ({ heldReplies, sendAs: async (m) => { sent.push(m);
     const h = await T.runThreadHooks(db, { thread: s.homeowner_threads[0], message: { id: 'm' } });
     assert.strictEqual(hooked, 0); assert.strictEqual(h[0].skipped, 'former_client');
     assert.strictEqual(db.tables.homeowner_threads.length, 1, 'the existing conversation is kept');
+  });
+  // ---- release gate (Ed 2026-12-04: "Do not enable the new functionality for actual homeowners until I authorize the release.") ----
+  await check('before release: a real association gets no AI message and no email; a staff reply is recorded without the email', async () => {
+    sent.length = 0;
+    const s = seed(); s.properties.push({ id: 'p-r', community_id: 'c-real', street_address: '5 Real Road' });
+    s.homeowner_threads = [{ id: 't-r', community_id: 'c-real', property_id: 'p-r', primary_contact_id: 'k-1', subject: 'Pool', next_action_status: 'awaiting_staff_first_response' }];
+    const db = memDb(s);
+    const ai = await T.postToThread(db, { thread_id: 't-r', author: { persona: 'claire' }, body: 'The pool opens Saturday.', deps: deps() });
+    assert.strictEqual(ai.refused, 'not_released'); assert.strictEqual(ai.message_id, null);
+    assert.strictEqual(db.tables.messages.length, 0); assert.strictEqual(sent.length, 0);
+    const st = await T.postToThread(db, { thread_id: 't-r', author: { staff: { id: 'u-1', email: 'staff@bedrocktx.com', name: 'Staff' } }, body: 'The pool opens Saturday.', deps: deps() });
+    assert.ok(st.message_id); assert.strictEqual(st.notification.mode, 'none'); assert.strictEqual(sent.length, 0, 'no email before release');
+    assert.strictEqual(db.tables.messages[0].notice_mode, 'none');
   });
   await check('ACC mirror: an object provenance is kept on the message; no second send audit for a mirrored email', async () => {
     const s = seed(); s.homeowner_threads = [{ id: 't-8', community_id: 'c-1', property_id: 'p-1', primary_contact_id: 'k-1', subject: 'Decision', related_type: 'acc_decision', related_id: 'acc-8', next_action_status: 'awaiting_staff_first_response', assigned_persona: 'annie' }];

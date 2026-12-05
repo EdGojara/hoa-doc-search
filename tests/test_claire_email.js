@@ -4,6 +4,11 @@
 process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://placeholder.invalid';
 process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'placeholder';
 const assert = require('assert');
+// lib/comms/release stand-in (Ed 2026-12-04 release gate): community 'c-real' is a real association not yet released.
+const REL_PATH = require.resolve('../lib/comms/release');
+require.cache[REL_PATH] = { id: REL_PATH, filename: REL_PATH, loaded: true, exports: {
+  released: async (id) => (id === 'c-real' ? { released: false, why: 'not_released' } : { released: true, why: 'released' }), releasedEverywhere: () => false,
+} };
 const CE = require('../lib/comms/claire_email');
 
 let failed = 0; const tests = [];
@@ -60,6 +65,12 @@ t('before migration 658 (no authority) or with the switch off: nothing runs, no 
   x = deps({ correspondence: { enabled: () => false, loadAuthority: async () => ({ id: 'a' }) } });
   r = await CE.respond(db(), { inbound: inb(), draft: dr(), deps: x.d });
   assert.deepStrictEqual(r.reasons, ['routine_correspondence_off']); assert.strictEqual(x.held.length, 0);
+});
+
+t('before release: a real association gets no automatic reply and no item', async () => {
+  const x = deps();
+  const r = await CE.respond(db(), { inbound: inb({ community_id: 'c-real' }), draft: dr(), deps: x.d });
+  assert.deepStrictEqual(r.reasons, ['not_released']); assert.strictEqual(x.gate.length, 0); assert.strictEqual(x.held.length, 0);
 });
 
 t('former client association: nothing, no item', async () => {
