@@ -153,7 +153,7 @@ const ga = { fetchMessageText: async () => '', fetchMessageRecipients: async (mb
   check('Communications send blocks an unidentified approver and never records "staff"', /error: 'approver_unidentified'/.test(sendRoute) && !/\|\| 'staff'/.test(sendRoute) && /internet_message_id: sentMessageId/.test(sendRoute) && /extracted: \{ approval: \{ approved_by: reviewed_by/.test(sendRoute));
   const fwd = tri.slice(tri.indexOf("router.post('/:id/forward-internal'"), tri.indexOf("router.post('/:id/forward-note'"));
   check('internal forwards and Compose also name the signed-in sender', /approver_unidentified/.test(fwd) && !/\|\| 'staff'/.test(fwd) && /path: 'compose'/.test(tri));
-  check('both Graph send paths return the message id', /internetMessageId: \(vd && vd\.internetMessageId\) \|\| null/.test(gs) && /return \{ sent: true, from, to, internetMessageId \}/.test(gs));
+  check('both Graph send paths return the message id', /internetMessageId: \(vd && vd\.internetMessageId\) \|\| null/.test(gs) && /return \{ sent: true, from, to, internetMessageId(, conversationId)? \}/.test(gs));
   check('the one-reply-per-email guard covers shared-desk replies across both send paths', /const REPLY_KINDS = \['amanda_reply', 'agent_reply', 'reply'\]/.test(rg));
   check('Today: one desk with an agent selector; shared endpoints; the send names the mailbox and the desk', /id="th-em-desks"/.test(today) && /deskApi\('\/inbox'\)/.test(today) && /desk_persona: DESK/.test(today) && /Sends from <b>/.test(today) && !/approved_by: user\.email \|\| 'staff'/.test(today));
   check('Amanda\'s original desk routes are untouched', /router\.get\('\/inbox'/.test(src('api/amanda_email.js')) && /REPLY_KIND = 'amanda_reply'/.test(src('lib/amanda/email_inbox.js')));

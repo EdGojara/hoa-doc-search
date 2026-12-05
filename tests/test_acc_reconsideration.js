@@ -32,6 +32,7 @@ function store(seed = {}, { failInsert = {}, failUpload = null } = {}) {
       is(c, v) { f.push((r) => (get(r, c) == null ? null : get(r, c)) === v); return api; },
       gt(c, v) { f.push((r) => get(r, c) > v); return api; }, gte(c, v) { f.push((r) => get(r, c) >= v); return api; },
       like(c, v) { const rx = new RegExp('^' + v.replace(/\\(.)/g, '$1').split('%').map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$'); f.push((r) => rx.test(get(r, c) || '')); return api; },
+      contains(c, vs) { f.push((r) => Array.isArray(get(r, c)) && vs.every((v) => get(r, c).includes(v))); return api; },
       order(c, o) { order = [c, o && o.ascending === false ? -1 : 1]; return api; }, limit(x) { lim = x; return api; },
       maybeSingle() { single = 'maybe'; return api; }, single() { single = 'one'; return api; },
       insert(p) { mode = 'insert'; payload = p; return api; }, update(p) { mode = 'update'; payload = p; return api; },
@@ -230,6 +231,22 @@ check('a reply in the same thread matches the decided case from ANY mailbox (inf
   const hit = await find(store(seed()), { conversationId: CONV2 });
   assert.deepStrictEqual([hit.decided.id, hit.matched_by[0]], ['acc1', 'thread']);
   assert.strictEqual(await find(store(seed()), { conversationId: 'AAQk' + 'Z'.repeat(50) + 'OTHERTHREADOTHERTHREAD=' }), null);
+});
+check('a reply to an email Annie started (no case number in it) matches the case that recorded the conversation', async () => {
+  // Ed 2026-12-05: Annie's emails carry no reference, so a reply to her receipt finds the case by thread.
+  const ANNIE_CONV = 'AAQk' + 'Y'.repeat(50) + 'ANNIESTHREADANNIESTHREA=';
+  const T = require('../lib/acc/sent_thread');
+  const db = store(seed());
+  const before = await find(db, { conversationId: ANNIE_CONV, subject: 'RE: We received your architectural application for 5 River Rd' });
+  assert.strictEqual(before, null);
+  const L = await T.linkSentConversation(db, { decisionId: 'acc1', conversationId: ANNIE_CONV });
+  assert.ok(L.ok && L.ref === T.convRef(ANNIE_CONV));
+  assert.ok((await T.linkSentConversation(db, { decisionId: 'acc1', conversationId: ANNIE_CONV })).unchanged, 'linked once');
+  // The annie@ and info@ copies of one thread share the key.
+  const infoCopy = 'AAQkINFO' + 'Q'.repeat(46) + ANNIE_CONV.slice(-24);
+  const hit = await find(db, { conversationId: infoCopy, subject: 'RE: We received your architectural application for 5 River Rd' });
+  assert.deepStrictEqual([hit.decided.id, hit.matched_by[0]], ['acc1', 'thread']);
+  assert.strictEqual((await T.linkSentConversation(db, { decisionId: 'acc1', conversationId: 'short' })).skipped, true);
 });
 check('the reference number matches with no shared thread; two numbers are ambiguous', async () => {
   assert.strictEqual((await find(store(seed()), { subject: 'Your architectural application (RIV-ARC-2026-0007)' })).decided.id, 'acc1');

@@ -3268,7 +3268,7 @@ app.post('/acc-review/decisions/:id/reply', express.json({ limit: '256kb' }), as
     const graph = require('./lib/email/graph_send');
     if (!graph.isConfigured()) return res.status(400).json({ error: 'Email is not connected.' });
     const subject = String(b.subject || '').trim()
-      || `Your architectural application${d.reference_number ? ` (${d.reference_number})` : ''}`;
+      || `Your architectural application${require('./lib/email/acc_cover_note').street(d.homeowner_address) ? ' for ' + require('./lib/email/acc_cover_note').street(d.homeowner_address) : ''}`; // never the reference (Ed 2026-12-05)
     // One shared Annie signature everywhere (Ed 2026-07-25) — same builder the
     // decision email uses, so every Annie email carries the identical sign-off +
     // inline logo instead of a hand-rolled variant.
@@ -3725,7 +3725,8 @@ async function _accFinalizeHandler(req, res) {
     const graph = require('./lib/email/graph_send');
     const _sha256 = (b) => require('crypto').createHash('sha256').update(b).digest('hex');
     const attemptId = Date.now().toString(36);
-    const letterFileName = `${(dec.reference_number || 'ACC_decision').replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`;
+    // The attachment name the homeowner sees: the address, never the reference (Ed 2026-12-05).
+    const letterFileName = require('./lib/email/acc_cover_note').letterFileName({ address: dec.homeowner_address, kind: decisionType === 'request_more_info' ? 'information_request' : 'ACC_decision' });
     const download = async (p) => { const { data, error } = await supabase.storage.from('documents').download(p); if (error || !data) return null; return Buffer.from(await data.arrayBuffer()); };
     // The email: SHORT for a final decision (the attached letter is the one
     // authoritative statement of conditions / reasons); conversational with the
@@ -3758,17 +3759,18 @@ async function _accFinalizeHandler(req, res) {
         ? require('./lib/email/acc_cover_note').composeMultiItemEmail({ homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, communityName: dec.community_name, reference: String(dec.reference_number || '').replace(/-\d+$/, '') || null, items: companion.items, firstContact, recipientName })
         : composeAccDecisionEmail({ decisionType, homeownerName: dec.homeowner_name, homeownerAddress: dec.homeowner_address, projectSummary: dec.project_summary, letterBody: bodyText, communityName: dec.community_name, recipientName, firstContact, conversation });
       const built = require('./lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
-      const files = [{ name: letterFileName, buf: pdfBuffer }];
+      // Several letters in one email: each names its improvement, so no two share a name.
+      const files = [{ name: companion ? require('./lib/email/acc_cover_note').letterFileName({ address: dec.homeowner_address, project: dec.project_summary, kind: decisionType === 'request_more_info' ? 'information_request' : 'ACC_decision' }) : letterFileName, buf: pdfBuffer }];
       if (companion && companion.letter_text) {
         const rfiBuf = await renderLetterPdfBuffer({ community: dec.community_name, homeowner_name: dec.homeowner_name, homeowner_address: dec.homeowner_address, project_summary: companion.project_summary || dec.project_summary, reference_number: companion.reference_number || null, decision_type: 'request_more_info', body_text: companion.letter_text });
-        files.push({ name: `${String(companion.reference_number || 'information_request').replace(/[^A-Za-z0-9._-]+/g, '_')}_information_request.pdf`, buf: rfiBuf });
+        files.push({ name: require('./lib/email/acc_cover_note').letterFileName({ address: dec.homeowner_address, project: companion.project_summary || null, kind: 'information_request' }), buf: rfiBuf });
       }
       for (const otherId of (companion && Array.isArray(companion.extra_decision_case_ids) ? companion.extra_decision_case_ids : [])) {
-        const { data: o, error: oErr } = await supabase.from('acc_decisions').select('reference_number, letter_pdf_storage_path').eq('id', otherId).maybeSingle();
+        const { data: o, error: oErr } = await supabase.from('acc_decisions').select('reference_number, project_summary, homeowner_address, letter_pdf_storage_path').eq('id', otherId).maybeSingle();
         if (oErr || !o || !o.letter_pdf_storage_path) throw new Error(`the letter for a related improvement could not be attached (${oErr ? oErr.message : 'not on file'})`);
         const ob = await download(o.letter_pdf_storage_path);
         if (!ob) throw new Error(`the letter for ${o.reference_number || 'a related improvement'} could not be loaded`);
-        files.push({ name: `${String(o.reference_number || 'decision').replace(/[^A-Za-z0-9._-]+/g, '_')}.pdf`, buf: ob });
+        files.push({ name: require('./lib/email/acc_cover_note').letterFileName({ address: o.homeowner_address || dec.homeowner_address, project: o.project_summary || null, kind: 'ACC_decision' }), buf: ob });
       }
       // IN THREAD (Ed 2026-11-29): when the homeowner has written to Annie about this application,
       // the letter goes as a reply to their latest message (lib/email/reply: native reply in Annie's

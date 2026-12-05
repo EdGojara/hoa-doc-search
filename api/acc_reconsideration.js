@@ -272,7 +272,7 @@ module.exports = function accReconsiderationRouter(deps) {
         try { recipientName = await require('../lib/email/salutation').resolveRecipientFirstName(supabase, toEmail); } catch (_) { /* neutral greeting */ }
         const m = R.composeRevisedEmail({ dec, outcome, letterBody: letter, communityName: dec.community_name, recipientName });
         const builtMail = require('../lib/email/annie_signature').buildAnnieEmail(m.text, dec.community_name);
-        const name = `${String(dec.reference_number || 'ACC_decision').replace(/[^A-Za-z0-9._-]+/g, '_')}_revised.pdf`;
+        const name = require('../lib/email/acc_cover_note').letterFileName({ address: dec.homeowner_address, kind: 'revised_ACC_decision' }); // never the reference (Ed 2026-12-05)
         return { from: graph.ANNIE_MAILBOX, to: toEmail, subject: m.subject, text: m.text, html: builtMail.html,
           attachments: [...(builtMail.attachments || []), { '@odata.type': '#microsoft.graph.fileAttachment', name, contentType: 'application/pdf', contentBytes: pdf.toString('base64') }],
           archive_attachments: [{ name, content_type: 'application/pdf', sha256: R.sha256(pdf), bytes: pdf.length }] };

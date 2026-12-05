@@ -1543,9 +1543,11 @@ router.post('/:id/finalize', express.json({ limit: '1mb' }), async (req, res) =>
           reference_number: app.reference_number,
           body_text: bodyText,
         });
+        // The homeowner knows the application by its address, never by our reference (Ed 2026-12-05).
+        const _where = require('../lib/email/acc_cover_note').street(app.property_address);
         decisionLetterSubject = action === 'deny'
-          ? `Update on your application ${app.reference_number}`
-          : `Your application ${app.reference_number} has been approved`;
+          ? `Update on your application${_where ? ' for ' + _where : ''}`
+          : `Your application${_where ? ' for ' + _where : ''} has been approved`;
         await supabase
           .from('community_applications')
           .update({
@@ -1658,7 +1660,7 @@ router.post('/:id/send-decision', express.json({ limit: '2mb' }), async (req, re
     }
     const letterSubject = (subject && String(subject).trim())
       || app.decision_letter_subject
-      || `Update on your application ${app.reference_number}`;
+      || `Update on your application${require('../lib/email/acc_cover_note').street(app.property_address) ? ' for ' + require('../lib/email/acc_cover_note').street(app.property_address) : ''}`;
 
     // ============================================================
     // WORKFLOW BRANCH — bedrock_only vs ACC committee
@@ -1794,7 +1796,7 @@ router.post('/:id/send-decision', express.json({ limit: '2mb' }), async (req, re
     let emailOk = false;       // never sent directly from this endpoint anymore
     let emailError = null;
     let queued = false;
-    const plainBody = `${require('../lib/email/salutation').greeting([app.submitter_name], { casual: false })}\n\nAttached is the Architectural Control Committee's decision regarding your application (reference ${app.reference_number}). Please open the attached PDF for the full letter.\n\nIf you have any questions about this decision, please reply to this email or contact us at annie@bedrocktx.com or (832) 588-2485.\n\nThank you,\nAnnie Reeves\nArchitectural Review Coordinator\nBedrock Association Management — on behalf of ${app.community?.name || 'your association'}`;
+    const plainBody = `${require('../lib/email/salutation').greeting([app.submitter_name], { casual: false })}\n\nAttached is the Architectural Control Committee's decision regarding your application${app.property_address ? ' for ' + app.property_address : ''}. Please open the attached PDF for the full letter.\n\nIf you have any questions about this decision, please reply to this email or contact us at annie@bedrocktx.com or (832) 588-2485.\n\nThank you,\nAnnie Reeves\nArchitectural Review Coordinator\nBedrock Association Management — on behalf of ${app.community?.name || 'your association'}`;
     try {
       const { queueDraft } = require('../lib/email/outbound_drafts');
       const q = await queueDraft({
@@ -1802,7 +1804,7 @@ router.post('/:id/send-decision', express.json({ limit: '2mb' }), async (req, re
         persona: 'annie', fromMailbox: require('../lib/email/graph_send').ANNIE_MAILBOX,
         toEmail: app.submitter_email, toName: app.submitter_name,
         subject: letterSubject, bodyText: plainBody,
-        attachments: [{ name: `decision-${app.reference_number}.pdf`, storage_path: pdfPath, mime: 'application/pdf' }],
+        attachments: [{ name: require('../lib/email/acc_cover_note').letterFileName({ address: app.property_address, kind: 'ACC_decision' }), storage_path: pdfPath, mime: 'application/pdf' }],
         relatedType: 'application', relatedId: app.id, sourceEmailRef: `acc_decision:${app.id}:${final_status}`,
         draftKind: 'acc_decision', draftReason: `ACC decision (${final_status}) — review before sending`,
         createdBy: actorDisplayName(actor),
