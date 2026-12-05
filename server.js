@@ -418,6 +418,8 @@ app.use((req, res, next) => {
 // fails signature verification (the route's own express.raw() sees nothing).
 app.use((req, res, next) => {
   if (req.path === '/api/payments/webhook') return next();
+  // Resend delivery events are Svix-signed over the raw body (lib/comms/broadcast/webhook).
+  if (req.path === '/api/broadcast/webhooks/resend') return next();
   // Talk to Amanda's brain parses its own (larger) body: a long conversation's history.
   if (req.path === '/api/amanda/voice/llm/chat/completions' || req.path === '/api/amanda/voice/llm') return next();
   if (/^\/api\/phone\/llm\/(?:claire|amanda)(?:\/chat\/completions)?$/.test(req.path)) return next();
@@ -649,6 +651,14 @@ const _STAFF_GATE_PUBLIC = [
   // homeowner heard nothing while staff did (Ed 2026-11-27 launch test).
   /^\/api\/claire\/session\/[0-9a-f-]+\/(avatar-token|turn|heartbeat|handoff|end|speak)$/,
   /^\/api\/payments\/webhook$/,                // Stripe webhook (signature-verified inside)
+  // Broadcasts (Ed 2026-12-04, api/broadcast_public.js): each route authenticates itself. The Resend webhook is
+  // Svix-signed; unsubscribe and attachment links carry an HMAC token naming one recipient row; the portal
+  // announcement feed requires the portal cookie and returns only the signed-in homeowner's lots.
+  /^\/api\/broadcast\/webhooks\/resend$/,
+  /^\/api\/broadcast\/[uai]\/[A-Za-z0-9_.-]+$/,
+  /^\/api\/broadcast\/portal\/announcements(\/[0-9a-f-]{36})?$/,
+  // Newsletter web view for residents (defect F5): the handler serves PUBLISHED issues only.
+  /^\/api\/newsletters\/public\/[0-9a-f-]{36}$/,
   /^\/api\/graph\/mail\/(notify|lifecycle)\/[0-9a-f]{16}$/, // Graph mail push (per-mailbox clientState checked inside; Issue #29)
   // Twilio voice webhooks — same pattern as Stripe: outside-service webhooks,
   // never carry a staff cookie. The voice router handles them. Long-term,
@@ -1217,6 +1227,8 @@ app.use('/api/mission-control', require('./api/mission_control').router);
 // each recipient rendered with their community's letterhead). Migration 185.
 const emailCampaignsRouter = require('./api/email_campaigns');
 app.use('/api/email-campaigns', emailCampaignsRouter);
+// Broadcast routes reached without a staff session (webhook, unsubscribe, attachments, portal feed).
+app.use('/api/broadcast', require('./api/broadcast_public'));
 
 const communityPhotosRouter = require('./api/community_photos');
 app.use('/api/community-photos', communityPhotosRouter);
@@ -1265,6 +1277,11 @@ app.get('/admin/chamber', (req, res) => {
 });
 app.get('/admin/communications', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'communications.html'));
+});
+// Broadcasts (Ed 2026-12-04, migration 660): email blasts, newsletters, meeting
+// notices and portal announcements. Linked from Communications.
+app.get('/admin/broadcasts', (req, res) => {
+  res.sendFile(require('path').join(__dirname, 'public', 'broadcasts.html'));
 });
 app.get('/admin/legal', (req, res) => {
   res.sendFile(require('path').join(__dirname, 'public', 'legal-disclosures.html'));
@@ -1798,6 +1815,8 @@ app.get('/portal/financials',(req, res) => res.sendFile(require('path').join(__d
 app.get('/portal/meetings',  (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-meetings.html')));
 app.get('/portal/events',    (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-events.html')));
 app.get('/portal/contacts',  (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-contacts.html')));
+// Broadcast portal announcements (Ed 2026-12-04, migration 660). Auth: portal cookie, checked by /api/broadcast/portal/*.
+app.get('/portal/announcements', (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-announcements.html')));
 app.get('/portal/map',       (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-map.html')));
 app.get('/portal/arc',       (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-arc.html')));
 app.get('/portal/share',     (req, res) => res.sendFile(require('path').join(__dirname, 'public', 'portal-share.html')));
@@ -3172,7 +3191,13 @@ app.get('/acc-review/intake-exceptions', async (req, res) => {
     }
     const comms = {};
     { const { data, error } = await supabase.from('communities').select('id, name'); if (error) throw error; for (const c of data || []) comms[c.id] = c.name; }
+    // Portal submissions that did not reach a case (lib/acc/portal_intake).
+    const PI = require('./lib/acc/portal_intake');
+    const portalApps = await fetchAllQuery(() => supabase.from('community_applications')
+      .select('id, community_id, service_type, submitter_name, submitter_email, property_address, submitted_at, created_at, final_status, acc_decision_id, internal_notes')
+      .eq('management_company_id', BEDROCK_MGMT_CO_ID).is('acc_decision_id', null).gte('submitted_at', PI.PORTAL_DOOR_SINCE));
     const rows = findIntakeExceptions({ emails: emails.map((m) => ({ ...m, property_address: addr[m.resolved_property_id] || null })), decisions, accMailboxes: [annie] })
+      .concat(PI.portalIntakeExceptions(portalApps))
       .map((r) => ({ ...r, community_name: comms[r.community_id] || null }));
     res.json({ exceptions: rows, scanned: emails.length });
   } catch (err) {
@@ -3347,6 +3372,21 @@ app.post('/acc-review/decisions/:id/reassess', async (req, res) => {
     res.json({ ok: true, ...r });
   } catch (err) {
     console.error('[acc-review/decisions/:id/reassess] failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /acc-review/portal-intake/:id/file — staff files a portal application that
+// did not reach a case (shown under "Received, not filed"). Same intake as the
+// portal itself (lib/acc/portal_intake); joins an open case instead of duplicating.
+app.post('/acc-review/portal-intake/:id/file', async (req, res) => {
+  try {
+    const r = await require('./lib/acc/portal_intake').refilePortalApplication(supabase, req.params.id);
+    if (r.status === 'not_found') return res.status(404).json({ error: 'Portal application not found' });
+    if (!['created', 'attached', 'exists'].includes(r.status)) return res.status(422).json({ error: 'Not filed', detail: r.reason || r.status });
+    res.json({ ok: true, ...r });
+  } catch (err) {
+    console.error('[acc-review/portal-intake/:id/file] failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });
@@ -12191,6 +12231,11 @@ httpServer.listen(3000, () => {
   // Ed 2026-11-26: re-arm teammate emails approved but still inside their delivery
   // window (lib/email/delivery_window) so a deploy never loses or skips one.
   require('./api/email_drafts').rearmScheduled().catch((e) => console.error('[delivery_window] re-arm failed:', e.message));
+  // Ed 2026-12-04: scheduled broadcasts re-armed and an interrupted broadcast send resumed (lib/comms/broadcast/send).
+  require('./lib/comms/broadcast/send').rearm().catch((e) => console.error('[broadcast] re-arm failed:', e.message));
+  // Homeowner replies to a broadcast join the shared conversation layer when it is present (lib/comms/threads.js).
+  try { require('./lib/comms/broadcast/reply_correlator').register(require('@supabase/supabase-js').createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY)); }
+  catch (e) { console.error('[broadcast] reply correlator not registered:', e.message); }
   // Ed 2026-11-27: one more pass a few minutes after boot. During a deploy the outgoing
   // instance can still be finishing work after this one booted; anything it scheduled or
   // left unfinished (a scheduled send, an authorized ARC/ACC package) is picked up here,

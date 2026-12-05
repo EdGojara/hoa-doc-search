@@ -1,753 +1,543 @@
 // ============================================================================
-// api/email_campaigns.js — community email blasts
+// api/email_campaigns.js — Broadcast Communications (staff)   /api/email-campaigns
 // ----------------------------------------------------------------------------
-// Mounted at /api/email-campaigns
+// The ONE broadcast engine (Ed 2026-12-04, migration 660): email blasts,
+// newsletters, meeting notices and portal announcements are all campaigns.
+// Built 2026-06-07 as Email Blast; completed here rather than replaced.
 //
-// Endpoints:
-//   POST   /                          — create a draft campaign
-//   GET    /                          — list recent campaigns
-//   GET    /:id                       — fetch one campaign + recipient counts
-//   POST   /:id/preview               — compute recipient counts by community
-//                                       + render sample emails for the top
-//                                       3 communities (or the single targeted
-//                                       one). Does NOT send anything.
-//   POST   /:id/send-test             — send the rendered email to a single
-//                                       test address (typically the operator)
-//                                       before fanning out
-//   POST   /:id/send                  — fan out + send to all recipients
-//   DELETE /:id                       — cancel/delete a draft
+//   GET    /                      list (templates with ?templates=1)
+//   GET    /communities           operational communities (lib/community/lifecycle)
+//   GET    /filter-options        streets, sections, board count for a community
+//   POST   /                      create a draft (sanitized; staff or AI teammate)
+//   GET    /:id                   one broadcast + outcome counts
+//   PATCH  /:id                   edit a draft (a submitted one returns to draft)
+//   POST   /:id/copy              new draft from a template or an earlier broadcast
+//   DELETE /:id                   delete a draft or template (never one that was sent)
+//   POST   /:id/preview           the full recipient ledger with exclusions and
+//                                 reasons, renders per community, approval reasons,
+//                                 wording checks, lot-count cross-check, preview_hash
+//   GET    /:id/recipients        ledger page (after release), filter by status/reason
+//   GET    /:id/recipients.csv    export; ?needs_paper=1 is the mail handoff list
+//   POST   /:id/send-test         one render to the signed-in employee or a Resend test address
+//   POST   /:id/submit            {preview_hash}: to the owner for approval,
+//                                 or (a targeted staff send under the threshold) released
+//   POST   /:id/approve           OWNER: {preview_hash} approve exactly what was previewed
+//   POST   /:id/return            OWNER: back to draft with a note
+//   POST   /:id/cancel            stop a draft, pending, approved or scheduled broadcast
+//   POST   /images                upload an image for the body (served by signed link)
+//   POST   /:id/attachments       upload an attachment; DELETE /:id/attachments/:idx
+//   GET    /history/contact/:id   a homeowner's broadcasts (Homeowner 360)
+//   GET    /history/property/:id  a lot's broadcasts (Homeowner 360)
 //
-// DESIGN:
-// - Recipients computed AT SEND TIME from owners + current residents, not
-//   pre-computed at draft time. This way the campaign is always sent against
-//   the freshest roster — if a renter is added 5 minutes before send, they're
-//   included.
-// - Per-recipient row preserves audit trail.
-// - Per-community render context lets a single all_communities campaign
-//   produce N branded variants — Waterview homeowners get Waterview
-//   letterhead, Canyon Gate homeowners get Canyon Gate letterhead, same
-//   body content.
-// - Resend is the vendor (already wired for forms@/letters/etc.).
+// Never unrestricted: nothing reaches homeowners without a preview_hash bound
+// approval (owner-only for community-wide, statutory and AI-prepared mail) and
+// a release that re-checks lifecycle and the hash.
 // ============================================================================
-
 const express = require('express');
 const router = express.Router();
+const crypto = require('crypto');
+const multer = require('multer');
 const { createClient } = require('@supabase/supabase-js');
-const { sendEmail, isConfigured: emailConfigured } = require('../lib/notifications/email');
 const { safeErrorMessage } = require('./_safe_error');
+const { BEDROCK_MGMT_CO_ID } = require('../lib/company');
+const P = require('../lib/comms/broadcast/policy');
+const A = require('../lib/comms/broadcast/audience');
+const R = require('../lib/comms/broadcast/render');
+const S = require('../lib/comms/broadcast/send');
+const Prep = require('../lib/comms/broadcast/prepare');
+const { fetchAllQuery } = require('../lib/db/fetch_all');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
+const json = express.json({ limit: '512kb' });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } });
+const EDITABLE = ['subject_template', 'body_html_template', 'body_text_template', 'notice_class', 'notice_category', 'channels', 'audience', 'scope',
+  'target_community_id', 'audience_filter', 'scheduled_for', 'portal_pinned', 'portal_expires_at', 'reply_to_mailbox', 'template_id', 'structured_content', 'notes', 'template_name'];
 
-const { BEDROCK_MGMT_CO_ID } = require('../lib/company');
-const BEDROCK_PHONE = '(832) 588-2485';
-const BEDROCK_EMAIL = 'info@bedrocktx.com';
-
-// ----------------------------------------------------------------------------
-// Recipient resolver — pulls the recipient list for a given campaign scope +
-// audience. Returns a deduped array of:
-//   { email, full_name, first_name, contact_id, community_id,
-//     community_name, community_legal_name, recipient_role }
-//
-// Dedupe key: lowercased email. When a person appears via multiple paths
-// (owner AND resident of same property, or two properties in two
-// communities), keep ONE row and prefer their most-recent residency
-// community for branding.
-// ----------------------------------------------------------------------------
-// Page through ALL rows — Supabase/PostgREST silently caps any query at 1000
-// rows. Without this a community over 1000 properties/owners drops recipients
-// from every blast with no error (the Waterview 1171→1000 scar). Loops .range()
-// until a short page; safety cap 100k.
-async function _pageAll(buildQuery) {
-  const out = [];
-  for (let from = 0; from < 100000; from += 1000) {
-    // eslint-disable-next-line no-await-in-loop
-    const { data, error } = await buildQuery().range(from, from + 999);
-    if (error) throw error;
-    out.push(...(data || []));
-    if (!data || data.length < 1000) break;
-  }
-  return out;
+async function staff(req, res) {
+  const { getAuthedUser } = require('./_require_admin');
+  const u = await getAuthedUser(req);
+  if (!u) { res.status(401).json({ error: 'not_authenticated', detail: 'Sign in to trustEd to work on broadcasts.' }); return null; }
+  return { id: u.user.id, name: u.full_name || u.email, email: String(u.email || '').toLowerCase(), raw: u };
 }
-// Same, but chunk a large id list for the .in() filter (URL length + result cap).
-async function _pageAllIn(table, selectStr, col, ids, applyExtra) {
-  const out = [];
-  for (let i = 0; i < ids.length; i += 300) {
-    const chunk = ids.slice(i, i + 300);
-    // eslint-disable-next-line no-await-in-loop
-    const rows = await _pageAll(() => {
-      const q = supabase.from(table).select(selectStr).in(col, chunk);
-      return applyExtra ? applyExtra(q) : q;
-    });
-    out.push(...rows);
-  }
-  return out;
+async function owner(req, res) {
+  const { requireOwner } = require('./_require_admin');
+  const u = await requireOwner(req, res);
+  return u ? { id: u.user.id, name: u.full_name || u.email, email: String(u.email || '').toLowerCase() } : null;
 }
-
-async function resolveRecipients({ scope, target_community_id, audience }) {
-  // Step 1 — which communities are in scope?
-  let communityIds = [];
-  if (scope === 'single_community') {
-    if (!target_community_id) return [];
-    communityIds = [target_community_id];
-  } else {
-    const { data: comms } = await supabase
-      .from('communities')
-      .select('id')
-      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-      .eq('active', true);
-    communityIds = (comms || []).map(c => c.id);
-  }
-  if (!communityIds.length) return [];
-
-  // Step 2 — fetch community context for branding. Pull the full brand kit
-  // so each rendered email uses the COMMUNITY's colors / logo / signoff,
-  // not Bedrock's. Bedrock-as-invisible-plumbing principle.
-  const { data: communityRows } = await supabase
-    .from('communities')
-    .select('id, name, legal_name, hoa_legal_name, brand_primary_color, brand_accent_color, brand_text_on_primary, logo_storage_path, logo_height_px, signoff_signature')
-    .in('id', communityIds);
-  const communityById = {};
-  (communityRows || []).forEach(c => {
-    communityById[c.id] = {
-      id: c.id,
-      name: c.name,
-      legal_name: c.legal_name || c.hoa_legal_name || c.name,
-      brand: {
-        primary_color:   c.brand_primary_color,
-        accent_color:    c.brand_accent_color,
-        text_on_primary: c.brand_text_on_primary,
-        logo_height_px:  c.logo_height_px,
-      },
-      logo_storage_path: c.logo_storage_path,
-      signoff_signature: c.signoff_signature,
-    };
-  });
-
-  // Step 3 — fetch properties in scope (paged — never cap at 1000)
-  const properties = await _pageAll(() =>
-    supabase.from('properties').select('id, community_id').in('community_id', communityIds));
-  const propertyById = {};
-  (properties || []).forEach(p => { propertyById[p.id] = p; });
-  const propertyIds = Object.keys(propertyById);
-  if (!propertyIds.length) return [];
-
-  // Step 4a — owners (if included by audience)
-  const includeOwners = audience === 'owners_and_residents' || audience === 'owners_only';
-  let ownershipRows = [];
-  if (includeOwners) {
-    ownershipRows = await _pageAllIn(
-      'property_ownerships',
-      'property_id, contact_id, contacts:contact_id(id, full_name, preferred_name, primary_email)',
-      'property_id', propertyIds, (q) => q.is('end_date', null));
-  }
-
-  // Step 4b — current residents (if included by audience)
-  const includeResidents = audience === 'owners_and_residents' || audience === 'residents_only';
-  let residencyRows = [];
-  if (includeResidents) {
-    residencyRows = await _pageAllIn(
-      'property_residencies',
-      'property_id, contact_id, residency_type, start_date, contacts:contact_id(id, full_name, preferred_name, primary_email)',
-      'property_id', propertyIds, (q) => q.is('end_date', null));
-  }
-
-  // Step 5 — merge + dedupe by email, prefer residency community when both paths
-  // are present, prefer most recent residency when person has multiple.
-  // candidates: { email -> { ...record, residency_start_for_priority } }
-  const byEmail = new Map();
-
-  // Owners first (lower priority — residency overrides)
-  for (const o of ownershipRows) {
-    const c = o.contacts;
-    if (!c?.primary_email) continue;
-    const email = String(c.primary_email).toLowerCase().trim();
-    if (!email || !email.includes('@')) continue;
-    const prop = propertyById[o.property_id];
-    const comm = prop ? communityById[prop.community_id] : null;
-    if (!comm) continue;
-    const fullName = c.full_name || c.preferred_name || '';
-    const firstName = c.preferred_name || (fullName.split(/\s+/)[0] || '');
-    byEmail.set(email, {
-      email,
-      full_name: fullName,
-      first_name: firstName,
-      contact_id: c.id,
-      community_id: comm.id,
-      community_name: comm.name,
-      community_legal_name: comm.legal_name,
-      brand: comm.brand,
-      logo_storage_path: comm.logo_storage_path,
-      signoff_signature: comm.signoff_signature,
-      recipient_role: 'owner',
-      _priority_date: null, // owner is fallback
-    });
-  }
-
-  // Residents — override owner row if both present (residency-community wins
-  // for branding, since the resident is the one living there). Also
-  // multiple residencies → keep most recent.
-  for (const r of residencyRows) {
-    const c = r.contacts;
-    if (!c?.primary_email) continue;
-    const email = String(c.primary_email).toLowerCase().trim();
-    if (!email || !email.includes('@')) continue;
-    const prop = propertyById[r.property_id];
-    const comm = prop ? communityById[prop.community_id] : null;
-    if (!comm) continue;
-    const fullName = c.full_name || c.preferred_name || '';
-    const firstName = c.preferred_name || (fullName.split(/\s+/)[0] || '');
-    const role = (() => {
-      switch (r.residency_type) {
-        case 'owner_occupied': return 'resident_owner_occupied';
-        case 'renter':         return 'resident_renter';
-        case 'family_member':  return 'resident_family';
-        default:               return 'resident_other';
-      }
-    })();
-    const startDate = r.start_date || '1900-01-01';
-    const existing = byEmail.get(email);
-    if (existing && existing._priority_date && startDate <= existing._priority_date) {
-      continue; // keep the later residency
-    }
-    byEmail.set(email, {
-      email,
-      full_name: fullName,
-      first_name: firstName,
-      contact_id: c.id,
-      community_id: comm.id,
-      community_name: comm.name,
-      community_legal_name: comm.legal_name,
-      brand: comm.brand,
-      logo_storage_path: comm.logo_storage_path,
-      signoff_signature: comm.signoff_signature,
-      recipient_role: role,
-      _priority_date: startDate,
-    });
-  }
-
-  // Strip helper field
-  return Array.from(byEmail.values()).map(({ _priority_date, ...rest }) => rest);
+async function load(id) {
+  const { data, error } = await supabase.from('email_campaigns').select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  return data;
 }
-
-// ----------------------------------------------------------------------------
-// Template substitution — replaces {{var}} tokens with per-recipient values.
-// ----------------------------------------------------------------------------
-function substituteTemplate(template, ctx) {
-  if (!template) return '';
-  const vars = {
-    community_name: ctx.community_name || '',
-    community_legal_name: ctx.community_legal_name || ctx.community_name || '',
-    recipient_first_name: ctx.first_name || 'there',
-    recipient_full_name: ctx.full_name || '',
-    bedrock_phone: BEDROCK_PHONE,
-    bedrock_email: BEDROCK_EMAIL,
-    today_date: new Date().toLocaleDateString('en-US', { timeZone: 'America/Chicago', month: 'long', day: 'numeric', year: 'numeric' }),
-  };
-  return String(template).replace(/\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}/g, (_match, key) => {
-    return vars[key] != null ? String(vars[key]) : '';
+function fail(res, e, what) {
+  if (e && e.code === 'invalid') return res.status(400).json({ error: 'invalid', problems: e.problems || [e.message] });
+  if (e && e.code === 'community_not_operational') return res.status(409).json({ error: 'community_not_operational', detail: e.reason || e.message });
+  if (e && /permission denied for table email_campaign|column .* does not exist|schema cache/i.test(e.message || '')) {
+    console.error(`[broadcast] ${what}: migration 660 not applied: ${e.message}`);
+    return res.status(503).json({ error: 'broadcast_not_ready', detail: 'Broadcasts need migration 660 applied (Admin, Migrations).' });
+  }
+  console.error(`[broadcast] ${what} failed:`, e && e.message);
+  return res.status(500).json({ error: safeErrorMessage(e) });
+}
+async function audit(c, actor, action, reason, extra = {}) {
+  await require('../lib/audit/record_event').recordAuditEvent(supabase, {
+    community_id: c.target_community_id || null, actor_user_id: actor.id, actor_name: actor.name,
+    entity_type: 'email_campaign', entity_id: c.id, action, reason, record_ownership: 'association_record', ...extra,
   });
 }
 
-// ----------------------------------------------------------------------------
-// HTML letterhead wrapper — wraps the substituted body in branded letterhead
-// with the community's name + Bedrock sign-off footer.
-// ----------------------------------------------------------------------------
-// Register-aware eyebrow text. The register stays as a tone classifier but
-// it NO LONGER drives colors — the community's brand kit does. Bedrock-as-
-// invisible-plumbing principle (Ed 2026-06-08): the email reads as the
-// community, not as Bedrock.
-const REGISTER_EYEBROW = {
-  engagement:  'Community Update',
-  operational: 'Community Notice',
-  compliance:  'Official Notice',
-};
-
-// Neutral fallbacks for communities that haven't set a brand kit yet.
-// Deliberately NOT Bedrock navy/gold — these are generic "a community"
-// colors so even an unbranded email doesn't accidentally look like a
-// Bedrock email.
-const DEFAULT_BRAND = {
-  primary_color:   '#2A4054',   // muted slate — generic, not Bedrock navy
-  accent_color:    '#B5946B',   // warm tan — generic, not Bedrock gold
-  text_on_primary: 'light',
-  logo_height_px:  40,
-};
-
-function _isLightText(textOnPrimary) {
-  return (textOnPrimary || DEFAULT_BRAND.text_on_primary) === 'light';
-}
-
-// Resolves a community logo storage path to a signed URL the email can embed.
-// Falls back to null on any error so the renderer just shows the community
-// name wordmark instead.
-async function resolveLogoUrl(storagePath) {
-  if (!storagePath) return null;
-  try {
-    // Logos live in the same 'documents' bucket as everything else
-    // (matches api/communities.js logo upload path).
-    const { data } = await supabase.storage
-      .from('documents')
-      .createSignedUrl(storagePath, 60 * 60 * 24 * 7); // 7-day signed URL
-    return data?.signedUrl || null;
-  } catch (e) {
-    return null;
-  }
-}
-
-function wrapInLetterhead(bodyHtml, ctx) {
-  const brand = ctx.brand || DEFAULT_BRAND;
-  const primary   = brand.primary_color   || DEFAULT_BRAND.primary_color;
-  const accent    = brand.accent_color    || DEFAULT_BRAND.accent_color;
-  const isLight   = _isLightText(brand.text_on_primary);
-  const bandText  = isLight ? '#ffffff' : '#0a0a0a';
-  const subText   = isLight ? 'rgba(255,255,255,0.7)' : 'rgba(10,10,10,0.6)';
-  const eyebrow   = REGISTER_EYEBROW[ctx.register] || REGISTER_EYEBROW.operational;
-  const isCompliance = ctx.register === 'compliance';
-  const bodyBorder = isCompliance
-    ? `2px solid ${accent}`
-    : `1px solid #e5e3da`;
-  const signoff   = ctx.signoff_signature
-    || `The ${escapeHtml(ctx.community_name || 'Community')} Board`;
-
-  // Logo block — community logo if set, otherwise community name as wordmark
-  const logoBlock = ctx.logo_url
-    ? `<img src="${escapeHtml(ctx.logo_url)}" alt="${escapeHtml(ctx.community_name || '')}" style="max-height:${brand.logo_height_px || 40}px; display:block; margin-bottom:12px; max-width:240px;">`
-    : '';
-
-  return `<!DOCTYPE html>
-<html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body style="margin:0; padding:0; background:#f5f4ed; font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif; color:#1a1a1a;">
-  <div style="max-width:600px; margin:0 auto; padding:24px 16px;">
-
-    <!-- COMMUNITY letterhead — community brand is hero -->
-    <div style="background:${primary}; color:${bandText}; padding:26px 30px; border-radius:10px 10px 0 0;">
-      ${logoBlock}
-      <div style="font-size:11px; letter-spacing:0.18em; color:${accent}; text-transform:uppercase; margin-bottom:8px; font-weight:600;">${eyebrow}</div>
-      <div style="font-family:Georgia,'Times New Roman',serif; font-size:24px; font-weight:500; line-height:1.2; color:${bandText};">${escapeHtml(ctx.community_name || '')}</div>
-      ${ctx.community_legal_name && ctx.community_legal_name !== ctx.community_name
-        ? `<div style="font-size:12.5px; color:${subText}; margin-top:6px;">${escapeHtml(ctx.community_legal_name)}</div>`
-        : ''}
-    </div>
-
-    <!-- Body -->
-    <div style="background:#fff; padding:32px 30px; border:${bodyBorder}; border-top:0; border-radius:0 0 10px 10px; font-size:15px; line-height:1.6; color:#222;">
-      ${bodyHtml}
-      <div style="margin-top:24px; padding-top:18px; border-top:1px solid #e5e3da; font-size:14px; color:#555;">
-        <div>Thanks,</div>
-        <div style="margin-top:4px; font-weight:500; color:#1a1a1a;">${signoff}</div>
-      </div>
-    </div>
-
-    <!-- BEDROCK attribution — small, at bottom. Invisible plumbing. -->
-    <div style="text-align:center; padding:22px 16px 4px; font-size:11px; color:#6b7280; line-height:1.7;">
-      <div style="display:inline-flex; align-items:center; gap:8px; padding:6px 12px; border-radius:999px; background:rgba(11,29,52,0.04); border:1px solid rgba(11,29,52,0.08);">
-        <span style="display:inline-block; width:6px; height:8px; background:#D4AF37; border-radius:1px;"></span>
-        <span>Community management by <strong style="color:#0B1D34;">Bedrock Association Management</strong></span>
-      </div>
-      <div style="margin-top:10px; font-size:10.5px;">
-        ${BEDROCK_PHONE} · <a href="mailto:${BEDROCK_EMAIL}" style="color:#0B1D34;">${BEDROCK_EMAIL}</a>
-      </div>
-      ${isCompliance ? `<div style="margin-top:10px; font-size:10px; color:#94a3b8; letter-spacing:0.05em;">Official correspondence — please retain for your records.</div>` : ''}
-    </div>
-
-  </div>
-</body></html>`;
-}
-
-function escapeHtml(s) {
-  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-}
-
-// ----------------------------------------------------------------------------
-// POST /api/email-campaigns — create a draft
-// ----------------------------------------------------------------------------
-router.post('/', express.json({ limit: '256kb' }), async (req, res) => {
-  try {
-    const b = req.body || {};
-    const scope = b.scope || 'single_community';
-    if (!['single_community', 'all_communities'].includes(scope)) {
-      return res.status(400).json({ error: 'invalid_scope' });
-    }
-    if (scope === 'single_community' && !b.target_community_id) {
-      return res.status(400).json({ error: 'target_community_id_required_for_single_community' });
-    }
-    if (!b.subject_template || !String(b.subject_template).trim()) {
-      return res.status(400).json({ error: 'subject_template_required' });
-    }
-    if (!b.body_html_template || !String(b.body_html_template).trim()) {
-      return res.status(400).json({ error: 'body_html_template_required' });
-    }
-    const audience = b.audience || 'owners_and_residents';
-    if (!['owners_and_residents', 'owners_only', 'residents_only'].includes(audience)) {
-      return res.status(400).json({ error: 'invalid_audience' });
-    }
-    const register = b.register || 'operational';
-    if (!['engagement', 'operational', 'compliance'].includes(register)) {
-      return res.status(400).json({ error: 'invalid_register' });
-    }
-    const { data, error } = await supabase
-      .from('email_campaigns')
-      .insert({
-        management_company_id: BEDROCK_MGMT_CO_ID,
-        scope,
-        target_community_id: scope === 'single_community' ? b.target_community_id : null,
-        subject_template: String(b.subject_template).trim(),
-        body_html_template: String(b.body_html_template),
-        body_text_template: b.body_text_template || null,
-        audience,
-        register,
-        created_by: b.created_by || null,
-        notes: b.notes || null,
-        status: 'draft',
-      })
-      .select()
-      .single();
-    if (error) return res.status(500).json({ error: error.message });
-    res.json({ campaign: data });
-  } catch (err) {
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+// ---------------------------------------------------------------- the preview
+// Every route here shows homeowner data (recipient lists, mailing addresses,
+// 360 history) or changes a broadcast: a signed-in, active staff member only.
+// (The public pieces, the webhook, unsubscribe, attachments and the portal
+// feed, live in api/broadcast_public.js.)
+router.use(async (req, res, next) => {
+  const { getAuthedUser, isOwnerIdentity } = require('./_require_admin');
+  const u = await getAuthedUser(req);
+  if (!u) return res.status(401).json({ error: 'not_authenticated', detail: 'Sign in to trustEd to work on broadcasts.' });
+  req.broadcastViewer = { id: u.user.id, name: u.full_name || u.email, is_owner: isOwnerIdentity(u) };
+  return next();
 });
 
-// ----------------------------------------------------------------------------
-// GET /api/email-campaigns — list
-// ----------------------------------------------------------------------------
+router.get('/viewer', (req, res) => res.json({ ...req.broadcastViewer, approval_threshold: P.approvalThreshold() }));
+
+// Lot picker for the property filter: address search inside one community.
+router.get('/property-search', async (req, res) => {
+  try {
+    const cid = String(req.query.community_id || '');
+    const q = String(req.query.q || '').trim().replace(/[%,()*]/g, ' ').slice(0, 60);
+    if (!cid || q.length < 2) return res.json({ items: [] });
+    const { data, error } = await supabase.from('properties').select('id, street_address, unit')
+      .eq('community_id', cid).is('excluded_at', null).ilike('street_address', `%${q}%`).order('street_address').limit(25);
+    if (error) throw error;
+    res.json({ items: (data || []).map((p) => ({ id: p.id, address: `${p.street_address || ''}${p.unit ? ' #' + p.unit : ''}` })) });
+  } catch (e) { fail(res, e, 'property search'); }
+});
+
+// Names for the ids already in a filter (so a reopened draft shows people and lots, not ids).
+router.post('/filter-labels', json, async (req, res) => {
+  try {
+    const b = req.body || {};
+    const pids = Array.isArray(b.property_ids) ? b.property_ids.slice(0, 500) : [];
+    const cids = Array.isArray(b.contact_ids) ? b.contact_ids.slice(0, 500) : [];
+    const out = { properties: {}, contacts: {} };
+    if (pids.length) {
+      const { data, error } = await supabase.from('properties').select('id, street_address, unit').in('id', pids);
+      if (error) throw error;
+      for (const p of data || []) out.properties[p.id] = `${p.street_address || ''}${p.unit ? ' #' + p.unit : ''}`;
+    }
+    if (cids.length) {
+      const { data, error } = await supabase.from('contacts').select('id, full_name').in('id', cids);
+      if (error) throw error;
+      for (const c of data || []) out.contacts[c.id] = c.full_name || 'Homeowner';
+    }
+    res.json(out);
+  } catch (e) { fail(res, e, 'filter labels'); }
+});
+
+async function previewOf(campaign, { samples = 3 } = {}) {
+  const ledger = await A.buildLedger(supabase, campaign, { managementCompanyId: BEDROCK_MGMT_CO_ID });
+  const hash = P.previewHash(campaign, ledger.rows);
+  const emailRows = ledger.rows.filter((r) => r.channel === 'email');
+  const reasons = P.approvalReasons({ campaign, emailRecipients: emailRows.filter((r) => r.status === 'queued').length });
+  const wording = P.wordingProblems({ subject: campaign.subject_template, html: campaign.body_html_template, text: campaign.body_text_template });
+  const renders = [];
+  for (const comm of ledger.communities.slice(0, samples)) {
+    const sample = emailRows.find((r) => r.community_id === comm.id) || { community_name: comm.name, community_legal_name: comm.legal_name };
+    // eslint-disable-next-line no-await-in-loop
+    const logoUrl = await R.resolveLogoUrl(supabase, comm.logo_storage_path);
+    const out = R.renderFor(campaign, { ...sample, id: null }, comm, { logoUrl, reply_hint: 'Reply to this email to reach the management team.' });
+    renders.push({ community_id: comm.id, community_name: comm.name, subject: out.subject, html: out.html, text: out.text });
+  }
+  return {
+    preview_hash: hash, counts: ledger.counts, cross_check: ledger.cross_check, refused_communities: ledger.refused,
+    approval_required: reasons.length > 0, approval_reasons: reasons.map((r) => ({ code: r, label: P.APPROVAL_REASON_LABELS[r] })),
+    approval_threshold: P.approvalThreshold(), wording_problems: wording,
+    notice: { class: campaign.notice_class, label: P.LABELS[campaign.notice_class],
+      statutory_note: campaign.notice_class === 'essential_statutory'
+        ? 'Email is a courtesy copy. Every owner lot is listed for delivery by the method the law or the governing documents require.' : null },
+    renders,
+    recipients: ledger.rows.map((r) => ({ ...r, reason_label: r.suppression_reason ? P.SUPPRESSION_LABELS[r.suppression_reason] : null })),
+    _rows: ledger.rows,
+  };
+}
+
+// ---------------------------------------------------------------- lists
 router.get('/', async (req, res) => {
   try {
-    const limit = Math.min(parseInt(req.query.limit || '50', 10), 200);
-    const { data, error } = await supabase
-      .from('email_campaigns')
-      .select('id, scope, target_community_id, subject_template, audience, status, total_recipients, delivered_count, failed_count, sent_at, created_by, created_at')
-      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-      .order('created_at', { ascending: false })
-      .limit(limit);
-    if (error) return res.status(500).json({ error: error.message });
-    res.json({ campaigns: data || [] });
-  } catch (err) {
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+    const limit = Math.min(parseInt(req.query.limit || '50', 10) || 50, 200);
+    let q = supabase.from('email_campaigns')
+      .select('id, scope, target_community_id, subject_template, notice_class, channels, audience, status, total_recipients, delivered_count, failed_count, suppressed_count, bounced_count, paper_needed_count, scheduled_for, sent_at, completed_at, created_by, prepared_by_persona, approved_by_name, approved_at, is_template, template_name, template_id, source_type, created_at')
+      .eq('management_company_id', BEDROCK_MGMT_CO_ID).eq('is_template', req.query.templates === '1')
+      .order('created_at', { ascending: false }).limit(limit);
+    if (req.query.status) q = q.eq('status', String(req.query.status));
+    if (req.query.community_id) q = q.eq('target_community_id', String(req.query.community_id));
+    const { data, error } = await q;
+    if (error) throw error;
+    const ids = [...new Set((data || []).map((c) => c.target_community_id).filter(Boolean))];
+    const names = {};
+    if (ids.length) {
+      const r = await supabase.from('communities').select('id, name').in('id', ids);
+      if (r.error) throw r.error;
+      for (const c of r.data || []) names[c.id] = c.name;
+    }
+    res.json({ campaigns: (data || []).map((c) => ({ ...c, community_name: c.target_community_id ? names[c.target_community_id] || null : 'All associations' })) });
+  } catch (e) { fail(res, e, 'list'); }
 });
 
-// ----------------------------------------------------------------------------
-// GET /api/email-campaigns/:id
-// ----------------------------------------------------------------------------
+router.get('/communities', async (req, res) => {
+  try {
+    const LC = require('../lib/community/lifecycle');
+    const rows = await LC.operationalCommunities(supabase);
+    res.json({ communities: rows.map((c) => ({ id: c.id, name: c.name, is_demo: !!c.is_demo,
+      terminating: c.management_status === 'terminating', optional_allowed: LC.evaluate('broadcast_optional', c).allowed }))
+      .sort((a, b) => a.name.localeCompare(b.name)) });
+  } catch (e) { fail(res, e, 'communities'); }
+});
+
+router.get('/filter-options', async (req, res) => {
+  try {
+    if (!req.query.community_id) return res.status(400).json({ error: 'community_id_required' });
+    res.json(await A.filterOptions(supabase, String(req.query.community_id)));
+  } catch (e) { fail(res, e, 'filter options'); }
+});
+
+// ---------------------------------------------------------------- history (Homeowner 360)
+async function history(col, id, res) {
+  const { data, error } = await supabase.from('email_campaign_recipients')
+    .select('id, campaign_id, channel, status, suppression_reason, needs_paper, sent_at, delivered_at, bounced_at, portal_read_at, property_id, email, email_campaigns:campaign_id(subject_template, notice_class, sent_at, published_at, status)')
+    .eq(col, id).order('created_at', { ascending: false }).limit(200);
+  if (error) throw error;
+  res.json({ broadcasts: (data || []).filter((r) => r.email_campaigns).map((r) => ({
+    recipient_id: r.id, campaign_id: r.campaign_id, channel: r.channel, status: r.status,
+    reason: r.suppression_reason ? P.SUPPRESSION_LABELS[r.suppression_reason] : null, needs_paper: r.needs_paper,
+    subject: r.email_campaigns.subject_template, notice_class: r.email_campaigns.notice_class,
+    at: r.delivered_at || r.sent_at || r.email_campaigns.published_at || r.email_campaigns.sent_at, bounced_at: r.bounced_at, read_at: r.portal_read_at,
+    property_id: r.property_id, email: r.email,
+  })) });
+}
+router.get('/history/contact/:id', async (req, res) => { try { await history('contact_id', req.params.id, res); } catch (e) { fail(res, e, 'contact history'); } });
+router.get('/history/property/:id', async (req, res) => { try { await history('property_id', req.params.id, res); } catch (e) { fail(res, e, 'property history'); } });
+
+// ---------------------------------------------------------------- images (body)
+router.post('/images', upload.single('file'), async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    const f = req.file;
+    if (!f) return res.status(400).json({ error: 'file_required' });
+    if (!/^image\/(png|jpe?g|gif|webp)$/.test(f.mimetype)) return res.status(400).json({ error: 'image_type_not_allowed' });
+    if (f.size > 5 * 1024 * 1024) return res.status(400).json({ error: 'image_too_large', max_mb: 5 });
+    const ext = f.mimetype.split('/')[1].replace('jpeg', 'jpg');
+    const path = `broadcasts/images/${crypto.randomUUID()}.${ext}`;
+    const up = await supabase.storage.from('documents').upload(path, f.buffer, { contentType: f.mimetype, upsert: false });
+    if (up.error) throw up.error;
+    const base = require('../lib/portal/public_host').portalLinkBase(req);
+    res.json({ ok: true, url: `${base}/api/broadcast/i/${R.sign({ p: path })}`, storage_path: path });
+  } catch (e) { fail(res, e, 'image upload'); }
+});
+
+// ---------------------------------------------------------------- create / edit
+router.post('/', json, async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    // An employee creates as themselves; an AI teammate prepares through prepareBroadcast() on the server.
+    const b = { ...(req.body || {}) }; delete b.prepared_by_persona; delete b.source_type;
+    const out = await Prep.prepareBroadcast(supabase, b, { userId: u.id, userName: u.name });
+    res.json({ campaign: out.campaign, warnings: out.warnings });
+  } catch (e) { fail(res, e, 'create'); }
+});
+
 router.get('/:id', async (req, res) => {
   try {
-    const { data: campaign, error } = await supabase
-      .from('email_campaigns')
-      .select('*')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (error) return res.status(500).json({ error: error.message });
-    if (!campaign) return res.status(404).json({ error: 'not_found' });
-    // Recipient counts by status (only meaningful after preview/send)
-    const { data: stats } = await supabase
-      .from('email_campaign_recipients')
-      .select('status', { count: 'exact', head: false })
-      .eq('campaign_id', req.params.id);
-    res.json({ campaign, recipient_status_counts: stats || [] });
-  } catch (err) {
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    const sent = ['sending', 'sent', 'partial_failure', 'failed'].includes(c.status) || (c.status === 'cancelled' && c.sent_at);
+    res.json({ campaign: c, outcome: sent ? await S.counts(supabase, c.id) : null, labels: { notice: P.LABELS, reasons: P.SUPPRESSION_LABELS } });
+  } catch (e) { fail(res, e, 'get'); }
 });
 
-// ----------------------------------------------------------------------------
-// POST /api/email-campaigns/:id/preview
-// Resolves recipients (without sending), returns counts by community + a
-// sample rendered email for each of the top 3 communities (or the single
-// one for single-community scope).
-// ----------------------------------------------------------------------------
-router.post('/:id/preview', async (req, res) => {
+router.patch('/:id', json, async (req, res) => {
   try {
-    const { data: campaign } = await supabase
-      .from('email_campaigns')
-      .select('*')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (!campaign) return res.status(404).json({ error: 'not_found' });
-
-    const recipients = await resolveRecipients({
-      scope: campaign.scope,
-      target_community_id: campaign.target_community_id,
-      audience: campaign.audience,
-    });
-    // Aggregate by community
-    const byCommunity = new Map();
-    for (const r of recipients) {
-      const key = r.community_id;
-      if (!byCommunity.has(key)) byCommunity.set(key, {
-        community_id: key,
-        community_name: r.community_name,
-        community_legal_name: r.community_legal_name,
-        recipient_count: 0,
-        by_role: {},
-      });
-      const entry = byCommunity.get(key);
-      entry.recipient_count += 1;
-      entry.by_role[r.recipient_role] = (entry.by_role[r.recipient_role] || 0) + 1;
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (!['draft', 'pending_approval'].includes(c.status)) return res.status(409).json({ error: 'not_editable', status: c.status, detail: 'Only a draft or a broadcast waiting for approval can be edited.' });
+    const merged = { ...c };
+    for (const k of EDITABLE) if (k in (req.body || {})) merged[k] = req.body[k];
+    const row = Prep.draftRow({ ...merged, is_template: c.is_template, source_type: c.source_type, source_id: c.source_id, prepared_by_persona: c.prepared_by_persona }, { userId: c.created_by_user_id, userName: c.created_by });
+    if (!Prep.replyToAllowed(row.reply_to_mailbox)) return res.status(400).json({ error: 'invalid', problems: ['reply_to_not_team_mailbox'] });
+    const patch = {};
+    for (const k of EDITABLE) if (k in row) patch[k] = row[k];
+    Object.assign(patch, { register: row.register, status: 'draft', submitted_at: null, submitted_preview_hash: null, approval_reasons: [] });
+    const { data, error } = await supabase.from('email_campaigns').update(patch).eq('id', c.id).in('status', ['draft', 'pending_approval']).select('*').single();
+    if (error) throw error;
+    if (c.status === 'pending_approval' && c.objective_id) {
+      await require('../lib/team/objectives').advanceObjective(supabase, c.objective_id, { nextAction: 'Edited after submission: waiting for resubmission', actor: 'amanda', note: `edited by ${u.name}` });
     }
-    const communityBreakdown = Array.from(byCommunity.values())
-      .sort((a, b) => b.recipient_count - a.recipient_count);
-
-    // Render sample emails — top 3 communities. async map because we need
-    // to resolve the community logo signed URL per sample.
-    const sampleCount = campaign.scope === 'single_community' ? 1 : Math.min(3, communityBreakdown.length);
-    const samples = await Promise.all(
-      communityBreakdown.slice(0, sampleCount).map(async (c) => {
-        const sampleRecipient = recipients.find(r => r.community_id === c.community_id) || {};
-        const logoUrl = await resolveLogoUrl(sampleRecipient.logo_storage_path);
-        const ctx = {
-          community_name: c.community_name,
-          community_legal_name: c.community_legal_name,
-          first_name: sampleRecipient.first_name || 'there',
-          full_name: sampleRecipient.full_name || '',
-          register: campaign.register || 'operational',
-          brand: sampleRecipient.brand || null,
-          logo_url: logoUrl,
-          signoff_signature: sampleRecipient.signoff_signature || null,
-        };
-        return {
-          community_id: c.community_id,
-          community_name: c.community_name,
-          rendered_subject: substituteTemplate(campaign.subject_template, ctx),
-          rendered_html: wrapInLetterhead(substituteTemplate(campaign.body_html_template, ctx), ctx),
-        };
-      })
-    );
-
-    res.json({
-      total_recipients: recipients.length,
-      community_count: communityBreakdown.length,
-      community_breakdown: communityBreakdown,
-      samples,
-    });
-  } catch (err) {
-    console.error('[email-campaigns] preview failed:', err.message);
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+    res.json({ campaign: data, warnings: P.wordingProblems({ subject: data.subject_template, html: data.body_html_template, text: data.body_text_template }) });
+  } catch (e) { fail(res, e, 'edit'); }
 });
 
-// ----------------------------------------------------------------------------
-// POST /api/email-campaigns/:id/send-test
-// Sends ONE rendered variant (using the first community in scope) to a
-// single test address. Lets the operator preview the actual delivered
-// email before fanning out to everyone.
-// Body: { to_email, sample_community_id? }
-// ----------------------------------------------------------------------------
-router.post('/:id/send-test', express.json(), async (req, res) => {
+router.post('/:id/copy', json, async (req, res) => {
   try {
-    if (!emailConfigured()) return res.status(503).json({ error: 'email_not_configured' });
-    const b = req.body || {};
-    if (!b.to_email) return res.status(400).json({ error: 'to_email_required' });
-    const { data: campaign } = await supabase
-      .from('email_campaigns')
-      .select('*')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (!campaign) return res.status(404).json({ error: 'not_found' });
-
-    // Resolve recipients just to pick the community context for the sample
-    const recipients = await resolveRecipients({
-      scope: campaign.scope,
-      target_community_id: campaign.target_community_id,
-      audience: campaign.audience,
-    });
-    let sampleRecipient = recipients[0] || null;
-    if (b.sample_community_id) {
-      sampleRecipient = recipients.find(r => r.community_id === b.sample_community_id) || sampleRecipient;
-    }
-    if (!sampleRecipient) {
-      return res.status(400).json({ error: 'no_recipients_to_render_against' });
-    }
-    const logoUrl = await resolveLogoUrl(sampleRecipient.logo_storage_path);
-    const ctx = {
-      community_name: sampleRecipient.community_name,
-      community_legal_name: sampleRecipient.community_legal_name,
-      first_name: sampleRecipient.first_name || 'there',
-      full_name: sampleRecipient.full_name || '',
-      register: campaign.register || 'operational',
-      brand: sampleRecipient.brand || null,
-      logo_url: logoUrl,
-      signoff_signature: sampleRecipient.signoff_signature || null,
-    };
-    const subject = '[TEST] ' + substituteTemplate(campaign.subject_template, ctx);
-    const html = wrapInLetterhead(substituteTemplate(campaign.body_html_template, ctx), ctx);
-    const sendResult = await sendEmail({ to: b.to_email, subject, html });
-    if (!sendResult || sendResult.ok === false) {
-      return res.status(500).json({ error: sendResult?.error || 'send_failed' });
-    }
-    res.json({ ok: true, sent_to: b.to_email, rendered_for_community: sampleRecipient.community_name });
-  } catch (err) {
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    const b = {};
+    for (const k of EDITABLE) b[k] = c[k];
+    Object.assign(b, { scheduled_for: null, is_template: req.body && req.body.as_template === true, source_type: 'template_copy', source_id: c.id,
+      attachments: undefined, target_community_id: (req.body && req.body.target_community_id) || c.target_community_id });
+    if (!b.target_community_id && b.scope === 'single_community' && !b.is_template) return res.status(400).json({ error: 'target_community_id_required_for_single_community' });
+    const out = await Prep.prepareBroadcast(supabase, b, { userId: u.id, userName: u.name });
+    if ((c.attachments || []).length) await supabase.from('email_campaigns').update({ attachments: c.attachments }).eq('id', out.campaign.id);
+    res.json({ campaign: out.campaign, warnings: out.warnings });
+  } catch (e) { fail(res, e, 'copy'); }
 });
 
-// ----------------------------------------------------------------------------
-// POST /api/email-campaigns/:id/send
-// Fans out to all recipients, rendering per their community.
-// ----------------------------------------------------------------------------
-router.post('/:id/send', async (req, res) => {
-  try {
-    if (!emailConfigured()) return res.status(503).json({ error: 'email_not_configured' });
-    const { data: campaign } = await supabase
-      .from('email_campaigns')
-      .select('*')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (!campaign) return res.status(404).json({ error: 'not_found' });
-    if (campaign.status !== 'draft') {
-      return res.status(409).json({ error: 'campaign_not_in_draft_status', status: campaign.status });
-    }
-    // Flip to 'sending' before fan-out so accidental double-clicks 409
-    await supabase
-      .from('email_campaigns')
-      .update({ status: 'sending', updated_at: new Date().toISOString() })
-      .eq('id', campaign.id);
-
-    const recipients = await resolveRecipients({
-      scope: campaign.scope,
-      target_community_id: campaign.target_community_id,
-      audience: campaign.audience,
-    });
-
-    // Insert recipient rows in batches so audit trail exists even if send
-    // partially fails. Batch of 500.
-    const recipientRows = recipients.map(r => ({
-      campaign_id: campaign.id,
-      contact_id: r.contact_id,
-      email: r.email,
-      recipient_full_name: r.full_name,
-      recipient_first_name: r.first_name,
-      community_id: r.community_id,
-      community_name: r.community_name,
-      community_legal_name: r.community_legal_name,
-      recipient_role: r.recipient_role,
-      status: 'queued',
-    }));
-    for (let i = 0; i < recipientRows.length; i += 500) {
-      const batch = recipientRows.slice(i, i + 500);
-      const { error } = await supabase.from('email_campaign_recipients').upsert(batch, { onConflict: 'campaign_id,email' });
-      if (error) console.warn('[email-campaigns] recipient batch insert failed:', error.message);
-    }
-
-    // Cache signed logo URLs per community so we don't re-sign once per
-    // recipient. Same logo URL is valid for all recipients at a given
-    // community within the same fan-out window.
-    const logoUrlCache = new Map();
-    async function getLogoFor(storagePath) {
-      if (!storagePath) return null;
-      if (logoUrlCache.has(storagePath)) return logoUrlCache.get(storagePath);
-      const url = await resolveLogoUrl(storagePath);
-      logoUrlCache.set(storagePath, url);
-      return url;
-    }
-
-    // Send loop — small concurrency (5 at a time) to be friendly to Resend
-    let delivered = 0, failed = 0;
-    const CONCURRENCY = 5;
-    let cursor = 0;
-    async function sendOne(r) {
-      const logoUrl = await getLogoFor(r.logo_storage_path);
-      const ctx = {
-        community_name: r.community_name,
-        community_legal_name: r.community_legal_name,
-        first_name: r.first_name || 'there',
-        full_name: r.full_name || '',
-        register: campaign.register || 'operational',
-        brand: r.brand || null,
-        logo_url: logoUrl,
-        signoff_signature: r.signoff_signature || null,
-      };
-      const subject = substituteTemplate(campaign.subject_template, ctx);
-      const html = wrapInLetterhead(substituteTemplate(campaign.body_html_template, ctx), ctx);
-      try {
-        const result = await sendEmail({ to: r.email, subject, html });
-        if (result?.ok) {
-          delivered++;
-          await supabase.from('email_campaign_recipients').update({
-            status: 'sent',
-            sent_at: new Date().toISOString(),
-            rendered_subject: subject,
-            resend_message_id: result.vendor_message_id || null,
-          }).eq('campaign_id', campaign.id).eq('email', r.email);
-        } else {
-          failed++;
-          await supabase.from('email_campaign_recipients').update({
-            status: 'failed',
-            error: result?.error || 'unknown',
-            rendered_subject: subject,
-          }).eq('campaign_id', campaign.id).eq('email', r.email);
-        }
-      } catch (e) {
-        failed++;
-        await supabase.from('email_campaign_recipients').update({
-          status: 'failed',
-          error: e.message,
-        }).eq('campaign_id', campaign.id).eq('email', r.email);
-      }
-    }
-    async function worker() {
-      while (cursor < recipients.length) {
-        const i = cursor++;
-        if (i >= recipients.length) break;
-        await sendOne(recipients[i]);
-      }
-    }
-    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
-
-    const finalStatus = failed === 0 ? 'sent' : (delivered === 0 ? 'failed' : 'partial_failure');
-    await supabase.from('email_campaigns').update({
-      status: finalStatus,
-      sent_at: new Date().toISOString(),
-      total_recipients: recipients.length,
-      delivered_count: delivered,
-      failed_count: failed,
-      updated_at: new Date().toISOString(),
-    }).eq('id', campaign.id);
-
-    res.json({
-      ok: true,
-      total: recipients.length,
-      delivered,
-      failed,
-      status: finalStatus,
-    });
-  } catch (err) {
-    console.error('[email-campaigns] send failed:', err.message);
-    // Mark failed so it can be retried/diagnosed
-    await supabase.from('email_campaigns')
-      .update({ status: 'failed', updated_at: new Date().toISOString() })
-      .eq('id', req.params.id);
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
-});
-
-// ----------------------------------------------------------------------------
-// DELETE /api/email-campaigns/:id
-// ----------------------------------------------------------------------------
 router.delete('/:id', async (req, res) => {
   try {
-    const { data: campaign } = await supabase
-      .from('email_campaigns')
-      .select('id, status')
-      .eq('id', req.params.id)
-      .maybeSingle();
-    if (!campaign) return res.status(404).json({ error: 'not_found' });
-    if (campaign.status === 'sent' || campaign.status === 'sending') {
-      return res.status(409).json({ error: 'cannot_delete_sent_or_in_progress' });
-    }
-    const { error } = await supabase
-      .from('email_campaigns')
-      .delete()
-      .eq('id', req.params.id);
-    if (error) return res.status(500).json({ error: error.message });
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.status !== 'draft' || c.sent_at) return res.status(409).json({ error: 'only_drafts_can_be_deleted', detail: 'Cancel it instead; a broadcast that was submitted keeps its record.' });
+    const { error } = await supabase.from('email_campaigns').delete().eq('id', c.id).eq('status', 'draft');
+    if (error) throw error;
     res.json({ ok: true });
-  } catch (err) {
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+  } catch (e) { fail(res, e, 'delete'); }
 });
 
-// Expose the recipient resolver for reuse (e.g. agenda/meeting-notice blasts)
-// without duplicating the properties→owners/residents→deduped-emails logic.
-router.resolveRecipients = resolveRecipients;
+// ---------------------------------------------------------------- attachments
+router.post('/:id/attachments', upload.single('file'), async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.status !== 'draft') return res.status(409).json({ error: 'not_editable' });
+    const f = req.file;
+    if (!f) return res.status(400).json({ error: 'file_required' });
+    if (!/^(application\/pdf|image\/(png|jpe?g)|application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet))$/.test(f.mimetype)) return res.status(400).json({ error: 'attachment_type_not_allowed', allowed: 'PDF, PNG, JPG, DOCX, XLSX' });
+    if ((c.attachments || []).length >= 5) return res.status(400).json({ error: 'too_many_attachments', max: 5 });
+    const safe = String(f.originalname || 'attachment').replace(/[^A-Za-z0-9._ -]/g, '_').slice(0, 120);
+    const path = `broadcasts/${c.id}/${crypto.randomUUID()}-${safe}`;
+    const up = await supabase.storage.from('documents').upload(path, f.buffer, { contentType: f.mimetype, upsert: false });
+    if (up.error) throw up.error;
+    const attachments = [...(c.attachments || []), { storage_path: path, filename: safe, mime: f.mimetype, size_bytes: f.size }];
+    const { error } = await supabase.from('email_campaigns').update({ attachments }).eq('id', c.id).eq('status', 'draft');
+    if (error) throw error;
+    res.json({ ok: true, attachments });
+  } catch (e) { fail(res, e, 'attachment upload'); }
+});
+router.delete('/:id/attachments/:idx', async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.status !== 'draft') return res.status(409).json({ error: 'not_editable' });
+    const i = Number(req.params.idx);
+    const list = [...(c.attachments || [])];
+    if (!Number.isInteger(i) || !list[i]) return res.status(404).json({ error: 'not_found' });
+    list.splice(i, 1);
+    const { error } = await supabase.from('email_campaigns').update({ attachments: list }).eq('id', c.id).eq('status', 'draft');
+    if (error) throw error;
+    res.json({ ok: true, attachments: list });
+  } catch (e) { fail(res, e, 'attachment delete'); }
+});
+
+// ---------------------------------------------------------------- preview
+router.post('/:id/preview', json, async (req, res) => {
+  try {
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.is_template) return res.status(409).json({ error: 'template', detail: 'Copy the template into a new broadcast to preview recipients.' });
+    const p = await previewOf(c);
+    const page = Math.max(0, parseInt(req.query.offset || '0', 10) || 0);
+    const size = Math.min(parseInt(req.query.limit || '2000', 10) || 2000, 5000);
+    const { _rows, recipients, ...rest } = p;
+    res.json({ ...rest, recipients: recipients.slice(page, page + size), recipients_total: recipients.length });
+  } catch (e) { fail(res, e, 'preview'); }
+});
+
+// ---------------------------------------------------------------- ledger after release
+router.get('/:id/recipients', async (req, res) => {
+  try {
+    let q = supabase.from('email_campaign_recipients')
+      .select('id, channel, contact_id, property_id, email, recipient_full_name, recipient_role, community_name, status, suppression_reason, needs_paper, sent_at, delivered_at, bounced_at, bounce_type, complained_at, portal_read_at, error')
+      .eq('campaign_id', req.params.id).order('recipient_full_name', { ascending: true, nullsFirst: false })
+      .range(Math.max(0, Number(req.query.offset) || 0), Math.max(0, Number(req.query.offset) || 0) + Math.min(Number(req.query.limit) || 500, 1000) - 1); // paginate-ok: one UI page
+    if (req.query.status) q = q.eq('status', String(req.query.status));
+    if (req.query.reason) q = q.eq('suppression_reason', String(req.query.reason));
+    if (req.query.channel) q = q.eq('channel', String(req.query.channel));
+    if (req.query.needs_paper === '1') q = q.eq('needs_paper', true);
+    const { data, error } = await q;
+    if (error) throw error;
+    res.json({ recipients: (data || []).map((r) => ({ ...r, reason_label: r.suppression_reason ? P.SUPPRESSION_LABELS[r.suppression_reason] : null })) });
+  } catch (e) { fail(res, e, 'recipients'); }
+});
+
+router.get('/:id/recipients.csv', async (req, res) => {
+  try {
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    let rows;
+    if (['draft', 'pending_approval', 'approved', 'scheduled'].includes(c.status)) rows = (await previewOf(c, { samples: 0 }))._rows;
+    else {
+      rows = await fetchAllQuery(() => {
+        let q = supabase.from('email_campaign_recipients').select('channel, contact_id, property_id, email, recipient_full_name, recipient_role, community_name, status, suppression_reason, needs_paper, sent_at, delivered_at, bounced_at').eq('campaign_id', c.id);
+        if (req.query.needs_paper === '1') q = q.eq('needs_paper', true);
+        return q;
+      }, { orderBy: 'id' });
+    }
+    if (req.query.needs_paper === '1') rows = rows.filter((r) => r.needs_paper);
+    // Mailing addresses for the paper list (contacts.mailing_address, never the lot address).
+    const addr = {};
+    const ids = [...new Set(rows.map((r) => r.contact_id).filter(Boolean))];
+    for (let i = 0; i < ids.length; i += 300) {
+      // eslint-disable-next-line no-await-in-loop
+      const r = await supabase.from('contacts').select('id, mailing_address').in('id', ids.slice(i, i + 300));
+      if (r.error) throw r.error;
+      for (const x of r.data || []) addr[x.id] = x.mailing_address;
+    }
+    const lots = {};
+    const pids = [...new Set(rows.map((r) => r.property_id).filter(Boolean))];
+    for (let i = 0; i < pids.length; i += 300) {
+      // eslint-disable-next-line no-await-in-loop
+      const r = await supabase.from('properties').select('id, street_address').in('id', pids.slice(i, i + 300));
+      if (r.error) throw r.error;
+      for (const x of r.data || []) lots[x.id] = x.street_address;
+    }
+    const cell = (v) => { let s = v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v); if (/^[=+\-@]/.test(s)) s = `'${s}`; return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+    const head = ['name', 'role', 'community', 'lot_address', 'mailing_address', 'channel', 'email', 'status', 'reason', 'needs_paper', 'sent_at', 'delivered_at', 'bounced_at'];
+    const lines = [head.join(',')].concat(rows.map((r) => [r.recipient_full_name, r.recipient_role, r.community_name, lots[r.property_id], addr[r.contact_id], r.channel, r.email, r.status,
+      r.suppression_reason ? P.SUPPRESSION_LABELS[r.suppression_reason] : '', r.needs_paper ? 'yes' : '', r.sent_at, r.delivered_at, r.bounced_at].map(cell).join(',')));
+    res.set('Content-Type', 'text/csv; charset=utf-8');
+    res.set('Content-Disposition', `attachment; filename="broadcast-${c.id.slice(0, 8)}${req.query.needs_paper === '1' ? '-needs-paper' : ''}.csv"`);
+    res.send(lines.join('\n'));
+  } catch (e) { fail(res, e, 'export'); }
+});
+
+// ---------------------------------------------------------------- test send
+router.post('/:id/send-test', json, async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    const to = String((req.body || {}).to_email || u.email).trim().toLowerCase();
+    // A test goes only to the signed-in employee or a Resend test address: never to a homeowner.
+    if (to !== u.email && !require('../lib/demo/outbound_guard').resendTestRecipient(to)) {
+      return res.status(403).json({ error: 'test_recipient_not_allowed', detail: 'A test send goes to your own address or a Resend test address.' });
+    }
+    const ledger = await A.scopeCommunities(supabase, c);
+    const comm = ledger.communities[0];
+    if (!comm) return res.status(409).json({ error: 'community_not_operational', detail: (ledger.refused[0] || {}).reason || 'No community in scope.' });
+    const out = R.renderFor(c, { community_name: comm.name, community_legal_name: comm.legal_name, recipient_first_name: (u.name || '').split(/\s+/)[0] }, comm,
+      { logoUrl: await R.resolveLogoUrl(supabase, comm.logo_storage_path), reply_hint: 'Reply to this email to reach the management team.' });
+    const r = await require('../lib/notifications/email').sendEmail({ to, subject: `[TEST] ${out.subject}`, html: out.html, text: out.text,
+      tags: [{ name: 'module', value: 'broadcast_test' }] });
+    if (!r || !r.ok) return res.status(502).json({ error: r && r.suppressed ? 'suppressed_demo' : 'send_failed', detail: r && (r.error || r.reason) });
+    res.json({ ok: true, sent_to: to, rendered_for_community: comm.name, vendor_message_id: r.vendor_message_id });
+  } catch (e) { fail(res, e, 'send test'); }
+});
+
+// ---------------------------------------------------------------- submit
+function dueOf(c) { return c.scheduled_for || new Date(Date.now() + 24 * 3600000).toISOString(); }
+router.post('/:id/submit', json, async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.is_template) return res.status(409).json({ error: 'template' });
+    if (c.status !== 'draft') return res.status(409).json({ error: 'not_a_draft', status: c.status });
+    const b = req.body || {};
+    // The schedule is part of what was previewed (set it with PATCH before the preview).
+    if (c.scheduled_for && Date.parse(c.scheduled_for) < Date.now() - 60000) return res.status(400).json({ error: 'scheduled_for_in_past' });
+    const p = await previewOf(c, { samples: 0 });
+    if (!b.preview_hash || b.preview_hash !== p.preview_hash) return res.status(409).json({ error: 'preview_changed', detail: 'The recipients or content changed since the preview. Preview again.', preview_hash: p.preview_hash });
+    if (!p.cross_check.ok) return res.status(409).json({ error: 'roster_cross_check_failed', cross_check: p.cross_check });
+    if (p.wording_problems.length) return res.status(409).json({ error: 'wording', problems: p.wording_problems });
+    if (!p.counts.email.will_send && !p.counts.portal.lots && !p.counts.needs_paper) return res.status(409).json({ error: 'no_recipients' });
+    const reasons = p.approval_reasons.map((r) => r.code);
+    if (reasons.length) {
+      const O = require('../lib/team/objectives');
+      const obj = c.objective_id ? null : await O.openObjective(supabase, {
+        communityId: c.target_community_id || null, title: `Broadcast awaiting Ed's approval: ${String(c.subject_template).slice(0, 90)}`,
+        goal: `Approve or return the broadcast "${String(c.subject_template).slice(0, 120)}" (${p.counts.email.will_send} emails, ${p.counts.portal.lots} portal lots, ${p.counts.needs_paper} needing the mailed notice). Prepared by ${c.prepared_by_persona || u.name}.`,
+        objectiveType: 'other', ownerPersona: 'amanda', nextAction: 'Owner approval in Communications, Broadcasts', nextActionDue: dueOf(c),
+      });
+      const { error } = await supabase.from('email_campaigns').update({ status: 'pending_approval', approval_required: true, approval_reasons: reasons,
+        submitted_at: new Date().toISOString(), submitted_preview_hash: p.preview_hash, ...(obj ? { objective_id: obj.id } : {}) }).eq('id', c.id).eq('status', 'draft');
+      if (error) throw error;
+      await audit(c, u, 'broadcast_submitted', `Submitted for the owner's approval: ${reasons.join(', ')}`, { new_value: { preview_hash: p.preview_hash, counts: p.counts.email } });
+      return res.json({ ok: true, status: 'pending_approval', approval_reasons: p.approval_reasons });
+    }
+    // A targeted, staff-prepared, non-statutory send under the threshold: the preparer releases it.
+    const sched = c.scheduled_for && Date.parse(c.scheduled_for) > Date.now() + 60000;
+    const { data: upd, error } = await supabase.from('email_campaigns').update({ status: sched ? 'scheduled' : 'approved', approval_required: false, approval_reasons: [],
+      submitted_at: new Date().toISOString(), submitted_preview_hash: p.preview_hash, approved_at: new Date().toISOString(), approved_by_user_id: u.id,
+      approved_by_name: u.name, approved_preview_hash: p.preview_hash }).eq('id', c.id).eq('status', 'draft').select('*').single();
+    if (error) throw error;
+    await audit(c, u, 'broadcast_released_by_preparer', 'Targeted staff broadcast under the approval threshold', { new_value: { preview_hash: p.preview_hash, counts: p.counts.email } });
+    if (sched) S.arm(upd); else setImmediate(() => S.release(c.id).catch((e) => console.error(`[broadcast] release ${c.id}: ${e.message}`)));
+    res.json({ ok: true, status: upd.status, scheduled_for: upd.scheduled_for });
+  } catch (e) { fail(res, e, 'submit'); }
+});
+
+// ---------------------------------------------------------------- owner approval
+router.post('/:id/approve', json, async (req, res) => {
+  try {
+    const o = await owner(req, res); if (!o) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.status !== 'pending_approval') return res.status(409).json({ error: 'not_pending_approval', status: c.status });
+    const p = await previewOf(c, { samples: 0 });
+    const b = req.body || {};
+    if (!b.preview_hash || b.preview_hash !== p.preview_hash) return res.status(409).json({ error: 'preview_changed', detail: 'The recipients or content changed since your preview. Preview again before approving.', preview_hash: p.preview_hash });
+    if (!p.cross_check.ok) return res.status(409).json({ error: 'roster_cross_check_failed', cross_check: p.cross_check });
+    if (p.wording_problems.length) return res.status(409).json({ error: 'wording', problems: p.wording_problems });
+    const sched = c.scheduled_for && Date.parse(c.scheduled_for) > Date.now() + 60000;
+    const { data: upd, error } = await supabase.from('email_campaigns').update({ status: sched ? 'scheduled' : 'approved', approved_at: new Date().toISOString(),
+      approved_by_user_id: o.id, approved_by_name: o.name, approved_preview_hash: p.preview_hash }).eq('id', c.id).eq('status', 'pending_approval').select('*').single();
+    if (error) throw error;
+    await audit(c, o, 'broadcast_approved', `Owner approved ${p.counts.email.will_send} emails, ${p.counts.portal.lots} portal lots${sched ? `, release ${c.scheduled_for}` : ', release now'}`, { new_value: { preview_hash: p.preview_hash } });
+    if (c.objective_id) await require('../lib/team/objectives').advanceObjective(supabase, c.objective_id, { nextAction: sched ? `Scheduled release ${new Date(c.scheduled_for).toLocaleString('en-US', { timeZone: 'America/Chicago' })} Central` : 'Releasing now', actor: 'amanda', note: `approved by ${o.name}` });
+    if (sched) S.arm(upd); else setImmediate(() => S.release(c.id).catch((e) => console.error(`[broadcast] release ${c.id}: ${e.message}`)));
+    res.json({ ok: true, status: upd.status, scheduled_for: upd.scheduled_for });
+  } catch (e) { fail(res, e, 'approve'); }
+});
+
+router.post('/:id/return', json, async (req, res) => {
+  try {
+    const o = await owner(req, res); if (!o) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (c.status !== 'pending_approval') return res.status(409).json({ error: 'not_pending_approval', status: c.status });
+    const note = String((req.body || {}).note || '').trim();
+    if (!note) return res.status(400).json({ error: 'note_required' });
+    const { error } = await supabase.from('email_campaigns').update({ status: 'draft', submitted_at: null, submitted_preview_hash: null,
+      notes: `${c.notes ? c.notes + '\n' : ''}[${new Date().toISOString()}] Returned by ${o.name}: ${note.slice(0, 1000)}` }).eq('id', c.id).eq('status', 'pending_approval');
+    if (error) throw error;
+    await audit(c, o, 'broadcast_returned', note);
+    if (c.objective_id) await require('../lib/team/objectives').advanceObjective(supabase, c.objective_id, { nextAction: `Returned for changes: ${note.slice(0, 200)}`, actor: 'amanda' });
+    res.json({ ok: true, status: 'draft' });
+  } catch (e) { fail(res, e, 'return'); }
+});
+
+router.post('/:id/cancel', json, async (req, res) => {
+  try {
+    const u = await staff(req, res); if (!u) return;
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    if (!['draft', 'pending_approval', 'approved', 'scheduled'].includes(c.status)) return res.status(409).json({ error: 'not_cancellable', status: c.status, detail: 'A broadcast that is sending or sent cannot be cancelled.' });
+    // Cancelling an owner-approved broadcast is the owner's (or the preparer's own targeted send).
+    if (['approved', 'scheduled'].includes(c.status) && c.approval_required) { const o = await owner(req, res); if (!o) return; }
+    const reason = String((req.body || {}).reason || '').trim() || 'Cancelled';
+    const { error } = await supabase.from('email_campaigns').update({ status: 'cancelled', cancelled_reason: reason.slice(0, 500) }).eq('id', c.id).in('status', ['draft', 'pending_approval', 'approved', 'scheduled']);
+    if (error) throw error;
+    require('../lib/email/delivery_window').disarm(`campaign:${c.id}`);
+    await audit(c, u, 'broadcast_cancelled', reason);
+    if (c.objective_id) await require('../lib/team/objectives').closeObjective(supabase, c.objective_id, { reason: `Broadcast cancelled: ${reason}`, actor: 'amanda' });
+    res.json({ ok: true, status: 'cancelled' });
+  } catch (e) { fail(res, e, 'cancel'); }
+});
+
 module.exports = router;
+module.exports.previewOf = previewOf;

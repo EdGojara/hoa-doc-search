@@ -999,6 +999,19 @@ const MODULES = [
     buildLink: (ctx) => `/portal/meetings`,
   },
   {
+    // Broadcast portal announcements (Ed 2026-12-04, migration 660). Shown only
+    // where it is configured (portal_module_config.announcements) or in demo
+    // mode, so real communities see no "coming soon" tile until it is turned on.
+    key: 'announcements',
+    visibleIf: (ctx) => !!ctx.demo || !!((ctx.community.portal_module_config || {}).announcements),
+    title: 'Announcements',
+    description: 'News and notices from your association and its management team.',
+    icon: '📣',
+    section: 'community',
+    cta: 'View announcements',
+    buildLink: (ctx) => `/portal/announcements`,
+  },
+  {
     key: 'contacts',
     title: 'Local Contacts',
     description: 'Sheriff, utilities, trash schedule, TV/internet — quick-dial numbers for your community.',
@@ -1385,6 +1398,7 @@ function defaultDemoModuleConfig(slug) {
     meetings:         { status: 'live' },  // demo mode: 2 upcoming + 5 past meeting minutes
     map:              { status: 'live' },  // demo mode: map renders mock amenities
     contacts:         { status: 'live' },  // demo mode: loads from community_contacts table (seeded for Waterview)
+    announcements:    { status: 'live' },  // demo mode: a sample announcement (broadcast portal channel)
   };
 }
 
