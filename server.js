@@ -582,6 +582,7 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/portal\/messages\/[^/]+(\/reply)?$/, // GET thread / POST reply (portal scope)
   /^\/api\/portal\/arc$/,                      // GET my architectural requests (owner-like + scoped lot)
   /^\/api\/portal\/arc\/submit$/,              // POST architectural request (owner-like + scoped lot)
+  /^\/api\/portal\/arc\/[0-9a-f-]{36}\/letter$/, // GET the decision letter for one of my applications (owner-like + scoped lot + tenure)
   /^\/api\/portal\/acc-reviews$/,              // GET committee member's queue (portal user, seat checked inside)
   /^\/api\/portal\/acc-reviews\/[^/]+(\/vote)?$/, // GET application / POST vote (seat checked inside)
   /^\/api\/portal\/community-calendar$/,       // GET events + meetings + clubhouse taken dates (owner-like + scoped lot)
