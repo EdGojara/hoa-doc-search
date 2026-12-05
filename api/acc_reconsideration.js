@@ -295,6 +295,11 @@ module.exports = function accReconsiderationRouter(deps) {
         source: 'forward', status: 'sent', sent_at: new Date().toISOString(), sent_by_user_id: actor.id, ai_drafted: !!rec.reviewed_letter_body });
       if (error) { console.warn('[acc-reconsideration] timeline log failed:', error.message); warnings.push('The homeowner timeline entry was not saved.'); }
     }
+    // Dual rail (Ed 2026-12-04): the revised decision also appears on the application's portal thread.
+    if (out.email.sent && out.composed) {
+      require('../lib/acc/case_thread').postCaseCorrespondenceSoon(supabase, { decisionId: dec.id, dec: { ...dec, property_id: dec.property_id || propertyId || null }, kind: 'reconsideration', text: out.composed.text,
+        emailMessageId: out.email.message_id || null, attachments: letterPath ? [{ storage_path: letterPath, filename: 'Revised decision letter.pdf', mime: 'application/pdf' }] : [] });
+    }
     if (out.email.sent) {
       const { error } = await supabase.from('email_messages').insert({ mailbox: graph.ANNIE_MAILBOX, direction: 'outbound', sender_email: graph.ANNIE_MAILBOX, sender_name: 'Annie Reeves (Bedrock AI)', recipients: [toEmail], subject: out.composed.subject, body_preview: out.composed.text.slice(0, 400), body_full: out.composed.text,
         classification: 'outbound_reply', classification_confidence: 'high', persona: 'annie', ai_summary: `Annie sent the revised ACC decision (${outcome.replace(/_/g, ' ')}) for ${dec.homeowner_address || ''}`.trim(), resolved_property_id: propertyId, community_id: dec.community_id || null,

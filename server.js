@@ -3262,10 +3262,13 @@ app.post('/acc-review/decisions/:id/reply', express.json({ limit: '256kb' }), as
         }
       }
     } catch (e) { console.warn('[acc-review reply] in-thread reply unavailable (sent as a new message):', e.message); threaded = null; }
-    if (threaded) return res.json({ ok: true, to, subject: null, in_thread: true, receipt_id: threaded.receipt_id, already_sent: !!threaded.existing });
+    // Dual rail (Ed 2026-12-04): Annie's reply also appears on the application's portal thread.
+    const _accPostReply = (mid) => require('./lib/acc/case_thread').postCaseCorrespondenceSoon(supabase, { decisionId: d.id, dec: d, kind: 'reply', text: body, emailMessageId: mid || null });
+    if (threaded) { if (!threaded.existing) _accPostReply(threaded.internet_message_id); return res.json({ ok: true, to, subject: null, in_thread: true, receipt_id: threaded.receipt_id, already_sent: !!threaded.existing }); }
     const { buildAnnieEmail } = require('./lib/email/annie_signature');
     const built = buildAnnieEmail(body, d.community_name);
-    await graph.sendAs({ from: graph.ANNIE_MAILBOX, to, subject, html: built.html, attachments: built.attachments || [], accDecisionId: d.id });
+    const _accSent = await graph.sendAs({ from: graph.ANNIE_MAILBOX, to, subject, html: built.html, attachments: built.attachments || [], accDecisionId: d.id });
+    if (!_accSent || !_accSent.suppressed || /demo/.test(String(_accSent.reason || ''))) _accPostReply(_accSent && _accSent.internetMessageId);
     // Log it so the reply shows on the team board like any other outbound.
     try {
       await supabase.from('email_messages').insert({
@@ -3822,6 +3825,16 @@ async function _accFinalizeHandler(req, res) {
       } catch (e) { console.warn('[acc-finalize] portal sync-back failed:', e.message); }
     }
 
+    // Dual rail (Ed 2026-12-04): the information request or decision letter also appears on the
+    // application's portal thread; the final letter is attached from the case's own file.
+    if (emailResult && emailResult.sent && composed) {
+      require('./lib/acc/case_thread').postCaseCorrespondenceSoon(supabase, {
+        decisionId: id, dec: { ...dec, property_id: dec.property_id || propertyId || null }, kind: isFinal ? 'decision' : 'information_request',
+        text: composed.text, emailMessageId: emailResult.message_id || null,
+        attachments: isFinal ? [{ storage_path: letterStoragePath, filename: 'Decision letter.pdf', mime: 'application/pdf' }] : [],
+      });
+    }
+
     if (isFinal) {
       // Mailing history on the homeowner timeline. community_id is NOT NULL on
       // interactions, so only log when we can scope it.
@@ -4000,6 +4013,9 @@ function _accWithAppealNotice(text) {
 // ANNIE ISSUES HER OWN ROUTINE DECISIONS (Ed 2026-11-18, lib/acc/annie_issue):
 // the same finalize path, with Annie as the issuer. Registered once at boot.
 const _ACC_ANNIE_ISSUER = { id: null, agent: 'annie', email: require('./lib/email/graph_send').ANNIE_MAILBOX, full_name: 'Annie (Bedrock ACC)', is_active: true };
+// Homeowner replies on an application's portal thread reach the case (documents join it,
+// Annie re-reviews). Registers once the shared messaging layer is present (lib/comms/threads).
+try { require('./lib/acc/case_thread').registerAccThreadHook(); } catch (e) { console.warn('[acc thread] reply hook not registered:', e.message); }
 require('./lib/acc/annie_issue').registerIssuer(async (id, body) => {
   const out = { status: 200, json: null };
   const res = { status(c) { out.status = c; return this; }, json(j) { out.json = j; return this; } };
