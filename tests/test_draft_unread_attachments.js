@@ -31,7 +31,7 @@ t('skipped files and a text-only retry both count as unread; the retry tells the
 });
 
 t('an unread file holds the draft for a person and names the file in the warning', () => {
-  assert.match(src, /careful: careful \|\| hardFlag \|\| attachUnread\.length > 0, attachments_unread: attachUnread/);
+  assert.match(src, /careful: careful \|\| hardFlag \|\| attachUnread\.length > 0 \|\| deniesFiles, attachments_unread: attachUnread/);
   assert.match(src, /Not read by the drafter: \$\{attachUnread\.join\(', '\)\}/);
   assert.match(policy, /draft\.careful\) fail\('draft_careful'\)/);
 });
@@ -40,5 +40,48 @@ t('attachments that could not be loaded at all are unread too', () => {
   assert.match(src, /if \(email\.has_attachments\) attachUnread\.push\('the attachments on this message \(they could not be loaded\)'\)/);
 });
 
-console.log(failures ? `\n${failures} failed` : '\nall unread-attachment checks passed');
-process.exit(failures ? 1 : 0);
+// Ed 2026-12-05 portal test: a portal reply with a PDF drew "I don't see a file attached to this message ...
+// Nothing came through on this one". Portal files now reach the drafter, and a draft that denies files is held.
+t('a draft that says no file came through is recognized (the live sentence, and common variants)', () => {
+  const live = "Hi Test,\n\nI don't see a file attached to this message, so I'm not able to confirm I can read it yet. Nothing came through on this one, if you resend it with the attachment included, I'll check it.";
+  for (const s of [live, 'It looks like the plan didn’t come through.', 'No attachment was included with your note.', 'I think you forgot to attach it.', 'Could you resend it with the attachment?', 'The PDF did not come through on our end.'])
+    assert.ok(D.saysNoAttachment(s), s);
+  for (const s of ['Thanks, I have your fence plan and the team will review it.', 'I can see the PDF you attached. The fence is 6 feet.', 'Please attach the survey when you apply.', 'Nothing else is needed from you right now.', ''])
+    assert.ok(!D.saysNoAttachment(s), s);
+});
+
+t('a draft denying files on a message that has them is held and says why', () => {
+  assert.match(src, /const deniesFiles = \(email\.has_attachments \|\| attachNamed\.length > 0 \|\| attachUnread\.length > 0\) && saysNoAttachment\(body\);/);
+  assert.match(src, /careful: careful \|\| hardFlag \|\| attachUnread\.length > 0 \|\| deniesFiles/);
+  assert.match(D.unreadNote(['a.pdf']), /do not say that nothing was attached/);
+});
+
+t('a portal message (no Graph copy) reads its stored files through the shared builder', () => {
+  assert.match(src, /if \(x\.portal_message_id\) \{/);
+  assert.match(src, /from\('messages'\)\.select\('attachments_jsonb'\)\.eq\('id', x\.portal_message_id\)/);
+  assert.match(src, /require\('\.\.\/comms\/portal_files'\)\.fileBlocks\(supabase, files\)/);
+  assert.match(ga, /return blocksFromFiles\(flat\.map\(/, 'Graph email uses the same builder');
+});
+
+(async () => {
+  const PF = require('../lib/comms/portal_files');
+  const pdf = Buffer.from('%PDF-1.4 test');
+  const sb = { storage: { from: () => ({ download: async (p) => (p.includes('missing') ? { data: null, error: { message: 'not found' } } : { data: { arrayBuffer: async () => pdf }, error: null }) }) } };
+  const r = await PF.fileBlocks(sb, [
+    { storage_path: 'portal-messages/t/m/1_plan.pdf', filename: 'plan.pdf', mime: 'application/pdf', size_bytes: pdf.length },
+    { storage_path: 'portal-messages/t/m/2_missing.pdf', filename: 'gone.pdf', mime: 'application/pdf', size_bytes: 10 },
+    { storage_path: 'portal-messages/t/m/3_photo.png', filename: 'yard.png', mime: 'image/png', size_bytes: pdf.length + 1 },
+  ]);
+  t('stored portal files become document/photo blocks; one that cannot be downloaded is named as not read', () => {
+    assert.strictEqual(r.blocks.length, 2);
+    assert.strictEqual(r.blocks[0].type, 'document'); assert.strictEqual(r.blocks[0].source.data, pdf.toString('base64'));
+    assert.strictEqual(r.blocks[1].type, 'image'); assert.strictEqual(r.blocks[1].source.media_type, 'image/png');
+    assert.deepStrictEqual(r.named, ['plan.pdf (PDF)', 'yard.png (photo)']);
+    assert.deepStrictEqual(r.skipped, ["gone.pdf (couldn't download)"]);
+    assert.match(r.summary, /READ/);
+  });
+  const none = await PF.fileBlocks(sb, []);
+  t('no stored files: nothing to show', () => { assert.strictEqual(none.blocks.length, 0); assert.strictEqual(none.summary, ''); });
+  console.log(failures ? `\n${failures} failed` : '\nall unread-attachment checks passed');
+  process.exit(failures ? 1 : 0);
+})();
