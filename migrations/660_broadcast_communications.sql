@@ -67,15 +67,14 @@ ALTER TABLE email_campaigns
   ADD COLUMN IF NOT EXISTS complained_count       INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS paper_needed_count     INTEGER NOT NULL DEFAULT 0;
 
--- Replace the inline CHECKs on status and scope (Postgres's automatic names
--- from migration 185).
+-- Replace the inline CHECK on status (Postgres's automatic name from migration 185).
+-- The scope CHECK from 185 already allows exactly ('single_community','all_communities'),
+-- so it is left untouched (re-adding it unchanged failed verify, attempt 958b306e, 2026-12-05).
 ALTER TABLE email_campaigns DROP CONSTRAINT IF EXISTS email_campaigns_status_check;
-ALTER TABLE email_campaigns DROP CONSTRAINT IF EXISTS email_campaigns_scope_check;
 
 ALTER TABLE email_campaigns
   ADD CONSTRAINT email_campaigns_status_check CHECK (status IN (
     'draft','pending_approval','approved','scheduled','sending','sent','partial_failure','failed','cancelled')),
-  ADD CONSTRAINT email_campaigns_scope_check CHECK (scope IN ('single_community','all_communities')),
   ADD CONSTRAINT email_campaigns_notice_class_check CHECK (notice_class IN ('essential_statutory','essential_association','optional')),
   ADD CONSTRAINT email_campaigns_channels_check CHECK (
     cardinality(channels) BETWEEN 1 AND 2 AND channels <@ ARRAY['email','portal']::text[]),
