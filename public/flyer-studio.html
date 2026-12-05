@@ -105,13 +105,13 @@
       <!-- Email panel -->
       <div class="card" id="emailCard" style="display:none;">
         <strong style="color:var(--navy);">Email this flyer</strong>
-        <div class="warn">Staff-only test send is on. Sending to owners/residents is turned off until go-live — ask to enable it.</div>
+        <div class="warn">Staff test sends go out now. For owners or residents, this prepares a broadcast in Communications, Broadcasts, where you review the recipients and submit it for approval.</div>
         <label>Audience</label>
         <select id="audience">
           <option value="staff">Staff only (test)</option>
-          <option value="owners_and_residents" disabled>Owners &amp; residents (disabled)</option>
-          <option value="owners_only" disabled>Owners only (disabled)</option>
-          <option value="residents_only" disabled>Residents only (disabled)</option>
+          <option value="owners_only">Owners (prepare a broadcast)</option>
+          <option value="owners_and_residents">Owners and residents (prepare a broadcast)</option>
+          <option value="residents_only">Residents only (prepare a broadcast)</option>
         </select>
         <label>Subject</label><input id="mailSubject" placeholder="You're invited: Back to School Bash!">
         <label>Message (appears above the flyer)</label>
@@ -282,12 +282,13 @@ async function download(kind,btn){
 async function sendEmail(btn){
   if(!curIssue){ alert('Create the flyer first.'); return; }
   const audience=$('audience').value;
-  if(!confirm('Send this flyer test to all staff now?')) return;
+  if(audience==='staff'){ if(!confirm('Send this flyer test to all staff now?')) return; }
   btn.disabled=true; const t=btn.textContent; btn.textContent='Sending…';
   try{
     const r=await af('/api/newsletters/issues/'+curIssue.id+'/send-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({audience,subject:$('mailSubject').value,verbiage:$('mailVerbiage').value})});
     const j=await r.json(); if(!r.ok) throw new Error(j.detail||j.error||'failed');
     const box=$('sendResult'); box.classList.remove('hidden');
+    if(j.prepared){ box.innerHTML='<strong>Prepared as a broadcast.</strong> <a href="'+j.url+'" target="_blank" rel="noopener">Review the recipients and submit it for approval</a>.'; return; }
     box.innerHTML='<strong>Sent.</strong> '+j.sent+' of '+j.recipients+' staff recipient(s)'+(j.failed?(' · '+j.failed+' failed'):'')+'. Check your inbox — the flyer is embedded and attached as a PDF.';
   }catch(e){ alert('Could not send: '+e.message); }
   finally{ btn.disabled=false; btn.textContent=t; }

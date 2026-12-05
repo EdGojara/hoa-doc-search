@@ -138,7 +138,9 @@ const run = (o = {}) => { const db = o.db || fakeDb(); const d = o.deps || deps(
     assert.ok(/out_of_role/.test(r.reasons[0]));
     assert.strictEqual(CA.inRole('tessa', { classification: 'vendor_general', subject: 'Invoice', body: 'Here is the invoice', draft: 'Thanks' }).ok, false);
     assert.strictEqual(CA.inRole('tessa', { classification: 'vendor_general', subject: 'Meeting', body: 'Can we schedule a call next week?', draft: '' }).ok, true);
-    assert.strictEqual(CA.inRole('claire', { classification: 'homeowner_request' }).ok, false);
+    assert.strictEqual(CA.inRole('claire', { classification: 'homeowner_request' }).ok, true);   // Ed 2026-12-04, migration 658
+    assert.strictEqual(CA.inRole('claire', { classification: 'violation_report' }).ok, false);
+    assert.strictEqual(CA.inRole('miranda', { classification: 'homeowner_request' }).ok, false);
     const legal = await run({ inbound: { classification: 'legal_privileged' } });
     assert.strictEqual(legal.r.action, 'review');
   });
@@ -198,7 +200,7 @@ const run = (o = {}) => { const db = o.db || fakeDb(); const d = o.deps || deps(
     assert.ok(m, 'enum in migration');
     assert.deepStrictEqual(m[1].split(',').map((s) => s.trim().replace(/'/g, '')), [...P.PROVENANCE]);
     for (const [persona, role] of Object.entries(CA.ROLES)) {
-      const row = new RegExp(`\\('${persona}', '[^]*?',\\s*'(\\{[^']+\\})'\\)`).exec(sql);
+      const row = new RegExp(`\\('${persona}', '[^]*?',\\s*'(\\{[^']+\\})'\\)`).exec(`${sql}\n${fs.readFileSync(path.join(__dirname, '..', 'migrations', '658_two_way_homeowner_messaging.sql'), 'utf8')}`);   // Claire: 658
       assert.ok(row, `grant for ${persona}`);
       assert.deepStrictEqual(JSON.parse(row[1]).classifications, role.classifications, persona);
     }
@@ -280,7 +282,7 @@ const run = (o = {}) => { const db = o.db || fakeDb(); const d = o.deps || deps(
     assert.strictEqual(sw.checked, 1, JSON.stringify(sw)); assert.strictEqual(sent.length, 0); assert.strictEqual(sw.sent, 0);
     assert.ok(/^info_only:kat:[0-9a-f]{24}$/.test(CA.infoKey('kat', 'AAQkAD-conv')));
     assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'kat', mailbox: 'kat@bedrocktx.com', conversationId: '', by: 'x', words: 'y' })).error);
-    assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'claire', mailbox: 'c', conversationId: 'c1', by: 'x', words: 'y' })).error);
+    assert.ok((await CA.markInformationOnly(fakeDb(), { persona: 'miranda', mailbox: 'c', conversationId: 'c1', by: 'x', words: 'y' })).error);
   });
 
   if (failures) { console.log(`\n${failures} failure(s)`); process.exit(1); }

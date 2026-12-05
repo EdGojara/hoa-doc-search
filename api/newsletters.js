@@ -30,9 +30,9 @@ const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY });
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 const router = express.Router();
 
-// Go-live guard (Ed 2026-08-03): flyer email blasts are STAFF-ONLY for testing
-// until we go fully live off Vantaca. Flip to true to allow owner/resident sends.
-const FLYER_MEMBER_SEND_ENABLED = false;
+// Owner/resident sends (Ed 2026-12-04): no longer sent from here. They are
+// prepared as broadcasts and released only through Communications > Broadcasts
+// with the owner's approval (replaces the 2026-08-03 staff-only switch).
 
 // Render a flyer/issue to BOTH a print PDF and a poster PNG in one browser.
 async function renderFlyerAssets(bundle) {
@@ -535,21 +535,52 @@ router.post('/issues/:id/send-email', express.json({ limit: '1mb' }), async (req
     const u = await requireStaff(req, res); if (!u) return;
     const b = req.body || {};
     const audience = b.audience || 'staff';
-    if (audience !== 'staff' && !FLYER_MEMBER_SEND_ENABLED) {
-      return res.status(403).json({ error: 'member_send_disabled', detail: 'Flyer blasts are staff-only while we test the go-live. Ask Ed to enable owner/resident sends.' });
-    }
     const bundle = await loadIssueBundle(req.params.id);
     if (!bundle) return res.status(404).json({ error: 'not found' });
 
-    // Recipients.
+    // Owners/residents (Ed 2026-12-04, one broadcast engine): the flyer or newsletter is prepared as an
+    // OPTIONAL broadcast (email + portal) and goes out only through Communications > Broadcasts, with the
+    // full recipient list, opt-outs honored and the owner's approval. Nothing is emailed from here.
+    if (audience !== 'staff') {
+      // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): optional mail stops for an ended or winding-down community.
+      const lc = await require('../lib/community/lifecycle').canDo('broadcast_optional', bundle.issue.community_id);
+      if (!lc.allowed) {
+        console.warn(`[flyer.email] member broadcast refused community_id=${bundle.issue.community_id}: ${lc.reason}`);
+        return res.status(409).json({ error: 'community_not_operational', detail: lc.reason });
+      }
+      const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      const paras = String(b.verbiage || '').trim() ? String(b.verbiage).trim().split(/\n{2,}/).map((x) => `<p>${esc(x).replace(/\n/g, '<br>')}</p>`).join('') : '';
+      const base = require('../lib/portal/public_host').portalLinkBase(req);
+      const view = bundle.issue.status === 'published' ? `<p><a href="${base}/api/newsletters/public/${bundle.issue.id}">Read it online</a></p>` : '';
+      // The flyer image, hosted through the broadcast image link (never expires in the email).
+      let img = '';
+      try {
+        const { png } = await renderFlyerAssets(bundle);
+        const path = `broadcasts/images/${require('crypto').randomUUID()}.png`;
+        const up = await supabase.storage.from('documents').upload(path, png, { contentType: 'image/png', upsert: false });
+        if (up.error) throw up.error;
+        img = `<p><img src="${base}/api/broadcast/i/${require('../lib/comms/broadcast/render').sign({ p: path })}" alt="${esc(bundle.issue.title || 'Flyer')}" style="max-width:100%"></p>`;
+      } catch (e) { console.warn('[flyer.email] flyer image not hosted for the broadcast:', e.message); }
+      const { prepareBroadcast } = require('../lib/comms/broadcast/prepare');
+      const out = await prepareBroadcast(supabase, {
+        scope: 'single_community', target_community_id: bundle.issue.community_id,
+        audience: audience === 'owners_and_residents' || audience === 'residents_only' ? audience : 'owners_only',
+        notice_class: 'optional', notice_category: 'newsletter', template_id: 'monthly_newsletter', channels: ['email', 'portal'],
+        subject_template: (b.subject || '').trim() || bundle.issue.title || 'Community update',
+        body_html_template: `<p>Hi {{recipient_first_name}},</p>${paras}${img}${view}`,
+        source_type: 'newsletter', source_id: bundle.issue.id,
+      }, { userId: (u.user && u.user.id) || null, userName: u.full_name || u.email || null });
+      return res.json({ ok: true, prepared: true, campaign_id: out.campaign.id, warnings: out.warnings,
+        next: 'Prepared as a broadcast. Review the recipients and submit it for approval in Communications, Broadcasts.',
+        url: `/admin/broadcasts?id=${out.campaign.id}` });
+    }
+
+    // Recipients: staff only (a review copy for the team).
     let recipients = [];
-    if (audience === 'staff') {
+    {
       const { data, error } = await supabase.from('user_profiles').select('email, full_name, is_active').limit(500);
       if (error) return res.status(500).json({ error: error.message });
       recipients = (data || []).filter((x) => x && x.is_active !== false && x.email).map((x) => ({ email: x.email, name: x.full_name || '' }));
-    } else {
-      const { resolveRecipients } = require('./email_campaigns');
-      recipients = await resolveRecipients({ scope: 'single_community', target_community_id: bundle.issue.community_id, audience });
     }
     // Dedupe by email.
     const seen = new Set(); recipients = recipients.filter((r) => r.email && !seen.has(r.email.toLowerCase()) && seen.add(r.email.toLowerCase()));
@@ -583,7 +614,7 @@ router.post('/issues/:id/send-email', express.json({ limit: '1mb' }), async (req
     let sent = 0, failed = 0;
     for (let i = 0; i < recipients.length; i += 5) {
       const batch = recipients.slice(i, i + 5);
-      const results = await Promise.all(batch.map((r) => sendEmail({ to: r.email, subject, html, attachments }).then(() => true).catch((e) => { console.warn('[flyer.email] send failed', r.email, e.message); return false; })));
+      const results = await Promise.all(batch.map((r) => sendEmail({ to: r.email, subject, html, attachments }).then((x) => !!(x && x.ok)).catch((e) => { console.warn('[flyer.email] send failed', r.email, e.message); return false; })));
       sent += results.filter(Boolean).length; failed += results.filter((x) => !x).length;
     }
     res.json({ ok: true, audience, recipients: recipients.length, sent, failed, staff_only: audience === 'staff' });

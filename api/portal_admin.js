@@ -1048,7 +1048,8 @@ router.patch('/community/:communityId/module-config', async (req, res) => {
     if (newCfg) newCfg = require('../lib/portal/financial_access').carryFinancialStamp(current.portal_module_config, newCfg);
     if (newCfg) update.portal_module_config = newCfg;
     if (typeof portal_active === 'boolean') update.portal_active = portal_active;
-    if (typeof portal_welcome_message === 'string') update.portal_welcome_message = portal_welcome_message;
+    // F4 (Ed 2026-12-04): stored already safe (the portal renders it as HTML).
+    if (typeof portal_welcome_message === 'string') update.portal_welcome_message = require('../lib/comms/sanitize').cleanHtml(portal_welcome_message).slice(0, 4000);
 
     if (Object.keys(update).length === 0) {
       return res.status(400).json({ error: 'nothing_to_update' });
@@ -1340,6 +1341,12 @@ router.post('/community/:communityId/bulk-invite', async (req, res) => {
       if (!owner) return;
     }
 
+    // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): refused with the reason, before any work.
+    const lc = await require('../lib/community/lifecycle').canDo('portal', communityId);
+    if (!lc.allowed) {
+      console.warn(`[portal_admin] bulk invite refused, former client community_id=${communityId}`);
+      return res.status(409).json({ error: 'community_not_operational', detail: lc.reason });
+    }
     const { loadInviteRoster } = require('../lib/portal/invite_roster');
     const loaded = await loadInviteRoster(supabase, communityId, { managementCompanyId: BEDROCK_MGMT_CO_ID, contactIds, includeFlagged });
     if (!loaded.community) return res.status(404).json({ error: 'community_not_found' });

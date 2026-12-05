@@ -90,27 +90,43 @@ async function loadOwnedSession(req, res) {
   return { visitor, session: s };
 }
 
-// ---- a handoff must reach a person (Ed 2026-11-21 portal testing) ---------
-// Handoff only set claire_sessions.handoff_requested, which no screen or job
-// reads, while Claire told the homeowner "I have passed this to the team".
-// Now it also emails Bedrock's catch-all inbox with the conversation and
-// Reply-To the visitor. Demo communities and staff test sessions skip.
+// ---- a handoff must reach a person (Ed 2026-11-21; direct to the hub 2026-12-04) ----
+// A request for a person is written straight into the Communications hub as Claire's
+// work item, with the conversation, and Amanda's oversight tracks it
+// (lib/comms/portal_intake.recordChatHandoff). It used to be only a Resend email to
+// info@, which ingest files as dismissed when the sender is a no-reply address, so a
+// handoff could be lost while Claire told the visitor the team had it. The email is
+// now only the fallback when the hub cannot be written, and that failure is logged.
+// Staff test sessions skip. Demo sessions are recorded (the hub item names the demo
+// community) so the full path can be tested; the email fallback never runs for demo.
 async function notifyHandoff(session, reason) {
   try {
     if (!session || session.role === 'staff') return { skipped: true };
-    const { data: c } = await supabase.from('communities').select('name, is_demo').eq('id', session.community_id).maybeSingle();
-    if (!c || c.is_demo) return { skipped: true };
+    const { data: c, error: cErr } = await supabase.from('communities').select('name, is_demo').eq('id', session.community_id).maybeSingle();
+    if (cErr) console.warn('[claire] handoff community read failed:', cErr.message);
+    const { data: turns, error: tErr } = await supabase.from('claire_session_turns')
+      .select('seq, speaker, text').eq('session_id', session.id).order('seq', { ascending: false }).limit(16);
+    if (tErr) console.warn('[claire] handoff transcript read failed:', tErr.message);
+    const transcript = (turns || []).slice().reverse();
+    try {
+      const r = await require('../lib/comms/portal_intake').recordChatHandoff(supabase, {
+        sessionId: session.id, reason,
+        visitor: { name: session.visitor_name || null, email: session.visitor_email || session.board_email || null },
+        communityId: session.community_id || null, propertyId: session.property_id || null,
+        contactId: (session.metrics && session.metrics.contact_id) || null, transcript,
+      });
+      return { ok: true, hub: r };
+    } catch (e) {
+      console.error(`[claire] HANDOFF HUB RECORD FAILED for session ${session.id}, emailing info@ instead:`, e.message);
+    }
+    if (!c || c.is_demo) return { ok: false, error: 'hub_record_failed' };
     let address = '';
     if (session.property_id) {
       const { data: p } = await supabase.from('properties').select('street_address').eq('id', session.property_id).maybeSingle();
       address = (p && p.street_address) || '';
     }
-    const { data: turns, error: tErr } = await supabase.from('claire_session_turns')
-      .select('seq, speaker, text').eq('session_id', session.id).order('seq', { ascending: false }).limit(16);
-    if (tErr) console.warn('[claire] handoff transcript read failed:', tErr.message);
-    const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
-    const convo = (turns || []).reverse().filter((t) => t.text)
-      .map((t) => `<p><b>${esc(t.speaker)}:</b> ${esc(t.text)}</p>`).join('');
+    const esc = (x) => String(x == null ? '' : x).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+    const convo = transcript.filter((t) => t.text).map((t) => `<p><b>${esc(t.speaker)}:</b> ${esc(t.text)}</p>`).join('');
     const who = session.visitor_name || session.visitor_email || session.board_email || 'A visitor';
     const { sendEmail } = require('../lib/notifications/email');
     const send = await sendEmail({

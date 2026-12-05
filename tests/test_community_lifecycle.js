@@ -153,5 +153,15 @@ check('the printed statements check it', () => {
     'both the income statement and balance sheet print paths must refuse');
 });
 
+check('ARC intake checks it (every door: email, portal, web form)', () => {
+  // Ed 2026-12-04: former clients are excluded from active workflows, automated processing and communications.
+  // EAG-ARC-2026-0011 was opened (and a receipt drafted) three weeks after Eaglewood's last day.
+  const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'acc', 'pending_intake.js'), 'utf8');
+  const fn = src.slice(src.indexOf('async function createPendingAccDecision'));
+  const gate = fn.indexOf("canDo('arc'"); const engine = fn.indexOf('runEngine(');
+  assert.ok(gate > 0 && gate < engine, 'the gate must run before the engine and before any case is written');
+  assert.ok(/former_client/.test(fn.slice(gate, gate + 600)), 'a refusal is a named skip, not an error');
+});
+
 console.log(`\ncommunity_lifecycle: ${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

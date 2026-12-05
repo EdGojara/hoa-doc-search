@@ -181,13 +181,20 @@ async function _fireSupplementalNotices(args) {
 
   // Owner contact — for email + phone + opt-in flags
   let contact = null;
+  // F2 (Ed 2026-12-04): the columns are primary_email / primary_phone. The old
+  // select named email/phone, PostgREST failed the whole query, the unchecked
+  // error read as "no contact", and no supplemental email or SMS ever went out.
   if (property && property.owner_contact_id) {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('contacts')
-      .select('id, full_name, email, phone, notification_phone, sms_opt_in, sms_opt_out, email_opt_out')
+      .select('id, full_name, primary_email, primary_phone, notification_phone, sms_opt_in, sms_opt_out, email_opt_out')
       .eq('id', property.owner_contact_id)
       .maybeSingle();
-    contact = data;
+    if (error) {
+      console.error(`[supplemental] owner contact lookup failed violation=${violationId} contact=${property.owner_contact_id}: ${error.message}`);
+    } else if (data) {
+      contact = { ...data, email: data.primary_email || null, phone: data.primary_phone || null };
+    }
   }
 
   // Signed URL for the letter PDF — used by both email and SMS. 30-day
@@ -205,8 +212,8 @@ async function _fireSupplementalNotices(args) {
   // ---------- Email ----------
   if (contact && contact.email && !contact.email_opt_out) {
     const subject = isCertified
-      ? `Formal notice (certified) regarding ${propAddr} — ${communityName}`
-      : `Compliance concern regarding ${propAddr} — ${communityName}`;
+      ? `Formal notice (certified) regarding ${propAddr}, ${communityName}`
+      : `Compliance concern regarding ${propAddr}, ${communityName}`;
     // A person by first name; never the last word of an entity ("Dear LLC,") and never a
     // guess (lib/email/salutation, Ed 2026-11-30). No person known: the formal fallback.
     const greetFirst = require('../lib/email/salutation').firstKnownName([contact.full_name]);
@@ -219,7 +226,7 @@ async function _fireSupplementalNotices(args) {
         <p>${greeting}</p>
         <p>${isCertified
           ? `This is a courtesy email accompanying a certified §209 notice mailed today regarding a covenant matter at <strong>${propAddr}</strong>. The certified letter is the legal artifact; this email is supplemental so you don't first learn of the matter when the certified envelope arrives.`
-          : `We're writing about a compliance concern noted recently at <strong>${propAddr}</strong>. A letter is being mailed to you today — this email is the same notice in advance so you can address it promptly.`}</p>
+          : `We're writing about a compliance concern noted recently at <strong>${propAddr}</strong>. A letter is being mailed to you today. This email is the same notice in advance so you can address it promptly.`}</p>
         <p><strong>Matter:</strong> ${categoryLabel || 'covenant compliance'}<br/>
            <strong>Please cure by:</strong> ${cureByLong}<br/>
            <strong>Postmark date:</strong> ${postmarkIso}</p>
@@ -232,7 +239,7 @@ async function _fireSupplementalNotices(args) {
     `;
     const text = `${greeting}\n\n${isCertified
       ? `This is a courtesy email accompanying a certified §209 notice mailed today regarding a covenant matter at ${propAddr}. The certified letter is the legal artifact; this email is supplemental.`
-      : `We're writing about a compliance concern noted recently at ${propAddr}. A letter is being mailed to you today — this email is the same notice in advance.`}\n\nMatter: ${categoryLabel || 'covenant compliance'}\nPlease cure by: ${cureByLong}\nPostmark date: ${postmarkIso}\n${letterUrl ? `\nView the full letter: ${letterUrl}\n` : ''}\nQuestions: reply or call (832) 588-2485.\n\n— ${communityName} via Bedrock Association Management`;
+      : `We're writing about a compliance concern noted recently at ${propAddr}. A letter is being mailed to you today. This email is the same notice in advance.`}\n\nMatter: ${categoryLabel || 'covenant compliance'}\nPlease cure by: ${cureByLong}\nPostmark date: ${postmarkIso}\n${letterUrl ? `\nView the full letter: ${letterUrl}\n` : ''}\nQuestions: reply or call (832) 588-2485.\n\n${communityName} via Bedrock Association Management`;
 
     // Attach PDF for courtesy notices (lightweight + frequent). Certified
     // notices link only — the certified mailing IS the legal artifact and

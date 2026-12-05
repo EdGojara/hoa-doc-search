@@ -145,7 +145,8 @@ t('Cc: only the owner, only when his recorded words ask to be copied', async () 
 t('owner_instructions knows the action and validates its spec at record time', async () => {
   assert.ok(OI.ACTIONS.external_message);
   assert.doesNotThrow(() => IE.validateSpec({ persona: 'amanda', params: ins().params }));
-  assert.throws(() => IE.validateSpec({ persona: 'claire', params: ins().params }), /role/);
+  // Claire holds routine homeowner correspondence since Ed 2026-12-04 (migration 658); Miranda (enforcement) holds none.
+  assert.throws(() => IE.validateSpec({ persona: 'miranda', params: ins().params }), /role/);
   assert.throws(() => IE.validateSpec({ persona: 'amanda', params: { ...ins().params, role_class: '' } }), /role_class/);
 });
 
