@@ -503,6 +503,12 @@ async function releaseScheduled(id) {
     return { held: reason };
   };
   if (ReplyGuard.packageHash(d) !== sched.package_sha256) return hold('the draft changed after it was approved; review it again');
+  // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): a scheduled send for a community that has ended is
+  // held unsent (the draft stays on file for staff), never released.
+  if (d.community_id) {
+    const lc = await require('../lib/community/lifecycle').canDo('correspondence', d.community_id);
+    if (!lc.allowed) { console.warn(`[delivery_window] former client community_id=${d.community_id}: draft ${d.id} not released`); return hold(`community not under management: ${lc.reason}`); }
+  }
   let conv = null;
   if (d.source_email_ref) {
     const { data: src } = await supabase.from('email_messages').select('conversation_id').eq('id', d.source_email_ref).maybeSingle();

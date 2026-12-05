@@ -99,6 +99,12 @@ router.post('/:id/notice-blast/send', express.json(), async (req, res) => {
 
     const { data: agenda } = await supabase.from('meeting_agendas').select('*, communities:community_id(name)').eq('id', req.params.id).maybeSingle();
     if (!agenda) return res.status(404).json({ error: 'not_found' });
+    // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): no notice blast for a community that has ended.
+    const lc = await require('../lib/community/lifecycle').canDo('correspondence', agenda.community_id);
+    if (!lc.allowed) {
+      console.warn(`[agendas] notice send refused, former client community_id=${agenda.community_id}`);
+      return res.status(409).json({ error: 'community_not_operational', message: lc.reason });
+    }
     const communityName = (agenda.communities && agenda.communities.name) || 'the Association';
     const { recipients } = await resolveNoticeRecipients(agenda);
 

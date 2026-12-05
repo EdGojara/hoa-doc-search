@@ -1340,6 +1340,12 @@ router.post('/community/:communityId/bulk-invite', async (req, res) => {
       if (!owner) return;
     }
 
+    // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): refused with the reason, before any work.
+    const lc = await require('../lib/community/lifecycle').canDo('portal', communityId);
+    if (!lc.allowed) {
+      console.warn(`[portal_admin] bulk invite refused, former client community_id=${communityId}`);
+      return res.status(409).json({ error: 'community_not_operational', detail: lc.reason });
+    }
     const { loadInviteRoster } = require('../lib/portal/invite_roster');
     const loaded = await loadInviteRoster(supabase, communityId, { managementCompanyId: BEDROCK_MGMT_CO_ID, contactIds, includeFlagged });
     if (!loaded.community) return res.status(404).json({ error: 'community_not_found' });

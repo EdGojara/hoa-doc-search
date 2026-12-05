@@ -86,16 +86,21 @@ async function _pageAllIn(table, selectStr, col, ids, applyExtra) {
 async function resolveRecipients({ scope, target_community_id, audience }) {
   // Step 1 — which communities are in scope?
   let communityIds = [];
+  // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle is the one rule): `active` stays true on an archived
+  // community, so a community Bedrock no longer manages is excluded here explicitly. Records are untouched.
+  const LC = require('../lib/community/lifecycle');
   if (scope === 'single_community') {
     if (!target_community_id) return [];
+    const lc = await LC.canDo('correspondence', target_community_id);
+    if (!lc.allowed) { console.warn(`[email_campaigns] former client community_id=${target_community_id}: no recipients`); return []; }
     communityIds = [target_community_id];
   } else {
     const { data: comms } = await supabase
       .from('communities')
-      .select('id')
+      .select('id, name, management_status, management_end_date')
       .eq('management_company_id', BEDROCK_MGMT_CO_ID)
       .eq('active', true);
-    communityIds = (comms || []).map(c => c.id);
+    communityIds = (comms || []).filter(c => !LC.isEnded(c)).map(c => c.id);
   }
   if (!communityIds.length) return [];
 
@@ -597,6 +602,13 @@ router.post('/:id/send', async (req, res) => {
     if (!campaign) return res.status(404).json({ error: 'not_found' });
     if (campaign.status !== 'draft') {
       return res.status(409).json({ error: 'campaign_not_in_draft_status', status: campaign.status });
+    }
+    if (campaign.scope === 'single_community' && campaign.target_community_id) {
+      const lc = await require('../lib/community/lifecycle').canDo('correspondence', campaign.target_community_id);
+      if (!lc.allowed) {
+        console.warn(`[email_campaigns] send refused, former client community_id=${campaign.target_community_id}`);
+        return res.status(409).json({ error: 'community_not_operational', reason: lc.reason });
+      }
     }
     // Flip to 'sending' before fan-out so accidental double-clicks 409
     await supabase

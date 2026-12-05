@@ -548,6 +548,12 @@ router.post('/issues/:id/send-email', express.json({ limit: '1mb' }), async (req
       if (error) return res.status(500).json({ error: error.message });
       recipients = (data || []).filter((x) => x && x.is_active !== false && x.email).map((x) => ({ email: x.email, name: x.full_name || '' }));
     } else {
+      // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): no member send for a community that has ended.
+      const lc = await require('../lib/community/lifecycle').canDo('correspondence', bundle.issue.community_id);
+      if (!lc.allowed) {
+        console.warn(`[flyer.email] member send refused, former client community_id=${bundle.issue.community_id}`);
+        return res.status(409).json({ error: 'community_not_operational', detail: lc.reason });
+      }
       const { resolveRecipients } = require('./email_campaigns');
       recipients = await resolveRecipients({ scope: 'single_community', target_community_id: bundle.issue.community_id, audience });
     }

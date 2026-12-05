@@ -2879,12 +2879,14 @@ router.get('/inspections/trash-inspection-days', async (req, res) => {
     const { computeWindows, centralWeekday } = require('../lib/enforcement/trash_inspection_windows');
     const { data, error } = await supabase
       .from('communities')
-      .select('id, name, slug, trash_schedule, active')
+      .select('id, name, slug, trash_schedule, active, management_status, management_end_date')
       .eq('active', true)
       .order('name');
     if (error) throw error;
+    // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): no violation windows for a community that has ended.
+    const { isEnded } = require('../lib/community/lifecycle');
     const today = centralWeekday(new Date());
-    res.json({ today, communities: computeWindows(data || [], today) });
+    res.json({ today, communities: computeWindows((data || []).filter((c) => !isEnded(c)), today) });
   } catch (err) {
     console.error('[inspections.trash-inspection-days]', err);
     res.status(500).json({ error: err.message || 'failed' });
