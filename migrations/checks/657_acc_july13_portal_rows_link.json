@@ -1,6 +1,6 @@
 {
   "migration": "657_acc_july13_portal_rows_link.sql",
-  "summary": "Data only (Ed 2026-12-04, reconcile the July 13 duplicates): links three legacy community_applications ARC rows (written by the old email door on 2026-07-13) to the decided acc_decisions cases they became. Each is verified by the same source email as its archived email twin, which is duplicate_of the decided case. Sets acc_decision_id, final_status approved and final_decided_at; the prior status is kept in internal_notes and in a new application_state_log row. The fourth row (Eaglewood) is left unlinked pending a decision. No schema change, no case change, no email.",
+  "summary": "Data only (Ed 2026-12-04, reconcile the July 13 duplicates): links three legacy community_applications ARC rows (written by the old email door on 2026-07-13) to the decided acc_decisions cases they became. Each is verified by the same source email as its archived email twin, which is duplicate_of the decided case. Sets acc_decision_id, final_status approved and final_decided_at; the prior status is kept in internal_notes and in a new application_state_log row. The fourth row (Eaglewood, a former client) is out of scope and left exactly as it is. No schema change, no case change, no email.",
   "requires": [
     "333_acc_portal_link.sql"
   ],

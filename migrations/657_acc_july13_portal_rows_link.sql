@@ -21,9 +21,9 @@
 --     LAK row e5c96718 -> decided case 3082584c (shed, 2026-07-14)
 --     WAT row 5e148df9 -> decided case f8a8bf0e (roof, 2026-07-08)
 --     QUA row 57cc1c81 -> decided case 66891662 (roof, 2026-07-06)
--- The fourth row (EAG d2c61b8b) is NOT linked here: its email case is still open
--- and a different contact's case at the lot was decided on 2026-07-01; which
--- case is correct is reported for a decision.
+-- The fourth row (EAG d2c61b8b) is out of scope and left exactly as it is:
+-- Eaglewood is a former client (Ed 2026-12-04: preserve its historical records,
+-- no further operational work).
 --
 -- Preserves history: nothing is deleted; the prior status is written to
 -- internal_notes and to application_state_log. Each UPDATE is guarded on the row
