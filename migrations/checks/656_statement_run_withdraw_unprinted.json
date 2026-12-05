@@ -1,0 +1,79 @@
+{
+  "migration": "656_statement_run_withdraw_unprinted.sql",
+  "summary": "The owner may withdraw an approved or released statement run ONLY while nothing of it is recorded printed or mailed, from his own signed-in account with a stated reason (Ed 2026-12-04: Waterview batch 1 failed the envelope fold test after approval; \"rebuild 801\"). The withdrawal (who, when, why) is recorded once on the run; the withdrawn run's lots retire so the same batch can be built again and approved again. A printed or mailed run is never withdrawn. Adds four columns to statement_runs, replaces the released-shape constraint (a withdrawn run keeps its release record), adds a withdrawn-shape constraint, and replaces three guard functions from 653. No existing row changes.",
+  "requires": [
+    "653_statement_batches.sql",
+    "654_statement_batch_grants.sql"
+  ],
+  "preflight": [
+    {
+      "name": "statement_run_lots exists (653 applied)",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'statement_run_lots'",
+      "expect": 1
+    },
+    {
+      "name": "statement_runs has no withdrawal columns yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'statement_runs' AND column_name = 'withdrawn_at'",
+      "expect": 0
+    },
+    {
+      "name": "every existing run satisfies the replacement release constraint",
+      "sql": "SELECT count(*)::int FROM statement_runs WHERE NOT ((status <> 'released' OR (released_at IS NOT NULL AND released_by IS NOT NULL)) AND (released_at IS NULL OR status = 'released') AND ((released_at IS NULL) = (released_by IS NULL)))",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "statement_runs gains withdrawn_at, withdrawn_by_user_id, withdrawn_by_email, withdraw_reason (all empty).",
+    "statement_runs_released_shape is replaced (a run the owner withdrew keeps its release record); statement_runs_withdrawn_shape is added.",
+    "statement_runs_guard, statement_run_lots_guard and statement_runs_retire_lots are replaced: only the owner withdraws an approved, unprinted, unmailed run, with a reason; its lots retire.",
+    "No existing row changes; nothing is built, approved, withdrawn, printed or mailed."
+  ],
+  "objects": {
+    "added": [
+      "column:statement_runs.withdraw_reason",
+      "column:statement_runs.withdrawn_at",
+      "column:statement_runs.withdrawn_by_email",
+      "column:statement_runs.withdrawn_by_user_id",
+      "constraint:statement_runs.statement_runs_withdrawn_shape"
+    ],
+    "changed": [
+      "constraint:statement_runs.statement_runs_released_shape",
+      "function:statement_run_lots_guard",
+      "function:statement_runs_guard",
+      "function:statement_runs_retire_lots"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "statement_runs": 0,
+    "statement_run_lots": 0,
+    "statement_mail_holds": 0
+  },
+  "protected": [
+    {
+      "table": "statement_runs",
+      "order_by": "id"
+    },
+    {
+      "table": "statement_run_lots",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "withdrawal columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'statement_runs' AND column_name IN ('withdrawn_at','withdrawn_by_user_id','withdrawn_by_email','withdraw_reason')",
+      "expect": 4
+    },
+    {
+      "name": "no run is withdrawn",
+      "sql": "SELECT count(*)::int FROM statement_runs WHERE withdrawn_at IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "the run guard knows the owner withdrawal",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'statement_runs_guard' AND prosrc LIKE '%only the account owner withdraws%'",
+      "expect": 1
+    }
+  ]
+}
