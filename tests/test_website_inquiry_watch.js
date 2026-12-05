@@ -112,7 +112,8 @@ const businessDays = { addBusinessDays: (iso, n) => new Date(new Date(iso).getTi
     const ov = fs.readFileSync(path.join(__dirname, '..', 'lib', 'team', 'oversight.js'), 'utf8');
     assert.ok(/website_inquiry_watch'\)\)\.reconcile\(/.test(ov));
     const src = fs.readFileSync(path.join(__dirname, '..', 'lib', 'team', 'website_inquiry_watch.js'), 'utf8');
-    assert.ok(!/sendAs|sendDirect|graph_send|setInterval/.test(src.replace(/\/\/.*$/gm, '')), 'the watch never sends and never polls');
+    assert.ok(!/sendAs|sendDirect|sendReplyAs|setInterval/.test(src.replace(/\/\/.*$/gm, '')), 'the watch never sends and never polls');
+    assert.ok(/website_inquiry_watch'\)\.onInbound\(/.test(ing), 'a staff answer is linked on ingest');
   });
   console.log(`\nwebsite_inquiry_watch: ${pass} passed, ${fail} failed`);
   process.exit(fail ? 1 : 0);
