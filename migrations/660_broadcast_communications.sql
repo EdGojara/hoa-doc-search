@@ -48,6 +48,8 @@ ALTER TABLE email_campaigns
   ADD COLUMN IF NOT EXISTS submitted_preview_hash TEXT,
   ADD COLUMN IF NOT EXISTS approved_by_user_id    UUID,
   ADD COLUMN IF NOT EXISTS approved_by_name       TEXT,
+  -- An AI teammate the owner delegated approval to (BROADCAST_APPROVERS persona:<name>); NULL for a person.
+  ADD COLUMN IF NOT EXISTS approved_by_persona    TEXT,
   ADD COLUMN IF NOT EXISTS approved_at            TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS approved_preview_hash  TEXT,
   ADD COLUMN IF NOT EXISTS prepared_by_persona    TEXT,
@@ -78,8 +80,11 @@ ALTER TABLE email_campaigns
   ADD CONSTRAINT email_campaigns_channels_check CHECK (
     cardinality(channels) BETWEEN 1 AND 2 AND channels <@ ARRAY['email','portal']::text[]),
   ADD CONSTRAINT email_campaigns_source_type_check CHECK (source_type IS NULL OR source_type IN ('agenda','newsletter','manual','template_copy')),
-  -- An approval is always of one exact preview.
-  ADD CONSTRAINT email_campaigns_approval_hash_check CHECK (approved_at IS NULL OR (approved_preview_hash IS NOT NULL AND approved_by_user_id IS NOT NULL));
+  -- An approval is always of one exact preview, by exactly one named approver: a signed-in person
+  -- or a delegated AI teammate (never neither, never both).
+  ADD CONSTRAINT email_campaigns_approval_hash_check CHECK (approved_at IS NULL OR (approved_preview_hash IS NOT NULL
+    AND ((approved_by_user_id IS NOT NULL) <> (approved_by_persona IS NOT NULL)))),
+  ADD CONSTRAINT email_campaigns_approved_by_persona_check CHECK (approved_by_persona IS NULL OR approved_by_persona ~ '^[a-z][a-z_]{1,30}$');
 
 CREATE INDEX IF NOT EXISTS idx_email_campaigns_scheduled
   ON email_campaigns (scheduled_for) WHERE status = 'scheduled';

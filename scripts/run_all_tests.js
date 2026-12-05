@@ -300,6 +300,7 @@ const CHECKS = [
   'tests/test_former_client_everywhere.js',
   // Broadcasts (Ed 2026-12-04, migration 660): recipients, exclusions, approval, sanitizer, webhook.
   'tests/test_broadcast_policy.js',
+  'tests/test_broadcast_controls.js',
   'tests/test_bank_correspondence.js',
   'tests/test_vigilance.js',
   'tests/test_reply_engine.js',
