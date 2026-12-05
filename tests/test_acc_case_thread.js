@@ -66,6 +66,11 @@ const DEC = { id: 'case-1', community_id: 'comm-1', property_id: 'prop-1', refer
     const r = await CT.postCaseCorrespondence(null, { decisionId: 'case-1', dec: DEC, kind: 'receipt', text: 'Received.' }, { threads: mod, lifecycle: ENDED });
     check('former client: nothing posted, no thread opened', !r.posted && r.reason === 'former_client' && calls.ensure.length === 0 && calls.post.length === 0);
   }
+  {
+    const mod = { ensureThread: async () => ({ id: 'th-1' }), postToThread: async () => ({ message_id: null, refused: 'former_client' }) };
+    const r = await CT.postCaseCorrespondence(null, { decisionId: 'case-1', dec: DEC, kind: 'receipt', text: 'Received.' }, { threads: mod, lifecycle: OPEN });
+    check('a refusal from the shared layer is a no-op, not a post', !r.posted && r.reason === 'former_client');
+  }
   check('subject without a project', CT.threadSubject({}) === 'Architectural application');
 
   console.log('homeowner replies in the thread');
