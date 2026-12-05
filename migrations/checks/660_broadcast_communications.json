@@ -1,0 +1,163 @@
+{
+  "migration": "660_broadcast_communications.sql",
+  "summary": "Broadcast Communications (Ed 2026-12-04): the existing Email Blast tables become the one broadcast engine for email blasts, newsletters, meeting notices and portal announcements. Grants the service role on email_campaigns and email_campaign_recipients (they had none, so Email Blast failed in production), together with the approval gate in the application. Adds channels, audience filter, notice class, attachments, schedule, portal publication, approval (approver, time, approved preview hash), preparer, template and outcome counters to email_campaigns; turns email_campaign_recipients into a per (campaign, channel, person, lot) delivery ledger that can hold a homeowner with no email, with suppression reasons and delivery, bounce, complaint and portal-read times (never the body); records spam complaints in ea_email_events beside bounces; adds optional-communication opt-out and electronic notice consent fields to contact_preferences. No existing row changes; nothing is sent.",
+  "requires": [],
+  "preflight": [
+    {
+      "name": "ea_email_events and contact_preferences exist",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name IN ('ea_email_events','contact_preferences','email_campaigns')",
+      "expect": 3
+    },
+    {
+      "name": "email_campaigns exists without the broadcast columns",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'email_campaigns' AND column_name = 'channels'",
+      "expect": 0
+    },
+    {
+      "name": "email_campaign_recipients exists",
+      "sql": "SELECT count(*)::int FROM information_schema.tables WHERE table_name = 'email_campaign_recipients'",
+      "expect": 1
+    },
+    {
+      "name": "no existing recipient rows collide under the new per-person key",
+      "sql": "SELECT count(*)::int FROM (SELECT campaign_id, COALESCE(contact_id::text, lower(email), id::text) k FROM email_campaign_recipients GROUP BY 1, 2 HAVING count(*) > 1) d",
+      "expect": 0
+    },
+    {
+      "name": "every existing campaign status is in the new list",
+      "sql": "SELECT count(*)::int FROM email_campaigns WHERE status NOT IN ('draft','pending_approval','approved','scheduled','sending','sent','partial_failure','failed','cancelled')",
+      "expect": 0
+    },
+    {
+      "name": "every existing ea_email_events kind is in the new list",
+      "sql": "SELECT count(*)::int FROM ea_email_events WHERE kind NOT IN ('bounce','inbound','supersede','restore','complaint')",
+      "expect": 0
+    }
+  ],
+  "expected_changes": [
+    "service_role gains SELECT, INSERT, UPDATE, DELETE on email_campaigns and email_campaign_recipients (F1).",
+    "email_campaigns gains 31 columns; its status and scope CHECKs are replaced (status adds pending_approval, approved, scheduled) and four CHECKs are added.",
+    "email_campaign_recipients gains 12 columns; email becomes nullable; UNIQUE(campaign_id, email) is replaced by a unique per (campaign, channel, person, lot) index; status and role CHECKs are replaced (status adds sending, delivered, complained, suppressed, published; role adds board_member).",
+    "ea_email_events.kind also allows complaint; contact_preferences gains six preference and consent columns.",
+    "No existing row changes; nothing is sent."
+  ],
+  "objects": {
+    "added": [
+      "column:contact_preferences.electronic_notice_consent_at",
+      "column:contact_preferences.electronic_notice_consent_revoked_at",
+      "column:contact_preferences.electronic_notice_consent_source",
+      "column:contact_preferences.optional_categories_opt_out",
+      "column:contact_preferences.optional_email_opt_out_at",
+      "column:contact_preferences.optional_email_opt_out_source",
+      "column:email_campaign_recipients.batch_key",
+      "column:email_campaign_recipients.bounce_type",
+      "column:email_campaign_recipients.bounced_at",
+      "column:email_campaign_recipients.channel",
+      "column:email_campaign_recipients.complained_at",
+      "column:email_campaign_recipients.delivered_at",
+      "column:email_campaign_recipients.message_id",
+      "column:email_campaign_recipients.needs_paper",
+      "column:email_campaign_recipients.portal_read_at",
+      "column:email_campaign_recipients.property_id",
+      "column:email_campaign_recipients.suppression_reason",
+      "column:email_campaign_recipients.updated_at",
+      "column:email_campaigns.approval_reasons",
+      "column:email_campaigns.approval_required",
+      "column:email_campaigns.approved_at",
+      "column:email_campaigns.approved_by_name",
+      "column:email_campaigns.approved_by_user_id",
+      "column:email_campaigns.approved_preview_hash",
+      "column:email_campaigns.attachments",
+      "column:email_campaigns.audience_filter",
+      "column:email_campaigns.bounced_count",
+      "column:email_campaigns.cancelled_reason",
+      "column:email_campaigns.channels",
+      "column:email_campaigns.complained_count",
+      "column:email_campaigns.completed_at",
+      "column:email_campaigns.created_by_user_id",
+      "column:email_campaigns.is_template",
+      "column:email_campaigns.notice_category",
+      "column:email_campaigns.notice_class",
+      "column:email_campaigns.objective_id",
+      "column:email_campaigns.paper_needed_count",
+      "column:email_campaigns.portal_expires_at",
+      "column:email_campaigns.portal_pinned",
+      "column:email_campaigns.prepared_by_persona",
+      "column:email_campaigns.published_at",
+      "column:email_campaigns.reply_to_mailbox",
+      "column:email_campaigns.scheduled_for",
+      "column:email_campaigns.source_id",
+      "column:email_campaigns.source_type",
+      "column:email_campaigns.submitted_at",
+      "column:email_campaigns.submitted_preview_hash",
+      "column:email_campaigns.suppressed_count",
+      "column:email_campaigns.template_name",
+      "constraint:email_campaign_recipients.email_campaign_recipients_channel_check",
+      "constraint:email_campaign_recipients.email_campaign_recipients_property_id_fkey",
+      "constraint:email_campaign_recipients.email_campaign_recipients_suppression_check",
+      "constraint:email_campaigns.email_campaigns_approval_hash_check",
+      "constraint:email_campaigns.email_campaigns_channels_check",
+      "constraint:email_campaigns.email_campaigns_notice_class_check",
+      "constraint:email_campaigns.email_campaigns_source_type_check",
+      "index:idx_email_campaigns_portal_feed",
+      "index:idx_email_campaigns_scheduled",
+      "index:idx_email_campaigns_templates",
+      "index:idx_eml_recip_contact",
+      "index:idx_eml_recip_message_id",
+      "index:idx_eml_recip_property",
+      "index:idx_eml_recip_resend_id",
+      "index:uq_eml_recip_campaign_channel_person_lot",
+      "trigger:email_campaign_recipients.trg_email_campaign_recipients_updated_at"
+    ],
+    "changed": [
+      "column:email_campaign_recipients.email",
+      "constraint:ea_email_events.ea_email_events_kind_check",
+      "constraint:email_campaign_recipients.email_campaign_recipients_recipient_role_check",
+      "constraint:email_campaign_recipients.email_campaign_recipients_status_check",
+      "constraint:email_campaigns.email_campaigns_scope_check",
+      "constraint:email_campaigns.email_campaigns_status_check"
+    ],
+    "removed": [
+      "constraint:email_campaign_recipients.email_campaign_recipients_campaign_id_email_key",
+      "index:email_campaign_recipients_campaign_id_email_key"
+    ]
+  },
+  "row_changes": {
+    "email_campaigns": 0,
+    "email_campaign_recipients": 0,
+    "ea_email_events": 0,
+    "contact_preferences": 0
+  },
+  "protected": [
+    {
+      "table": "contact_preferences",
+      "order_by": "id"
+    },
+    {
+      "table": "ea_email_events",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "service role can read campaigns",
+      "sql": "SELECT count(*)::int FROM information_schema.role_table_grants WHERE grantee = 'service_role' AND table_name IN ('email_campaigns','email_campaign_recipients') AND privilege_type IN ('SELECT','INSERT','UPDATE','DELETE')",
+      "expect": 8
+    },
+    {
+      "name": "broadcast columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'email_campaigns' AND column_name IN ('channels','audience_filter','notice_class','approved_preview_hash','scheduled_for','published_at')",
+      "expect": 6
+    },
+    {
+      "name": "recipient email is nullable",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_name = 'email_campaign_recipients' AND column_name = 'email' AND is_nullable = 'YES'",
+      "expect": 1
+    },
+    {
+      "name": "no campaign is approved",
+      "sql": "SELECT count(*)::int FROM email_campaigns WHERE approved_at IS NOT NULL",
+      "expect": 0
+    }
+  ]
+}

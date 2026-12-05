@@ -2015,7 +2015,8 @@ router.get('/me', async (req, res) => {
         slug: community.slug,
         name: community.name,
         hoa_legal_name: community.hoa_legal_name || community.name,
-        welcome_message: community.portal_welcome_message || '',
+        // F4 (Ed 2026-12-04): rendered as HTML in the portal, so only the shared allow-list reaches it.
+        welcome_message: require('../lib/comms/sanitize').cleanHtml(community.portal_welcome_message || ''),
         portal_active: community.portal_active === true,
         portal_module_config: require('../lib/portal/financial_access').presentedModuleConfig(community.portal_module_config, financialAccess),
         // Demo community flag — drives watermark ribbon. Migration 184

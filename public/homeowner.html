@@ -674,6 +674,7 @@ async function loadLot(cid,pid){
         ${lot.current?`<div class="notebox"><input id="noteInput" placeholder="Add a note to this property's account…" onkeydown="if(event.key==='Enter')addNote('${cid}','${pid}','noteInput')"><button onclick="addNote('${cid}','${pid}','noteInput')">Add note</button></div>`:''}
         ${hoTimelineHtml(tl,cid,c.full_name)}
       </div>
+      <div class="card" id="hoBroadcasts" style="display:none;"></div>
       <div class="card">
         <div class="sec-title">🔑 Ownership &amp; closing history</div>
         ${(oh.periods||[]).map(p=>`<div class="li"${p.this_owner?' style="background:#fffdf5;"':''}><b>${esc((p.owners||[]).map(o=>o.name||'owner').join(' & ')||'Owner not on file')}</b>${p.this_owner?' <span class="badge b-res">this owner</span>':''}<div class="t">${d10(p.start_date)||'?'} – ${p.end_date?d10(p.end_date):'present'}${p.account?' · account '+esc(p.account):''}${p.start_basis?' · start from '+esc(String(p.start_basis).replace(/_/g,' ')):''}</div></div>`).join('')||'<div class="empty">No ownership periods recorded.</div>'}
@@ -688,6 +689,24 @@ async function loadLot(cid,pid){
     if(el){ el.textContent = j.recap || 'No recap available.'; el.classList.remove('spin'); }
   }).catch(()=>{ const el=document.querySelector('#recap .body'); if(el){el.textContent='Recap unavailable.';el.classList.remove('spin');} });
   hoLoadAutopay(pid);
+  hoLoadBroadcasts(cid,pid);
+}
+
+// Broadcasts this homeowner got at THIS property (Ed 2026-12-04, migration 660):
+// the one broadcast record (email_campaign_recipients), read here, never copied.
+// Shows what was sent, delivered, bounced, excluded and why, and any lot that
+// needs the mailed notice.
+async function hoLoadBroadcasts(cid,pid){
+  const card=document.getElementById('hoBroadcasts'); if(!card) return;
+  let j; try{ const r=await fetch('/api/email-campaigns/history/contact/'+encodeURIComponent(cid),{headers:await hoAuthHeader()}); j=await r.json(); if(!r.ok) throw new Error(j.error||'failed'); }catch(_){ return; }
+  if(!window._ho || window._ho.propertyId!==pid) return;
+  const rows=(j.broadcasts||[]).filter(b=>!b.property_id || b.property_id===pid);
+  if(!rows.length) return;
+  const st=(b)=>b.channel==='portal'?(b.read_at?'Read on the portal':'Posted to the portal'):b.bounced_at?'Bounced':b.status==='suppressed'?('Not emailed: '+(b.reason||'excluded')):b.status==='delivered'?'Delivered':b.status==='failed'?'Failed':b.status==='sent'?'Sent':b.status;
+  card.innerHTML=`<div class="sec-title">📨 Broadcasts (${rows.length})</div>
+    ${rows.slice(0,40).map(b=>`<div class="li"><span class="t">${b.at?dt(b.at):''} · ${esc(b.channel)}</span> <a href="/admin/broadcasts?id=${encodeURIComponent(b.campaign_id)}" target="_blank" style="color:#0B1D34;font-weight:600;">${esc(b.subject||'(no subject)')}</a>
+      <div style="font-size:12px;color:#5a7390;">${esc(st(b))}${b.needs_paper?' · needs the mailed notice':''}${b.email&&b.channel==='email'?' · '+esc(b.email):''}</div></div>`).join('')}`;
+  card.style.display='';
 }
 
 // AutoPay for THIS property (Ed 2026-12-03, terms 5.4 / 9.1 / 9.3): status,
