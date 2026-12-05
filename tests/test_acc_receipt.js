@@ -51,7 +51,7 @@ const ON_WROTE = `Please review.\n\nOn Mon, Nov 23, 2026 at 9:30 AM Owner Three 
   const sends = []; const writes = [];
   const graph = { ANNIE_MAILBOX: 'annie@bedrocktx.com', isConfigured: () => true, async sendAs(m) { sends.push(m); return { sent: true, internetMessageId: '<m1@x>' }; } };
   const db = (row) => ({ from(table) {
-    const q = { _op: null, select() { q._op = q._op || 'select'; return q; }, update(p) { q._op = 'update'; q._p = p; return q; }, insert(p) { writes.push({ table, op: 'insert', p }); return Promise.resolve({ error: null }); },
+    const q = { _op: null, select() { q._op = q._op || 'select'; return q; }, update(p) { q._op = 'update'; q._p = p; return q; }, insert(p) { writes.push({ table, op: 'insert', p }); const r = Promise.resolve({ data: null, error: null }); r.select = () => ({ maybeSingle: () => Promise.resolve({ data: { id: 'row-1' }, error: null }) }); return r; },
       eq() { return q; }, in() { return q; }, is() { return q; },
       async maybeSingle() { return { data: row, error: null }; },
       then(res) { if (q._op === 'update') writes.push({ table, op: 'update', p: q._p }); return Promise.resolve({ error: null }).then(res); } };
