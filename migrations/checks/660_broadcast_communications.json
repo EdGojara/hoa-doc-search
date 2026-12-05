@@ -36,7 +36,7 @@
   ],
   "expected_changes": [
     "service_role gains SELECT, INSERT, UPDATE, DELETE on email_campaigns and email_campaign_recipients (F1).",
-    "email_campaigns gains 31 columns; its status CHECK is replaced (adds pending_approval, approved, scheduled; the scope CHECK from 185 is unchanged and untouched) and six CHECKs are added (approval hash, approver persona, channels, notice class, source type).",
+    "email_campaigns gains 32 columns; its status CHECK is replaced (adds pending_approval, approved, scheduled; the scope CHECK from 185 is unchanged and untouched) and five CHECKs are added (approval hash, approver persona, channels, notice class, source type).",
     "email_campaign_recipients gains 12 columns; email becomes nullable; UNIQUE(campaign_id, email) is replaced by a unique per (campaign, channel, person, lot) index; status and role CHECKs are replaced (status adds sending, delivered, complained, suppressed, published; role adds board_member).",
     "ea_email_events.kind also allows complaint; contact_preferences gains six preference and consent columns.",
     "No existing row changes; nothing is sent."
