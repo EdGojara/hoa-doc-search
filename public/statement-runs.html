@@ -114,17 +114,22 @@ async function loadPackage(){
       const cats=Object.entries(a.held.holds_by_category||{}).map(([k,n])=>esc(k.replace(/_/g,' '))+' '+n).join(', ')||'none';
       const unposted=(v.unposted_interest_runs_not_included||[]).filter(x=>!x.error);
       const approve=a.can_approve?'<button class="btn" onclick="approveRun(\''+a.run_id+'\',\''+esc(a.community)+' batch '+esc((a.batch||{}).number||1)+'\')">Approve '+esc(a.community)+' batch '+esc((a.batch||{}).number||1)+'</button>':'';
+      const withdraw=(a.status==='approved'||a.status==='released')&&!a.printed&&!a.mailed?'<button class="btn ghost" onclick="withdrawRun(\''+a.run_id+'\',\''+esc(a.community)+' batch '+esc((a.batch||{}).number||1)+'\')">Withdraw and rebuild (nothing printed)</button>':'';
       const release=a.status==='approved'?'<button class="btn ghost" onclick="releaseRun(\''+a.run_id+'\')">Record mailing release</button>'
         :a.status==='released'&&!a.printed?'<button class="btn ghost" onclick="markRun(\''+a.run_id+'\',\'printed\')">Record printed</button>'
         :a.status==='released'&&!a.mailed?'<button class="btn ghost" onclick="markRun(\''+a.run_id+'\',\'mailed\')">Record mailed</button>':'';
       const pm=a.status==='released'?'<div class="k" style="margin-top:6px;">Released '+esc(a.released&&a.released.at||'')+'. Printed: '+(a.printed?esc(a.printed.at)+' by '+esc(a.printed.by):'not yet')+'. Mailed: '+(a.mailed?esc(a.mailed.at)+' by '+esc(a.mailed.by):'not yet')+'.</div>':'';
       const bt=a.batch||{}; const bl='Batch '+esc(bt.number||1)+(bt.rule?' ('+esc(String(bt.rule).replace(/_/g,' '))+(bt.lots?', '+esc(bt.lots)+' lots':'')+')':'');
+      const L=a.layout_reissue; const O=L&&L.original;
+      const lay=L?'<div class="msg" style="color:#1A3050;margin-top:6px;"><b>Layout reissue</b> of the withdrawn original (formatting only): same lots, balances, cutoff, account numbers'+(L.same_manifest?' and manifest (identical)':'')+'.'+(L.pages!=null?' Text identical on '+esc(L.text_identical_pages)+' of '+esc(L.pages)+' pages.':' Not rendered yet.')+'</div>'
+        +(L.new_holds&&L.new_holds.length?'<div class="msg" style="color:#92400e;"><b>'+L.new_holds.length+' hold(s) placed on lots in this batch after the original build</b> (still in this batch; decide before release): '+L.new_holds.map(h=>esc(h.account_number)+' ('+esc(String(h.category||'').replace(/_/g,' '))+': '+esc(h.reason||'')+')').join('; ')+'</div>':(L.pages!=null?'<div class="k">No hold was placed on a lot of this batch after the original build.</div>':''))
+        +(O?'<details><summary>Withdrawn original (audit only, not for printing or mailing)</summary><div class="k">Approved '+esc(O.approved&&O.approved.at||'')+' by '+esc(O.approved&&O.approved.by||'')+(O.released?'. Released '+esc(O.released.at)+' by '+esc(O.released.by)+(O.released.note?' ('+esc(O.released.note)+')':''):'')+'. Withdrawn '+esc(O.withdrawn.at||'')+' by '+esc(O.withdrawn.by||'')+': '+esc(O.withdrawn.reason||'')+'.</div><div class="k" style="margin-top:4px;">Audit copies (owner only): '+(O.files||[]).map(f=>'<a href="#" onclick="event.preventDefault();openFile(\''+L.source_run_id+'\',\''+esc(f)+'\',true)">'+esc(f)+'</a>').join(' · ')+'</div></details>':''):'';
       const files=(a.files||[]).map(f=>'<a href="#" onclick="event.preventDefault();openFile(\''+a.run_id+'\',\''+esc(f)+'\')">'+esc(f)+'</a>').join(' · ');
       return '<div class="card"><div class="row"><span class="v" style="font-size:15px;">'+esc(a.community)+' <span class="k">'+bl+'</span></span><span class="pill '+st[1]+'">'+esc(st[0])+'</span></div>'
         +'<div class="scroll"><table><tr><th>Balance cutoff</th><th class="num">Statements</th><th class="num">Total due</th><th class="num">Mailing holds</th><th class="num">Counsel holds</th><th class="num">Exceptions</th><th class="num">Held amount</th></tr>'
         +'<tr><td>'+esc(a.balance_cutoff)+'</td><td class="num">'+esc(a.release.statements)+'</td><td class="num">'+usd(a.release.total_pay_this_amount)+'</td><td class="num">'+esc(a.held.mailing_holds)+'</td><td class="num">'+esc(a.held.counsel_hold)+'</td><td class="num">'+esc(a.held.exceptions)+'</td><td class="num">'+usd(a.held.held_pay_this_amount)+'</td></tr></table></div>'
         +'<div class="k" style="margin-top:6px;">Holds by category: '+cats+'. Built '+esc(a.built_at||'')+' at the request of '+esc(a.requested_by)+(a.provenance?' ('+esc(a.provenance.replace(/_/g,' '))+')':'')+'.</div>'
-        +pm+(a.error?'<div class="msg" style="color:#991b1b;">'+esc(a.error)+'</div>':'')
+        +lay+pm+(a.error?'<div class="msg" style="color:#991b1b;">'+esc(a.error)+'</div>':'')
         +(a.holds_changed_since_build?'<div class="msg" style="color:#92400e;">'+a.holds_changed_since_build+' mailing hold(s) changed after this build. Rebuild before approving.</div>':'')
         +'<details><summary>Verification</summary><div class="k">Cutoff printed on every statement: <b>'+(v.every_statement_states_the_cutoff?'yes':'no')+'</b>. Reconciles to owners on file: <b>'+(v.reconciles?'yes':'no')+'</b>. Scanlines present: <b>'+(v.scanlines_present?'yes':'no')+'</b>. Activity after the cutoff, not shown: '+esc((v.activity_after_cutoff_not_shown||{}).statements||0)+' statements. Interest: '+esc(v.interest_included||'')+'.</div>'
         +(unposted.length?'<div class="k" style="margin-top:6px;">Interest prepared but not posted, so NOT on these statements: '+unposted.map(x=>esc(x.process)+' '+esc(x.run_date)+' ('+esc(x.status)+', '+esc(x.owners)+' owners, '+usd(x.interest_cents/100)+')').join('; ')+'</div>':'')+'</details>'
@@ -134,7 +139,7 @@ async function loadPackage(){
         +'<details><summary>Mailing holds: '+((a.holds||{}).outstanding||[]).length+' outstanding, '+((a.holds||{}).released||[]).length+' released</summary><div class="scroll"><table><tr><th>Account</th><th>Status</th><th>Category</th><th>Reason</th><th>Recorded by</th><th>Released by, evidence</th></tr>'
         +[...((a.holds||{}).outstanding||[]),...((a.holds||{}).released||[])].map(h=>'<tr><td>'+esc(h.account)+'</td><td>'+esc(h.status)+'</td><td>'+esc(h.category.replace(/_/g,' '))+(h.restricted?' (owner approval)':'')+'</td><td>'+esc(h.reason)+((h.requirements||[]).length?'<div class="k" style="margin-top:4px;"><b>Release requires</b> (all of them, then the owner releases it himself): '+h.requirements.map(r=>esc(r.label)+' <span class="pill '+(r.status==='open'?'warn':'ok')+'">'+esc(r.status)+'</span>'+(r.evidence?' ('+esc(r.evidence.type)+' '+esc(String(r.evidence.id).slice(0,8))+', '+esc(r.satisfied_by||'')+')':'')+(r.waived_reason?' (waived by the owner: '+esc(r.waived_reason)+')':'')).join('; ')+'</div>':'')+'</td><td>'+esc(h.recorded_by)+(h.recorded_provenance?' ('+esc(h.recorded_provenance.replace(/_/g,' '))+')':'')+'</td><td>'+(h.released?esc(h.released.by)+(h.released.provenance?' ('+esc(h.released.provenance.replace(/_/g,' '))+')':'')+', '+esc((h.released.evidence||{}).type||'')+' '+esc((h.released.evidence||{}).id||'')+': '+esc(h.released.how||''):'')+'</td></tr>').join('')+'</table></div></details>'
         +(files?'<details><summary>Files</summary><div class="k">'+files+'</div></details>':'')
-        +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;">'+release+approve+'</div></div>';
+        +'<div style="display:flex;gap:10px;justify-content:flex-end;margin-top:10px;">'+withdraw+release+approve+'</div></div>';
     }).join('');
 }
 // Amanda's consolidated readiness report (stored; regenerated on change, by her oversight sweep, or by the button).
@@ -164,6 +169,11 @@ async function loadReadiness(){
   $('rd').innerHTML=html;
 }
 $('rdRefresh').onclick=async()=>{ try{ say('Regenerating...'); await jpost('/api/statement-runs/readiness/refresh?year='+encodeURIComponent($('year').value),{}); say('Report regenerated.'); loadReadiness(); }catch(e){ say(e.message,true); } };
+async function withdrawRun(id,name){
+  const reason=prompt('Withdraw the '+name+' build and rebuild the same lots? Nothing of it may have been printed or mailed. The rebuild needs your approval again.\n\nReason:');
+  if(reason===null) return; if(reason.trim().length<5){ say('State the reason (at least a few words).',true); return; }
+  try{ const d=await jpost('/api/statement-runs/runs/'+id+'/withdraw-rebuild',{reason}); say((d.existing?'Already withdrawn; its reissue is on file. ':'')+(d.note||'')+' ('+d.of_lots+' lots)'); loadPackage(); }catch(e){ say(e.message,true); }
+}
 async function approveRun(id,name){
   if(!confirm('Approve the '+name+' statement run for mailing? This approves exactly this build.')) return;
   try{ await jpost('/api/statement-runs/runs/'+id+'/approve',{}); say('Approved.'); loadPackage(); }catch(e){ say(e.message,true); }
@@ -176,7 +186,7 @@ async function markRun(id,what){
   const note=prompt(what==='printed'?'Printing note (who printed, how many):':'Mailing note (where and when mailed):'); if(note===null) return;
   try{ await jpost('/api/statement-runs/runs/'+id+'/'+what,{note}); say(what==='printed'?'Printing recorded.':'Mailing recorded.'); loadPackage(); }catch(e){ say(e.message,true); }
 }
-async function openFile(id,name){ const r=await af('/api/statement-runs/runs/'+id+'/file?name='+encodeURIComponent(name)); const d=await r.json().catch(()=>({})); if(d.url) window.open(d.url,'_blank','noopener'); else say(d.error||'Could not open the file',true); }
+async function openFile(id,name,audit){ const r=await af('/api/statement-runs/runs/'+id+'/file?name='+encodeURIComponent(name)+(audit?'&audit=1':'')); const d=await r.json().catch(()=>({})); if(d.url) window.open(d.url,'_blank','noopener'); else say(d.error||'Could not open the file',true); }
 
 const REG_STATES=[['awaiting','Awaiting a statement'],['on_hold','On hold'],['in_batch_unapproved','In a batch awaiting approval'],['approved','Approved, not printed'],['printed','Printed, not mailed'],['mailed','Mailed']];
 async function loadRegister(){

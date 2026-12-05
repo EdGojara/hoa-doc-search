@@ -20,7 +20,7 @@ const UUID = /^[0-9a-f-]{36}$/i;
 const staffBy = (u) => ({ who: u.email, provenance: null, executor: `staff:${u.email}`, user_id: u.user && u.user.id });
 const fail = (res, what, err) => {
   const code = err && err.code;
-  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'batch_taken', 'batch_empty', 'not_approved', '23514', 'check_violation', 'final_gate', 'register_not_reconciled', 'reissue_refused'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
+  const status = code === 'invalid_input' || code === 'config_missing' || code === 'evidence_required' || code === 'release_refused' || code === 'reclassify_refused' || code === 'requirement_refused' ? 400 : code === 'not_found' ? 404 : ['invalid_state', 'approved_exists', 'batch_taken', 'batch_empty', 'not_approved', '23514', 'check_violation', 'final_gate', 'register_not_reconciled', 'reissue_refused', 'already_printed', 'withdrawn'].includes(code) ? 409 : code === '42501' || code === 'owner_only' || code === 'owner_approval_required' || code === 'stricter_only' || code === 'owner_only' ? 403 : 500;
   console.error(`[statement_runs] ${what} failed:`, err && err.message);
   res.status(status).json({ error: status === 500 ? safeErrorMessage(err) : err.message, code: code || null });
 };
@@ -181,8 +181,9 @@ router.get('/runs/:id', async (req, res) => {
 });
 router.get('/runs/:id/file', async (req, res) => {
   try {
-    if (!(await requireStaff(req, res))) return;
-    res.json({ url: await SR.signedUrl(supabase, req.params.id, String(req.query.name || '')) });
+    const u = await requireStaff(req, res); if (!u) return;
+    const { isOwnerIdentity } = require('./_require_admin');
+    res.json({ url: await SR.signedUrl(supabase, req.params.id, String(req.query.name || ''), { audit: req.query.audit === '1', owner: isOwnerIdentity(u) }) });
   } catch (err) { fail(res, 'file', err); }
 });
 
@@ -209,6 +210,18 @@ router.post('/runs/:id/approve', express.json(), async (req, res) => {
     const u = await requireOwner(req, res); if (!u) return;
     res.json(await SR.approveRun(supabase, { run_id: req.params.id, user_id: u.user && u.user.id, email: u.email, note: (req.body || {}).note || null }));
   } catch (err) { fail(res, 'approve', err); }
+});
+// The owner withdraws an approved, unprinted run and its document is reissued with the current layout: same lots,
+// balances, cutoff, account numbers and manifest (migration 656, lib/statements/layout_reissue).
+router.post('/runs/:id/withdraw-rebuild', express.json(), async (req, res) => {
+  try {
+    const u = await requireOwner(req, res); if (!u) return;
+    const r = await SR.withdrawAndRebuild(supabase, { run_id: req.params.id, user_id: u.user && u.user.id, email: u.email, reason: (req.body || {}).reason });
+    const font = r.run && r.run.status === 'requested' ? await SR.fontAvailable(supabase) : false;
+    if (font) setImmediate(() => SR.executeRun(supabase, r.run.id).catch((e) => console.error('[statement_runs] layout reissue failed:', e.message)));
+    res.json({ withdrawn_run_id: r.withdrawn.id, run_id: r.run && r.run.id, existing: r.existing, of_lots: r.of_lots,
+      note: font ? 'Reissuing now with the current layout.' : 'Withdrawn. The reissue is rendered on the owner’s computer with the licensed font, checked page by page against the original, then appears here for approval.' });
+  } catch (err) { fail(res, 'withdraw and rebuild', err); }
 });
 router.post('/runs/:id/release', express.json(), async (req, res) => {
   try {
