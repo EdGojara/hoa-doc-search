@@ -300,6 +300,7 @@ const CHECKS = [
   'tests/test_former_client_everywhere.js',
   // Broadcasts (Ed 2026-12-04, migration 660): recipients, exclusions, approval, sanitizer, webhook.
   'tests/test_broadcast_policy.js',
+  'tests/test_broadcast_controls.js',
   'tests/test_bank_correspondence.js',
   'tests/test_vigilance.js',
   'tests/test_reply_engine.js',
@@ -431,6 +432,7 @@ const CHECKS = [
   'tests/test_demo_email_test_exception.js',
   'tests/test_messaging_release.js',
   'tests/test_comms_threads.js',
+  'tests/test_draft_unread_attachments.js',
   'tests/test_portal_responder.js',
   'tests/test_disclosure_discipline.js',
   'tests/test_report_delivery.js',
@@ -651,6 +653,7 @@ const CHECKS = [
   'tests/test_acc_one_workflow.js',
   'tests/test_delivery_window.js',
   'tests/test_acc_annie_issue.js',
+  'tests/test_acc_committee_voting_retired.js',
   'tests/test_acc_property_history.js',
   'tests/test_acc_case_thread.js',
   'tests/test_ssot_readers.js',

@@ -48,6 +48,8 @@ ALTER TABLE email_campaigns
   ADD COLUMN IF NOT EXISTS submitted_preview_hash TEXT,
   ADD COLUMN IF NOT EXISTS approved_by_user_id    UUID,
   ADD COLUMN IF NOT EXISTS approved_by_name       TEXT,
+  -- An AI teammate the owner delegated approval to (BROADCAST_APPROVERS persona:<name>); NULL for a person.
+  ADD COLUMN IF NOT EXISTS approved_by_persona    TEXT,
   ADD COLUMN IF NOT EXISTS approved_at            TIMESTAMPTZ,
   ADD COLUMN IF NOT EXISTS approved_preview_hash  TEXT,
   ADD COLUMN IF NOT EXISTS prepared_by_persona    TEXT,
@@ -65,21 +67,23 @@ ALTER TABLE email_campaigns
   ADD COLUMN IF NOT EXISTS complained_count       INTEGER NOT NULL DEFAULT 0,
   ADD COLUMN IF NOT EXISTS paper_needed_count     INTEGER NOT NULL DEFAULT 0;
 
--- Replace the inline CHECKs on status and scope (Postgres's automatic names
--- from migration 185).
+-- Replace the inline CHECK on status (Postgres's automatic name from migration 185).
+-- The scope CHECK from 185 already allows exactly ('single_community','all_communities'),
+-- so it is left untouched (re-adding it unchanged failed verify, attempt 958b306e, 2026-12-05).
 ALTER TABLE email_campaigns DROP CONSTRAINT IF EXISTS email_campaigns_status_check;
-ALTER TABLE email_campaigns DROP CONSTRAINT IF EXISTS email_campaigns_scope_check;
 
 ALTER TABLE email_campaigns
   ADD CONSTRAINT email_campaigns_status_check CHECK (status IN (
     'draft','pending_approval','approved','scheduled','sending','sent','partial_failure','failed','cancelled')),
-  ADD CONSTRAINT email_campaigns_scope_check CHECK (scope IN ('single_community','all_communities')),
   ADD CONSTRAINT email_campaigns_notice_class_check CHECK (notice_class IN ('essential_statutory','essential_association','optional')),
   ADD CONSTRAINT email_campaigns_channels_check CHECK (
     cardinality(channels) BETWEEN 1 AND 2 AND channels <@ ARRAY['email','portal']::text[]),
   ADD CONSTRAINT email_campaigns_source_type_check CHECK (source_type IS NULL OR source_type IN ('agenda','newsletter','manual','template_copy')),
-  -- An approval is always of one exact preview.
-  ADD CONSTRAINT email_campaigns_approval_hash_check CHECK (approved_at IS NULL OR (approved_preview_hash IS NOT NULL AND approved_by_user_id IS NOT NULL));
+  -- An approval is always of one exact preview, by exactly one named approver: a signed-in person
+  -- or a delegated AI teammate (never neither, never both).
+  ADD CONSTRAINT email_campaigns_approval_hash_check CHECK (approved_at IS NULL OR (approved_preview_hash IS NOT NULL
+    AND ((approved_by_user_id IS NOT NULL) <> (approved_by_persona IS NOT NULL)))),
+  ADD CONSTRAINT email_campaigns_approved_by_persona_check CHECK (approved_by_persona IS NULL OR approved_by_persona ~ '^[a-z][a-z_]{1,30}$');
 
 CREATE INDEX IF NOT EXISTS idx_email_campaigns_scheduled
   ON email_campaigns (scheduled_for) WHERE status = 'scheduled';

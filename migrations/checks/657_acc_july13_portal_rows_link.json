@@ -1,0 +1,57 @@
+{
+  "migration": "657_acc_july13_portal_rows_link.sql",
+  "summary": "Data only (Ed 2026-12-04, reconcile the July 13 duplicates): links three legacy community_applications ARC rows (written by the old email door on 2026-07-13) to the decided acc_decisions cases they became. Each is verified by the same source email as its archived email twin, which is duplicate_of the decided case. Sets acc_decision_id, final_status approved and final_decided_at; the prior status is kept in internal_notes and in a new application_state_log row. The fourth row (Eaglewood, a former client) is out of scope and left exactly as it is. No schema change, no case change, no email.",
+  "requires": [
+    "333_acc_portal_link.sql"
+  ],
+  "preflight": [
+    {
+      "name": "the three rows are still unlinked and carry the verified emails",
+      "sql": "SELECT count(*)::int FROM community_applications WHERE acc_decision_id IS NULL AND id IN ('e5c96718-27cf-433a-a803-45890c0f8e6d','5e148df9-118c-4052-b3ab-b1b4a5219f17','57cc1c81-fee8-42a2-b797-3aacb4d6c4a5') AND intake_source_ref LIKE 'email:%'",
+      "expect": 3
+    },
+    {
+      "name": "the three target cases are decided approvals",
+      "sql": "SELECT count(*)::int FROM acc_decisions WHERE id IN ('3082584c-95b5-4d56-a282-4810f3110bf4','f8a8bf0e-aa64-4ce2-93b4-e4a85e2898b9','66891662-f5df-4b46-8282-dc05e0831ea4') AND status = 'decided' AND decision_type IN ('approved','approved_with_conditions')",
+      "expect": 3
+    }
+  ],
+  "expected_changes": [
+    "community_applications: 3 rows gain acc_decision_id, final_status approved, final_decided_at and an internal note recording the prior status.",
+    "application_state_log: 3 rows added (system, migration 657).",
+    "No schema change; acc_decisions, letters and email are untouched; the Eaglewood row is unchanged."
+  ],
+  "objects": {
+    "added": [],
+    "changed": [],
+    "removed": []
+  },
+  "row_changes": {
+    "community_applications": 0,
+    "application_state_log": 3,
+    "acc_decisions": 0
+  },
+  "protected": [
+    {
+      "table": "acc_decisions",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "the three rows are linked to their decided cases",
+      "sql": "SELECT count(*)::int FROM community_applications WHERE (id, acc_decision_id) IN (('e5c96718-27cf-433a-a803-45890c0f8e6d'::uuid,'3082584c-95b5-4d56-a282-4810f3110bf4'::uuid),('5e148df9-118c-4052-b3ab-b1b4a5219f17'::uuid,'f8a8bf0e-aa64-4ce2-93b4-e4a85e2898b9'::uuid),('57cc1c81-fee8-42a2-b797-3aacb4d6c4a5'::uuid,'66891662-f5df-4b46-8282-dc05e0831ea4'::uuid)) AND final_status = 'approved'",
+      "expect": 3
+    },
+    {
+      "name": "history recorded",
+      "sql": "SELECT count(*)::int FROM application_state_log WHERE actor_display_name = 'migration 657'",
+      "expect": 3
+    },
+    {
+      "name": "the Eaglewood row is untouched",
+      "sql": "SELECT count(*)::int FROM community_applications WHERE id = 'd2c61b8b-9322-4f5d-8b32-3f96298956fb' AND acc_decision_id IS NULL AND final_status = 'pending_review'",
+      "expect": 1
+    }
+  ]
+}

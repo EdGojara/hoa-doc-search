@@ -19,10 +19,13 @@
 //   GET    /:id/recipients        ledger page (after release), filter by status/reason
 //   GET    /:id/recipients.csv    export; ?needs_paper=1 is the mail handoff list
 //   POST   /:id/send-test         one render to the signed-in employee or a Resend test address
-//   POST   /:id/submit            {preview_hash}: to the owner for approval,
-//                                 or (a targeted staff send under the threshold) released
-//   POST   /:id/approve           OWNER: {preview_hash} approve exactly what was previewed
-//   POST   /:id/return            OWNER: back to draft with a note
+//   POST   /:id/submit            {preview_hash}: to an approver (every broadcast by default,
+//                                 BROADCAST_APPROVAL_SCOPE; see lib/comms/broadcast/controls)
+//   POST   /:id/approve           APPROVER (BROADCAST_APPROVERS, default the owner): {preview_hash}
+//                                 approve exactly what was previewed (lib/comms/broadcast/approve)
+//   POST   /:id/return            APPROVER: back to draft with a note
+//   GET    /legacy/report         old Email Blast campaigns sending/scheduled without a bound preview
+//   POST   /:id/close-legacy      APPROVER: close one (history kept; never auto-resumed)
 //   POST   /:id/cancel            stop a draft, pending, approved or scheduled broadcast
 //   POST   /images                upload an image for the body (served by signed link)
 //   POST   /:id/attachments       upload an attachment; DELETE /:id/attachments/:idx
@@ -45,6 +48,8 @@ const A = require('../lib/comms/broadcast/audience');
 const R = require('../lib/comms/broadcast/render');
 const S = require('../lib/comms/broadcast/send');
 const Prep = require('../lib/comms/broadcast/prepare');
+const C = require('../lib/comms/broadcast/controls');
+const Ap = require('../lib/comms/broadcast/approve');
 const { fetchAllQuery } = require('../lib/db/fetch_all');
 
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
@@ -57,12 +62,17 @@ async function staff(req, res) {
   const { getAuthedUser } = require('./_require_admin');
   const u = await getAuthedUser(req);
   if (!u) { res.status(401).json({ error: 'not_authenticated', detail: 'Sign in to trustEd to work on broadcasts.' }); return null; }
-  return { id: u.user.id, name: u.full_name || u.email, email: String(u.email || '').toLowerCase(), raw: u };
+  const { isOwnerIdentity } = require('./_require_admin');
+  return { id: u.user.id, name: u.full_name || u.email, email: String(u.email || '').toLowerCase(), is_owner: isOwnerIdentity(u), raw: u };
 }
-async function owner(req, res) {
-  const { requireOwner } = require('./_require_admin');
-  const u = await requireOwner(req, res);
-  return u ? { id: u.user.id, name: u.full_name || u.email, email: String(u.email || '').toLowerCase() } : null;
+/** The signed-in person as an approver (controls.canApprove decides whether they may). */
+function asApprover(u) { return { kind: 'user', id: u.id, name: u.name, email: u.email, is_owner: !!u.is_owner }; }
+/** Signed in AND an authorized approver for this broadcast (BROADCAST_APPROVERS; default the owner). */
+async function approver(req, res, campaign) {
+  const u = await staff(req, res); if (!u) return null;
+  const ok = C.canApprove(asApprover(u), campaign || {});
+  if (!ok.allowed) { res.status(403).json({ error: ok.reason, detail: ok.reason === 'not_an_approver' ? 'Only an authorized broadcast approver can do this.' : 'You cannot approve a broadcast you prepared.' }); return null; }
+  return u;
 }
 async function load(id) {
   const { data, error } = await supabase.from('email_campaigns').select('*').eq('id', id).maybeSingle();
@@ -95,11 +105,21 @@ router.use(async (req, res, next) => {
   const { getAuthedUser, isOwnerIdentity } = require('./_require_admin');
   const u = await getAuthedUser(req);
   if (!u) return res.status(401).json({ error: 'not_authenticated', detail: 'Sign in to trustEd to work on broadcasts.' });
-  req.broadcastViewer = { id: u.user.id, name: u.full_name || u.email, is_owner: isOwnerIdentity(u) };
+  req.broadcastViewer = { id: u.user.id, name: u.full_name || u.email, email: String(u.email || '').toLowerCase(), is_owner: isOwnerIdentity(u) };
   return next();
 });
 
-router.get('/viewer', (req, res) => res.json({ ...req.broadcastViewer, approval_threshold: P.approvalThreshold() }));
+router.get('/viewer', async (req, res) => {
+  const v = req.broadcastViewer;
+  const approvers = C.approverEntries();
+  res.json({ ...v, approval_threshold: P.approvalThreshold(),
+    // Ed 2026-12-04: who approves is configuration (BROADCAST_APPROVERS), and the master switch is BROADCAST_RELEASE.
+    can_approve: C.canApprove({ kind: 'user', id: v.id, email: v.email, is_owner: v.is_owner }, {}).allowed,
+    approvers: approvers.filter((a) => !a.startsWith('persona:')).map((a) => ({ staff: a })),
+    ai_approver: { persona: 'amanda', action_class: 'broadcast_approval', granted: await require('../lib/comms/broadcast/amanda_approval').authorityFor(supabase, {}).then((a) => !!a).catch(() => false) },
+    approval_scope: C.approvalScope(), release_mode: C.releaseMode(),
+    release_note: C.releaseMode() === 'on' ? null : C.releaseAllowedFor({ is_demo: false }).reason });
+});
 
 // Lot picker for the property filter: address search inside one community.
 router.get('/property-search', async (req, res) => {
@@ -151,6 +171,8 @@ async function previewOf(campaign, { samples = 3 } = {}) {
   }
   return {
     preview_hash: hash, counts: ledger.counts, cross_check: ledger.cross_check, refused_communities: ledger.refused,
+    communities: ledger.communities.map((c) => ({ id: c.id, name: c.name, is_demo: !!c.is_demo, release: C.releaseAllowedFor(c) })),
+    release_mode: C.releaseMode(),
     approval_required: reasons.length > 0, approval_reasons: reasons.map((r) => ({ code: r, label: P.APPROVAL_REASON_LABELS[r] })),
     approval_threshold: P.approvalThreshold(), wording_problems: wording,
     notice: { class: campaign.notice_class, label: P.LABELS[campaign.notice_class],
@@ -321,7 +343,7 @@ router.post('/:id/attachments', upload.single('file'), async (req, res) => {
     const path = `broadcasts/${c.id}/${crypto.randomUUID()}-${safe}`;
     const up = await supabase.storage.from('documents').upload(path, f.buffer, { contentType: f.mimetype, upsert: false });
     if (up.error) throw up.error;
-    const attachments = [...(c.attachments || []), { storage_path: path, filename: safe, mime: f.mimetype, size_bytes: f.size }];
+    const attachments = [...(c.attachments || []), { storage_path: path, filename: safe, mime: f.mimetype, size_bytes: f.size, sha256: crypto.createHash('sha256').update(f.buffer).digest('hex') }];
     const { error } = await supabase.from('email_campaigns').update({ attachments }).eq('id', c.id).eq('status', 'draft');
     if (error) throw error;
     res.json({ ok: true, attachments });
@@ -456,20 +478,32 @@ router.post('/:id/submit', json, async (req, res) => {
     if (p.wording_problems.length) return res.status(409).json({ error: 'wording', problems: p.wording_problems });
     if (!p.counts.email.will_send && !p.counts.portal.lots && !p.counts.needs_paper) return res.status(409).json({ error: 'no_recipients' });
     const reasons = p.approval_reasons.map((r) => r.code);
+    // Ed 2026-12-04: every broadcast goes to an approver (BROADCAST_APPROVAL_SCOPE 'all', the default).
+    if (!reasons.length && C.approvalScope() === 'all') { reasons.push('approval_required_all'); p.approval_reasons.push({ code: 'approval_required_all', label: 'Every broadcast needs approval (current setting)' }); }
     if (reasons.length) {
       const O = require('../lib/team/objectives');
       const obj = c.objective_id ? null : await O.openObjective(supabase, {
-        communityId: c.target_community_id || null, title: `Broadcast awaiting Ed's approval: ${String(c.subject_template).slice(0, 90)}`,
+        communityId: c.target_community_id || null, title: `Broadcast awaiting approval: ${String(c.subject_template).slice(0, 90)}`,
         goal: `Approve or return the broadcast "${String(c.subject_template).slice(0, 120)}" (${p.counts.email.will_send} emails, ${p.counts.portal.lots} portal lots, ${p.counts.needs_paper} needing the mailed notice). Prepared by ${c.prepared_by_persona || u.name}.`,
-        objectiveType: 'other', ownerPersona: 'amanda', nextAction: 'Owner approval in Communications, Broadcasts', nextActionDue: dueOf(c),
+        objectiveType: 'other', ownerPersona: 'amanda', nextAction: 'Approval in Communications, Broadcasts', nextActionDue: dueOf(c),
       });
       const { error } = await supabase.from('email_campaigns').update({ status: 'pending_approval', approval_required: true, approval_reasons: reasons,
         submitted_at: new Date().toISOString(), submitted_preview_hash: p.preview_hash, ...(obj ? { objective_id: obj.id } : {}) }).eq('id', c.id).eq('status', 'draft');
       if (error) throw error;
-      await audit(c, u, 'broadcast_submitted', `Submitted for the owner's approval: ${reasons.join(', ')}`, { new_value: { preview_hash: p.preview_hash, counts: p.counts.email } });
+      await audit(c, u, 'broadcast_submitted', `Submitted for approval: ${reasons.join(', ')}`, { new_value: { preview_hash: p.preview_hash, counts: p.counts.email } });
+      // Amanda reviews it once, only if Ed has granted her standing broadcast authority (no row = nothing happens).
+      setImmediate(async () => {
+        try {
+          const fresh = await load(c.id);
+          const r = await require('../lib/comms/broadcast/amanda_approval').reviewSubmitted(supabase, fresh, { previewOf: (x) => previewOf(x, { samples: 0 }), send: S });
+          if (!r.skipped) console.log(`[broadcast] Amanda review ${c.id}: ${JSON.stringify(r)}`);
+        } catch (e) { console.error(`[broadcast] Amanda review ${c.id} failed (stays with a person): ${e.message}`); }
+      });
       return res.json({ ok: true, status: 'pending_approval', approval_reasons: p.approval_reasons });
     }
-    // A targeted, staff-prepared, non-statutory send under the threshold: the preparer releases it.
+    // Only with BROADCAST_APPROVAL_SCOPE 'policy': a targeted, staff-prepared, non-statutory send under the threshold.
+    const off = (p.communities || []).filter((x) => !x.release.allowed);
+    if (!p.communities.length || off.length) return res.status(409).json({ error: 'broadcast_release_off', detail: C.releaseAllowedFor({ is_demo: false }).reason });
     const sched = c.scheduled_for && Date.parse(c.scheduled_for) > Date.now() + 60000;
     const { data: upd, error } = await supabase.from('email_campaigns').update({ status: sched ? 'scheduled' : 'approved', approval_required: false, approval_reasons: [],
       submitted_at: new Date().toISOString(), submitted_preview_hash: p.preview_hash, approved_at: new Date().toISOString(), approved_by_user_id: u.id,
@@ -484,31 +518,22 @@ router.post('/:id/submit', json, async (req, res) => {
 // ---------------------------------------------------------------- owner approval
 router.post('/:id/approve', json, async (req, res) => {
   try {
-    const o = await owner(req, res); if (!o) return;
+    const u = await staff(req, res); if (!u) return;
     const c = await load(req.params.id);
     if (!c) return res.status(404).json({ error: 'not_found' });
-    if (c.status !== 'pending_approval') return res.status(409).json({ error: 'not_pending_approval', status: c.status });
     const p = await previewOf(c, { samples: 0 });
-    const b = req.body || {};
-    if (!b.preview_hash || b.preview_hash !== p.preview_hash) return res.status(409).json({ error: 'preview_changed', detail: 'The recipients or content changed since your preview. Preview again before approving.', preview_hash: p.preview_hash });
-    if (!p.cross_check.ok) return res.status(409).json({ error: 'roster_cross_check_failed', cross_check: p.cross_check });
-    if (p.wording_problems.length) return res.status(409).json({ error: 'wording', problems: p.wording_problems });
-    const sched = c.scheduled_for && Date.parse(c.scheduled_for) > Date.now() + 60000;
-    const { data: upd, error } = await supabase.from('email_campaigns').update({ status: sched ? 'scheduled' : 'approved', approved_at: new Date().toISOString(),
-      approved_by_user_id: o.id, approved_by_name: o.name, approved_preview_hash: p.preview_hash }).eq('id', c.id).eq('status', 'pending_approval').select('*').single();
-    if (error) throw error;
-    await audit(c, o, 'broadcast_approved', `Owner approved ${p.counts.email.will_send} emails, ${p.counts.portal.lots} portal lots${sched ? `, release ${c.scheduled_for}` : ', release now'}`, { new_value: { preview_hash: p.preview_hash } });
-    if (c.objective_id) await require('../lib/team/objectives').advanceObjective(supabase, c.objective_id, { nextAction: sched ? `Scheduled release ${new Date(c.scheduled_for).toLocaleString('en-US', { timeZone: 'America/Chicago' })} Central` : 'Releasing now', actor: 'amanda', note: `approved by ${o.name}` });
-    if (sched) S.arm(upd); else setImmediate(() => S.release(c.id).catch((e) => console.error(`[broadcast] release ${c.id}: ${e.message}`)));
-    res.json({ ok: true, status: upd.status, scheduled_for: upd.scheduled_for });
+    // One path for every approver (lib/comms/broadcast/approve): bound to this exact preview_hash.
+    const out = await Ap.approve(c, asApprover(u), (req.body || {}).preview_hash, { supabase, preview: p, audit, send: S });
+    if (!out.ok) { const { status, ok, ...body } = out; return res.status(status || 409).json(body); }
+    res.json({ ok: true, status: out.status, scheduled_for: out.scheduled_for });
   } catch (e) { fail(res, e, 'approve'); }
 });
 
 router.post('/:id/return', json, async (req, res) => {
   try {
-    const o = await owner(req, res); if (!o) return;
     const c = await load(req.params.id);
     if (!c) return res.status(404).json({ error: 'not_found' });
+    const o = await approver(req, res, {}); if (!o) return;
     if (c.status !== 'pending_approval') return res.status(409).json({ error: 'not_pending_approval', status: c.status });
     const note = String((req.body || {}).note || '').trim();
     if (!note) return res.status(400).json({ error: 'note_required' });
@@ -528,7 +553,7 @@ router.post('/:id/cancel', json, async (req, res) => {
     if (!c) return res.status(404).json({ error: 'not_found' });
     if (!['draft', 'pending_approval', 'approved', 'scheduled'].includes(c.status)) return res.status(409).json({ error: 'not_cancellable', status: c.status, detail: 'A broadcast that is sending or sent cannot be cancelled.' });
     // Cancelling an owner-approved broadcast is the owner's (or the preparer's own targeted send).
-    if (['approved', 'scheduled'].includes(c.status) && c.approval_required) { const o = await owner(req, res); if (!o) return; }
+    if (['approved', 'scheduled'].includes(c.status) && c.approval_required) { const o = await approver(req, res, {}); if (!o) return; }
     const reason = String((req.body || {}).reason || '').trim() || 'Cancelled';
     const { error } = await supabase.from('email_campaigns').update({ status: 'cancelled', cancelled_reason: reason.slice(0, 500) }).eq('id', c.id).in('status', ['draft', 'pending_approval', 'approved', 'scheduled']);
     if (error) throw error;
@@ -537,6 +562,42 @@ router.post('/:id/cancel', json, async (req, res) => {
     if (c.objective_id) await require('../lib/team/objectives').closeObjective(supabase, c.objective_id, { reason: `Broadcast cancelled: ${reason}`, actor: 'amanda' });
     res.json({ ok: true, status: 'cancelled' });
   } catch (e) { fail(res, e, 'cancel'); }
+});
+
+// ---------------------------------------------------------------- legacy campaigns (Ed 2026-12-04)
+// Campaigns from the old Email Blast that are mid-send, scheduled or approved without a bound preview.
+// Never resumed automatically (send.js). History is kept; an approver may close one, and anyone may copy
+// it into a new draft that goes through preview and approval.
+const LEGACY_STATUSES = ['sending', 'scheduled', 'approved', 'partial_failure'];
+router.get('/legacy/report', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('email_campaigns')
+      .select('id, target_community_id, scope, subject_template, status, total_recipients, sent_count, delivered_count, failed_count, scheduled_for, sent_at, created_by, created_at, approved_preview_hash, submitted_preview_hash')
+      .in('status', LEGACY_STATUSES).order('created_at', { ascending: false }).limit(500);
+    if (error) throw error;
+    const legacy = (data || []).filter((c) => C.isLegacy(c));
+    const ids = [...new Set(legacy.map((c) => c.target_community_id).filter(Boolean))];
+    const names = {};
+    if (ids.length) { const r = await supabase.from('communities').select('id, name').in('id', ids); if (r.error) throw r.error; for (const x of r.data || []) names[x.id] = x.name; }
+    res.json({ legacy: legacy.map(({ approved_preview_hash, submitted_preview_hash, ...c }) => ({ ...c, community_name: c.target_community_id ? names[c.target_community_id] || null : 'All associations' })),
+      note: 'Never resumed automatically. Close to keep the history, or copy into a new broadcast for approval.' });
+  } catch (e) { fail(res, e, 'legacy report'); }
+});
+router.post('/:id/close-legacy', json, async (req, res) => {
+  try {
+    const c = await load(req.params.id);
+    if (!c) return res.status(404).json({ error: 'not_found' });
+    const u = await approver(req, res, {}); if (!u) return;
+    if (!C.isLegacy(c) || !LEGACY_STATUSES.includes(c.status)) return res.status(409).json({ error: 'not_legacy', status: c.status });
+    const reason = String((req.body || {}).reason || '').trim() || 'Closed: legacy campaign not released';
+    // Sent rows and counts stay; only the status changes, so nothing can release it.
+    const { error } = await supabase.from('email_campaigns').update({ status: 'cancelled', cancelled_reason: reason.slice(0, 500),
+      notes: `${c.notes ? c.notes + '\n' : ''}[${new Date().toISOString()}] Legacy campaign closed by ${u.name} (was ${c.status})` }).eq('id', c.id).eq('status', c.status);
+    if (error) throw error;
+    require('../lib/email/delivery_window').disarm(`campaign:${c.id}`);
+    await audit(c, u, 'broadcast_legacy_closed', reason, { old_value: { status: c.status } });
+    res.json({ ok: true, status: 'cancelled' });
+  } catch (e) { fail(res, e, 'close legacy'); }
 });
 
 module.exports = router;
