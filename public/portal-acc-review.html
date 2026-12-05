@@ -71,6 +71,10 @@
 </header>
 
 <div class="container">
+  <div class="panel" id="retired-notice" style="border-left:4px solid var(--navy);">
+    <h2>Committee voting has moved</h2>
+    <p style="color: var(--ink-soft); margin:0;">Architectural decisions are now recorded on each application in the association's review workflow. This page is kept for reference only; votes can no longer be cast here.</p>
+  </div>
   <div id="content">
     <div class="loading">Loading…</div>
   </div>
@@ -104,14 +108,14 @@ async function loadQueue() {
       $('content').innerHTML = `
         <div class="panel">
           <h2>You're all caught up</h2>
-          <p style="color: var(--ink-soft);">No applications awaiting your vote right now. You'll get an email when one is ready.</p>
+          <p style="color: var(--ink-soft);">There are no committee reviews on file for you.</p>
         </div>
       `;
       return;
     }
     $('content').innerHTML = `
       <div class="panel">
-        <h2>${apps.length} application${apps.length === 1 ? '' : 's'} awaiting your vote</h2>
+        <h2>${apps.length} application${apps.length === 1 ? '' : 's'} on file</h2>
         <div>${apps.map(a => {
           const h = ageHours(a.forwarded_to_committee_at);
           const urgent = h != null && h > 72;
@@ -219,24 +223,14 @@ function renderReview(d) {
         <div class="panel">
           <h2>Bedrock's proposed decision letter</h2>
           <div style="font-size:12px; color: var(--ink-faint); margin-bottom:8px;">
-            Bedrock staff has analyzed the application and proposes the letter below. Your vote confirms or pushes back. The homeowner will not see this until the committee approves.
+            Bedrock staff has analyzed the application and proposes the letter below. Shown for reference.
           </div>
           <iframe class="letter" id="letter-iframe" sandbox="allow-same-origin"></iframe>
         </div>
 
         <div class="panel">
-          <h2>Your vote</h2>
-          <div class="vote-row" id="vote-row">
-            <button class="vote-btn approve ${myVote?.vote === 'approve' ? 'selected' : ''}" data-vote="approve">✓ Approve</button>
-            <button class="vote-btn deny ${myVote?.vote === 'deny' ? 'selected' : ''}" data-vote="deny">✗ Deny</button>
-            <button class="vote-btn info ${myVote?.vote === 'request_more_info' ? 'selected' : ''}" data-vote="request_more_info">? More info</button>
-            <button class="vote-btn abstain ${myVote?.vote === 'abstain' ? 'selected' : ''}" data-vote="abstain">⊘ Abstain</button>
-          </div>
-          <textarea class="comments" id="comments" placeholder="Optional — comments visible to Bedrock and other committee members (never to the homeowner).">${esc(myVote?.comments || '')}</textarea>
-          <div style="display:flex; align-items:center; gap:14px; margin-top:10px;">
-            <button id="cast-btn" disabled style="background: var(--navy); color:#fff; border:0; padding:10px 22px; border-radius:7px; font-weight:600; font-size:13px; cursor:pointer; font-family: inherit;">Cast vote</button>
-            <div id="cast-status" style="font-size:12.5px;"></div>
-          </div>
+          <h2>Your recorded vote</h2>
+          <div style="font-size:13px; color: var(--ink-soft);">${myVote ? esc(myVote.vote) + (myVote.comments ? ': ' + esc(myVote.comments) : '') : 'No vote recorded.'}</div>
         </div>
       </div>
     </div>
@@ -250,44 +244,6 @@ function renderReview(d) {
     iframe.contentWindow.document.close();
   }
 
-  // Wire vote buttons
-  let selected = myVote?.vote || null;
-  const buttons = document.querySelectorAll('#vote-row .vote-btn');
-  const castBtn = $('cast-btn');
-  buttons.forEach(b => b.addEventListener('click', () => {
-    selected = b.dataset.vote;
-    buttons.forEach(x => x.classList.remove('selected'));
-    b.classList.add('selected');
-    castBtn.disabled = false;
-  }));
-  if (selected) castBtn.disabled = false;
-
-  castBtn.addEventListener('click', async () => {
-    if (!selected) return;
-    castBtn.disabled = true;
-    $('cast-status').textContent = 'Saving…';
-    try {
-      const r = await fetch('/api/portal/acc-reviews/' + encodeURIComponent(a.id) + '/vote', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ vote: selected, comments: $('comments').value.trim() || null }),
-      });
-      const j = await r.json();
-      if (!r.ok || !j.ok) throw new Error(j.error || 'save failed');
-      let msg = `✓ Vote recorded: ${selected}. `;
-      if (j.quorum?.outcome === 'approved') msg += `Quorum met (${j.quorum.reason}) — letter queued for delivery.`;
-      else if (j.quorum?.outcome === 'denied') msg += `Vote raised concerns — Bedrock will follow up.`;
-      else msg += `${j.quorum?.reason || 'awaiting more votes'}.`;
-      $('cast-status').textContent = msg;
-      $('cast-status').style.color = 'var(--good)';
-      setTimeout(() => loadQueue(), 1800);
-    } catch (e) {
-      $('cast-status').textContent = '✗ ' + e.message;
-      $('cast-status').style.color = 'var(--bad)';
-      castBtn.disabled = false;
-    }
-  });
 }
 
 // Direct-link mode: /portal/acc-review?app=<id>

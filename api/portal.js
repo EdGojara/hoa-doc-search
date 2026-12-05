@@ -4039,123 +4039,15 @@ router.get('/acc-reviews/:appId', async (req, res) => {
   }
 });
 
-// POST /api/portal/acc-reviews/:appId/vote — cast or update my vote
-router.post('/acc-reviews/:appId/vote', express.json({ limit: '16kb' }), async (req, res) => {
-  try {
-    const { portalUserId } = resolvePortalUser(req);
-    if (!portalUserId) return res.status(401).json({ error: 'not_signed_in' });
-    const { vote, comments } = req.body || {};
-    if (!['approve','deny','request_more_info','abstain'].includes(vote)) {
-      return res.status(400).json({ error: 'invalid_vote' });
-    }
-    const { data: pu } = await supabase
-      .from('portal_users')
-      .select('contact_id, email, full_name')
-      .eq('id', portalUserId)
-      .maybeSingle();
-    if (!pu?.contact_id) return res.status(403).json({ error: 'no_contact_linkage' });
-
-    // Load app + community workflow
-    const { data: app } = await supabase
-      .from('community_applications')
-      .select('id, community_id, final_status, community:communities(id, name, slug, arc_approval_workflow, arc_acc_min_approvals)')
-      .eq('id', req.params.appId)
-      .maybeSingle();
-    if (!app) return res.status(404).json({ error: 'application_not_found' });
-    if (app.final_status !== 'pending_committee_review') {
-      return res.status(409).json({ error: 'application_not_in_committee_review' });
-    }
-
-    // Verify reviewer is on the committee
-    const { data: scope } = await supabase
-      .from('community_arc_committee')
-      .select('id')
-      .eq('community_id', app.community_id)
-      .eq('contact_id', pu.contact_id)
-      .eq('is_active', true)
-      .is('removed_at', null)
-      .maybeSingle();
-    if (!scope) return res.status(403).json({ error: 'not_authorized' });
-
-    // Upsert vote
-    const { error: voteErr } = await supabase
-      .from('application_committee_votes')
-      .upsert({
-        application_id: app.id,
-        committee_member_contact_id: pu.contact_id,
-        vote,
-        comments: comments || null,
-        voted_at: new Date().toISOString(),
-        vote_source: 'portal',
-        ip_address: req.ip || null,
-      }, { onConflict: 'application_id,committee_member_contact_id' });
-    if (voteErr) throw voteErr;
-
-    // Tally + evaluate quorum
-    const { getActiveCommitteeMembers, tallyVotes, evaluateQuorum } = require('../lib/applications/committee');
-    const members = await getActiveCommitteeMembers(supabase, app.community_id);
-    const { counts } = await tallyVotes(supabase, app.id);
-    const quorum = evaluateQuorum({
-      workflow: app.community.arc_approval_workflow,
-      minApprovals: app.community.arc_acc_min_approvals || 0,
-      activeMemberCount: members.length,
-      counts,
-    });
-
-    // If quorum reached approve → auto-send to homeowner
-    // If denial → stay in pending_committee_review (Bedrock staff decides)
-    // If pending → no further action
-    let triggered = null;
-    if (quorum.outcome === 'approved') {
-      try {
-        // Internal callback to send-decision endpoint with skip_committee=true
-        // so it bypasses this check and actually delivers the email.
-        const finalStatus = 'approved';
-        const internalReq = {
-          params: { id: app.id },
-          body: { final_status: finalStatus, skip_committee: true },
-          headers: req.headers,
-          ip: req.ip,
-        };
-        // We can't call the endpoint directly without auth machinery; instead
-        // mark the application back to pending_send and let Bedrock staff
-        // confirm + click send. The committee approved; staff still owns the
-        // physical send button (the audit chain is cleaner this way).
-        await supabase
-          .from('community_applications')
-          .update({ final_status: 'pending_send' })
-          .eq('id', app.id);
-        triggered = { action: 'quorum_met_pending_send' };
-      } catch (e) {
-        console.warn('[portal/acc-reviews/vote] quorum trigger failed (non-fatal):', e.message);
-      }
-    }
-
-    // Audit
-    try {
-      await supabase.from('application_state_log').insert({
-        application_id: app.id,
-        from_status: 'pending_committee_review',
-        to_status: triggered ? 'pending_send' : 'pending_committee_review',
-        actor_kind: 'committee_member',
-        actor_id: pu.contact_id,
-        actor_display_name: pu.full_name || pu.email,
-        reason: `vote_${vote}`,
-        metadata: { counts, quorum_outcome: quorum.outcome, quorum_reason: quorum.reason },
-      });
-    } catch (_) {}
-
-    res.json({
-      ok: true,
-      vote,
-      counts,
-      quorum,
-      triggered,
-    });
-  } catch (err) {
-    console.error('[portal/acc-reviews/vote] failed:', err.message);
-    res.status(500).json({ error: safeErrorMessage(err) });
-  }
+// POST /api/portal/acc-reviews/:appId/vote — RETIRED (Ed 2026-12-04).
+// Architectural decisions are made in Annie's ACC workflow (acc_decisions): Annie
+// within a written delegation, otherwise Ed or the Committee/Board, whose decision
+// is recorded on the case with its evidence (lib/acc/decision_authority). This
+// portal vote ran on the legacy community_applications status that no ACC case
+// uses; it never recorded a vote in production. The two GET routes above stay,
+// read-only, so any historical vote remains readable.
+router.post('/acc-reviews/:appId/vote', (req, res) => {
+  res.status(410).json({ error: 'retired', message: 'Committee decisions are recorded on the application in the ACC workflow.' });
 });
 
 // GET /api/portal/arc — list this portal user's own ARC applications

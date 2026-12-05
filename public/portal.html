@@ -885,17 +885,6 @@ const MODULES = [
     buildLink: (ctx) => `/portal/property`,
   },
   {
-    key: 'acc_reviews',
-    title: 'ACC Reviews',
-    description: 'Architectural applications awaiting your vote as a committee member.',
-    icon: '📋',
-    section: 'home',
-    cta: 'Review now',
-    buildLink: (_ctx) => `/portal/acc-review`,
-    // Shown only when ctx.acc_reviews_pending > 0 (loaded asynchronously)
-    visibleIf: (ctx) => (ctx?.acc_reviews_pending || 0) > 0,
-  },
-  {
     key: 'messages',
     title: 'Messages',
     description: 'Send Bedrock a question or request about your home. Our team replies by email.',
@@ -1370,7 +1359,6 @@ function defaultDemoModuleConfig(slug) {
   return {
     claire:           { status: 'live' },  // degrades to voice + text when video is off
     property_summary: { status: 'live' },
-    acc_reviews:      { status: 'live' },  // committee tile shown only when reviewer has reviews
     messages:         { status: 'live' },  // demo mode: links into Messages page (empty state)
     balance:          { status: 'live' },  // demo mode: renders mock $0 current account
     arc:              { status: 'live' },
@@ -2230,21 +2218,8 @@ function _dismissTutorial() {
   // After render, so the balance card exists to refresh underneath the banner.
   try { await finishAutopayIfReturning(); } catch (_) { /* never block the portal */ }
 
-  // After main render, async-fetch the ACC review queue count. If > 0, the
-  // ACC Reviews tile appears at the top of the home section.
-  try {
-    if (ctx?.user?.role !== 'manager') {
-      const r = await fetch('/api/portal/acc-reviews', { credentials: 'same-origin' });
-      if (r.ok) {
-        const j = await r.json();
-        const pending = (j.applications || []).filter(a => !a.already_voted).length;
-        if (pending > 0) {
-          ctx.acc_reviews_pending = pending;
-          renderPortal(ctx);
-        }
-      }
-    }
-  } catch (_) { /* tile just stays hidden */ }
+  // (The ACC committee voting tile was retired 2026-12-04: committee decisions are
+  // recorded on the case in the ACC workflow, not voted in the portal.)
 })();
 </script>
 <script defer src="/demo-mode.js"></script>
