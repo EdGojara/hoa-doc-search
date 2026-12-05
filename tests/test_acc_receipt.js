@@ -42,8 +42,10 @@ const ON_WROTE = `Please review.\n\nOn Mon, Nov 23, 2026 at 9:30 AM Owner Three 
   check('the receipt label is the Central calendar date', RD.receivedDateLabel('2026-11-26T17:19:00Z') === 'November 26, 2026' && RD.receivedDateLabel('2026-11-27T03:00:00Z') === 'November 26, 2026');
 
   console.log('\nThe receipt text');
-  const t = ACK.acknowledgmentText({ applicantName: 'I-Tsun and Sheree', reference: 'CAN-ARC-2026-0005', address: '123 Example Ln', receivedAt: '2026-11-26T17:19:00Z' });
-  check('names the reference and the original submission date', /CAN-ARC-2026-0005/.test(t.subject) && /submitted on November 26, 2026/.test(t.body) && /CAN-ARC-2026-0005/.test(t.body));
+  const t = ACK.acknowledgmentText({ applicantName: 'I-Tsun and Sheree', reference: 'CAN-ARC-2026-0005', address: '123 Example Ln, Katy, TX 77494', project: 'Patio cover — backyard (cedar)', receivedAt: '2026-11-26T17:19:00Z' });
+  check('names the property, the project and the original submission date', /for 123 Example Ln$/.test(t.subject) && /for the patio cover at 123 Example Ln, Katy, TX 77494, submitted on November 26, 2026/.test(t.body));
+  const tAdd = ACK.acknowledgmentText({ applicantName: 'A', reference: 'your application', address: '123 Example Ln', additional: true });
+  check('never the internal reference number (Ed 2026-12-05)', !/ARC-\d{4}|reference/i.test(t.subject + t.body + tAdd.subject + tAdd.body) && /additional documents for 123 Example Ln/.test(tAdd.subject));
   check('decides nothing (no approval/denial wording)', require('../lib/acc/decision_authority').checkOutboundText(`${t.subject}\n${t.body}`).ok);
   check('no em-dashes in homeowner text', !/—/.test(t.subject + t.body) && !/—/.test(ACK.acknowledgmentText({ applicantName: 'A', additional: true }).body));
 

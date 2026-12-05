@@ -131,5 +131,34 @@ check('ties break toward the most recent open case', () => {
   assert(best && best.cand.id === 'b', 'newer case wins the tie');
 });
 
-console.log(`\nACC matcher: ${passed}/7 passed`);
-if (passed !== 7) { process.exit(1); }
+// 8) A reply to an email Annie started (Ed 2026-12-05): her emails carry no case number,
+//    so the case recorded that conversation ('conv:<thread key>') when she sent it.
+check('a reply in a conversation Annie started matches on the thread, with no reference', () => {
+  const T = require('../lib/acc/sent_thread');
+  const conv = 'AAQk' + 'X'.repeat(50) + 'ANNIESTHREADANNIESTHREA=';
+  const cand = { ...OTHER_LOPEZ, source_email_refs: [T.convRef(conv)] };
+  const sig = { referenceText: 'RE: We received your architectural application for 1 Elm St', emails: ['someone.else@example.com'], siblingRefs: new Set(), convRef: T.convRef(conv) };
+  const { score, reasons } = scoreCandidate(cand, sig);
+  assert(score >= 100 && reasons.includes('thread'), 'conversation Annie started = thread');
+  assert.strictEqual(scoreCandidate(cand, { ...sig, convRef: T.convRef('AAQk' + 'X'.repeat(50) + 'SOMEOTHERTHREADSOMEOTHE=') }).score, 0, 'another conversation does not match');
+});
+
+// 9) Annie's homeowner text: no internal reference anywhere (Ed 2026-12-05).
+check('homeowner subjects, bodies and attachment names carry the address and project, never the reference', () => {
+  const C = require('../lib/email/acc_cover_note');
+  const fc = { reference: 'WAT-ARC-2026-0070', receivedAt: '2026-11-26T17:00:00Z' };
+  const all = [
+    C.composeAccDecisionEmail({ decisionType: 'request_more_info', homeownerName: 'Maria Lopez', homeownerAddress: '1 Elm St, Katy', projectSummary: 'Patio cover', letterBody: '1. A plan', communityName: 'Waterview', firstContact: fc }),
+    C.composeAccDecisionEmail({ decisionType: 'approved', homeownerName: 'Maria Lopez', homeownerAddress: '1 Elm St, Katy', projectSummary: 'Patio cover', letterBody: 'Dear Maria Lopez,', communityName: 'Waterview', firstContact: fc }),
+    C.composeMultiItemEmail({ homeownerName: 'Maria Lopez', homeownerAddress: '1 Elm St', communityName: 'Waterview', reference: 'WAT-ARC-2026-0070', items: [{ title: 'Patio', status: 'approved' }], firstContact: fc }),
+  ];
+  for (const m of all) assert(!/ARC-\d{4}|reference/i.test(m.subject + m.text), m.subject);
+  assert.strictEqual(C.letterFileName({ address: '1 Elm St, Katy, TX' }), '1_Elm_St_ACC_decision.pdf');
+  assert.strictEqual(C.letterFileName({ address: '1 Elm St', project: 'Storage shed — back (wood)', kind: 'information_request' }), '1_Elm_St_storage_shed_information_request.pdf');
+  assert.strictEqual(C.withoutAccReference('Thanks. Your reference number is WAT-ARC-2026-0070. We will follow up.'), 'Thanks. We will follow up.');
+  assert.strictEqual(C.withoutAccReference('The patio (WAT-ARC-2026-0070) is approved.'), 'The patio is approved.');
+  assert.strictEqual(C.withoutAccReference('About WAT-ARC-2026-0070, yes.'), 'About your application, yes.');
+});
+
+console.log(`\nACC matcher: ${passed}/9 passed`);
+if (passed !== 9) { process.exit(1); }
