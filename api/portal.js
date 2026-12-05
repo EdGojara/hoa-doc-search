@@ -4179,6 +4179,30 @@ router.get('/arc', async (req, res) => {
   }
 });
 
+// GET /api/portal/arc/:caseId/letter — the decision letter in effect (with any
+// conditions) for one of this owner's decided applications at this lot. Same role
+// and lot/tenure scope as the list; anything else is a plain 404.
+router.get('/arc/:caseId/letter', async (req, res) => {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(String(req.params.caseId || ''))) return res.status(404).json({ error: 'not_found' });
+    const roleCheck = await assertOwnerLikeRole(req, res);
+    if (!roleCheck) return;
+    const scoped = await resolveScopedProperty(req, supabase, roleCheck.user);
+    if (scoped.error === 'property_outside_manager_scope') return res.status(403).json({ error: scoped.error });
+    const prop = scoped.property;
+    if (!prop?.id) return res.status(404).json({ error: 'not_found' });
+    const letter = await require('../lib/acc/portal_view').decisionLetterFor(supabase, prop, req.params.caseId);
+    if (!letter) return res.status(404).json({ error: 'not_found' });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="Decision letter.pdf"');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(letter.pdf);
+  } catch (err) {
+    console.error(`[portal/arc] letter ${req.params.caseId} failed:`, err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
 // ----------------------------------------------------------------------------
 // VENDOR DIRECTORY — Ed 2026-06-11 evening
 // ----------------------------------------------------------------------------

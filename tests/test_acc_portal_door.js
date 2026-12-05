@@ -175,6 +175,32 @@ const FORM = { description: 'Paint the front door black', color: 'Sample Paint M
     check('no submissions, no extra context', C.contextBlock(C.buildConversation({ id: 'c1' }, [], [])) === '');
   }
 
+  console.log('the decision letter (with its conditions) for the current owner');
+  {
+    const PV = require('../lib/acc/portal_view');
+    const PROP = { id: 'p1', community_id: 'com1', street_address: '1 Test Way' };
+    const CASE = '11111111-1111-4111-8111-111111111111';
+    const letterDb = (dec, stored) => ({
+      from() { const q = { select: () => q, eq: () => q, maybeSingle: async () => ({ data: dec, error: null }) }; return q; },
+      storage: { from: () => ({ download: async (p) => (stored && p === dec.letter_pdf_storage_path ? { data: { arrayBuffer: async () => Buffer.from('stored-letter') }, error: null } : { data: null, error: { message: 'missing' } }) }) },
+    });
+    const decided = { id: CASE, community_id: 'com1', status: 'decided', finalization_id: 'f1', letter_pdf_storage_path: 'acc_decisions/x/letter.pdf' };
+    const visible = [{ id: CASE, letter_available: true, status_label: 'Approved with conditions' }];
+    const sealed = async () => Buffer.from('sealed-letter');
+    const r1 = await PV.decisionLetterFor(letterDb(decided), PROP, CASE, { visible, sealedArtifact: sealed });
+    check('serves the sealed letter in effect', r1 && r1.pdf.toString() === 'sealed-letter');
+    const r2 = await PV.decisionLetterFor(letterDb(decided, true), PROP, CASE, { visible, sealedArtifact: async () => null });
+    check('falls back to the stored letter for an older case', r2 && r2.pdf.toString() === 'stored-letter');
+    check('nothing for a case not on this owner\'s lot or tenure', (await PV.decisionLetterFor(letterDb(decided), PROP, CASE, { visible: [], sealedArtifact: sealed })) === null);
+    check('nothing before a letter exists', (await PV.decisionLetterFor(letterDb(decided), PROP, CASE, { visible: [{ id: CASE, letter_available: false }], sealedArtifact: sealed })) === null);
+    check('nothing for another community\'s case', (await PV.decisionLetterFor(letterDb({ ...decided, community_id: 'other' }), PROP, CASE, { visible, sealedArtifact: sealed })) === null);
+    const fs = require('fs'); const path = require('path');
+    const portal = fs.readFileSync(path.join(__dirname, '..', 'api', 'portal.js'), 'utf8');
+    check('the letter route uses the owner role and lot scope', /router\.get\('\/arc\/:caseId\/letter'[\s\S]{0,900}assertOwnerLikeRole[\s\S]{0,900}resolveScopedProperty[\s\S]{0,900}decisionLetterFor/.test(portal));
+    const page = fs.readFileSync(path.join(__dirname, '..', 'public', 'portal-arc.html'), 'utf8');
+    check('the page links the letter and says the conditions are in it', /View decision letter/.test(page) && /conditions of your approval are listed in the letter/.test(page));
+  }
+
   if (failures) { console.log(`\n${failures} failed`); process.exit(1); }
   console.log('\nall portal-door checks passed');
 })().catch((e) => { console.error(e); process.exit(1); });

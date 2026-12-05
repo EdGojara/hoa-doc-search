@@ -251,6 +251,7 @@ async function loadMyApplications() {
           <div class="meta">
             <div style="font-weight:600; color:#0B1D34;">${escapeHtml(a.project || 'Architectural request')}</div>
             <div class="when">Submitted ${escapeHtml(submitted)}${decided ? ' · decided ' + escapeHtml(decided) : ''}</div>
+            ${a.letter_available && a.id ? `<div class="when"><a href="/api/portal/arc/${encodeURIComponent(a.id)}/letter${_pid ? '?property_id=' + encodeURIComponent(_pid) : ''}" target="_blank" rel="noopener">View decision letter</a>${a.status_label === 'Approved with conditions' ? ' (the conditions of your approval are listed in the letter)' : ''}</div>` : ''}
           </div>
           <div class="status ${escapeHtml(a.status || '')}">${escapeHtml(a.status_label || '')}</div>
         </div>
