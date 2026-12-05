@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Broadcasts | Bedrock</title>
+<link rel="stylesheet" href="/brand.css">
+<!--
+  Broadcasts (Ed 2026-12-04, migration 660). ONE screen for email blasts,
+  newsletters, meeting notices and portal announcements, on ONE engine
+  (api/email_campaigns.js + lib/comms/broadcast/*).
+
+  Flow: compose -> save draft -> preview (the actual recipient list, every
+  exclusion with its reason, the roster cross-check, rendered samples) ->
+  submit. Community-wide, statutory, AI-prepared or over-threshold sends wait
+  for the owner's approval; the owner approves against the exact preview he
+  looked at (preview hash), so nothing changes between approval and release.
+-->
+<style>
+  :root { --navy:#0B1D34; --gold:#D4AF37; --ink:#1a2230; --muted:#5a7390; --line:#e2e8f0; --bg:#f5f7fa; --red:#b91c1c; --green:#166534; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif; color:var(--ink); background:var(--bg); }
+  .wrap { max-width:1240px; margin:0 auto; padding:20px 18px 60px; }
+  .head { display:flex; justify-content:space-between; align-items:flex-end; flex-wrap:wrap; gap:10px; border-bottom:3px solid var(--gold); padding-bottom:12px; margin-bottom:16px; }
+  h1 { margin:0; color:var(--navy); font-size:22px; }
+  h2 { margin:0 0 10px; color:var(--navy); font-size:17px; }
+  h3 { margin:16px 0 8px; color:var(--navy); font-size:14px; text-transform:uppercase; letter-spacing:.05em; }
+  .sub { color:var(--muted); font-size:12.5px; margin-top:4px; }
+  .btn { border:1px solid var(--line); background:#fff; color:var(--navy); padding:8px 14px; border-radius:8px; font-size:13px; font-weight:700; cursor:pointer; white-space:nowrap; }
+  .btn.primary { background:var(--gold); border-color:var(--gold); color:var(--navy); }
+  .btn.dark { background:var(--navy); border-color:var(--navy); color:#fff; }
+  .btn.go { background:var(--green); border-color:var(--green); color:#fff; }
+  .btn.warn { background:#fff7ed; border-color:#fdba74; color:#9a3412; }
+  .btn:disabled { opacity:.5; cursor:not-allowed; }
+  .chips { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  .chip { border:1px solid var(--line); background:#fff; border-radius:20px; padding:6px 14px; font-size:12.5px; cursor:pointer; color:var(--muted); }
+  .chip.active { background:var(--navy); color:#fff; border-color:var(--navy); }
+  .grid { display:grid; grid-template-columns: 340px 1fr; gap:16px; align-items:start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  .card { background:#fff; border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:12px; }
+  .item { background:#fff; border:1px solid var(--line); border-radius:9px; padding:10px 12px; margin-bottom:8px; cursor:pointer; }
+  .item:hover, .item.sel { border-color:var(--navy); }
+  .item .t { font-weight:600; color:var(--navy); font-size:13.5px; }
+  .item .m { color:var(--muted); font-size:11.5px; margin-top:3px; }
+  .badge { display:inline-block; font-size:10.5px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; padding:2px 8px; border-radius:20px; white-space:nowrap; background:#f1f5f9; color:#334155; }
+  .s-pending_approval { background:#fef3c7; color:#92400e; } .s-approved, .s-scheduled { background:#e0f2fe; color:#075985; }
+  .s-sending { background:#ede9fe; color:#5b21b6; } .s-sent { background:#dcfce7; color:#166534; } .s-partial_failure, .s-failed { background:#fee2e2; color:#991b1b; }
+  .s-cancelled { background:#f3f4f6; color:#6b7280; }
+  .n-essential_statutory { background:#fee2e2; color:#991b1b; } .n-essential_association { background:#e0f2fe; color:#075985; } .n-optional { background:#f1f5f9; color:#475569; }
+  label.f { display:block; font-size:11.5px; font-weight:700; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; margin:12px 0 5px; }
+  input[type=text], input[type=datetime-local], input[type=date], select, textarea { width:100%; border:1px solid var(--line); border-radius:7px; padding:8px 10px; font:13.5px inherit; background:#fff; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; }
+  .row > div { flex:1; min-width:200px; }
+  .opt { display:flex; gap:8px; align-items:flex-start; font-size:13px; margin:5px 0; }
+  .opt small { color:var(--muted); display:block; }
+  .hint { font-size:12px; color:var(--muted); margin-top:4px; }
+  .toolbar { display:flex; gap:4px; flex-wrap:wrap; border:1px solid var(--line); border-bottom:none; border-radius:7px 7px 0 0; padding:5px; background:#f8fafc; }
+  .toolbar button { border:1px solid transparent; background:none; border-radius:5px; padding:4px 8px; font-size:13px; cursor:pointer; color:var(--navy); }
+  .toolbar button:hover { border-color:var(--line); background:#fff; }
+  .editor { min-height:220px; border:1px solid var(--line); border-radius:0 0 7px 7px; padding:12px 14px; background:#fff; font:14px/1.55 inherit; overflow:auto; }
+  .editor:focus { outline:2px solid #c7d2fe; }
+  .editor img { max-width:100%; }
+  .pick { display:flex; flex-wrap:wrap; gap:6px; max-height:170px; overflow:auto; border:1px solid var(--line); border-radius:7px; padding:8px; background:#fbfcfe; }
+  .pick label { font-size:12.5px; border:1px solid var(--line); border-radius:14px; padding:3px 9px; background:#fff; cursor:pointer; display:inline-flex; gap:5px; align-items:center; }
+  .tag { display:inline-flex; gap:6px; align-items:center; font-size:12px; border:1px solid var(--line); border-radius:14px; padding:3px 9px; background:#fff; margin:3px 4px 0 0; }
+  .tag button { border:none; background:none; color:var(--red); cursor:pointer; font-size:13px; padding:0; }
+  .results { border:1px solid var(--line); border-radius:7px; margin-top:4px; background:#fff; max-height:200px; overflow:auto; }
+  .results div { padding:6px 9px; font-size:12.5px; cursor:pointer; border-bottom:1px solid #eef2f7; }
+  .results div:hover { background:#f1f5f9; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .banner { border-radius:8px; padding:10px 14px; font-size:13px; margin:10px 0; }
+  .banner.red { background:#fef2f2; border:1px solid #fecaca; color:#991b1b; }
+  .banner.amber { background:#fffbeb; border:1px solid #fde68a; color:#92400e; }
+  .banner.green { background:#f0fdf4; border:1px solid #bbf7d0; color:#166534; }
+  .banner.blue { background:#eff6ff; border:1px solid #bfdbfe; color:#1e3a8a; }
+  .stats { display:flex; gap:10px; flex-wrap:wrap; margin:8px 0; }
+  .stat { background:#fff; border:1px solid var(--line); border-radius:8px; padding:8px 14px; min-width:110px; }
+  .stat b { display:block; font-size:20px; color:var(--navy); }
+  .stat span { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th { text-align:left; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); border-bottom:2px solid var(--line); padding:6px 8px; position:sticky; top:0; background:#fff; }
+  td { border-bottom:1px solid #eef2f7; padding:6px 8px; vertical-align:top; }
+  .tablewrap { max-height:420px; overflow:auto; border:1px solid var(--line); border-radius:8px; }
+  iframe.render { width:100%; height:560px; border:1px solid var(--line); border-radius:8px; background:#fff; }
+  .empty { text-align:center; color:var(--muted); padding:30px; }
+  .muted { color:var(--muted); }
+  .red { color:var(--red); }
+  .att { font-size:12.5px; display:flex; gap:8px; align-items:center; margin:4px 0; }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+<div class="wrap">
+  <a href="/admin/communications" style="display:inline-flex;align-items:center;gap:6px;color:#5a7390;text-decoration:none;font-size:13px;font-weight:600;margin-bottom:12px;">&larr; Communications</a>
+  <div class="head">
+    <div>
+      <h1>&#128232; Broadcasts</h1>
+      <div class="sub">Email blasts, newsletters, meeting notices and portal announcements. Every broadcast is previewed with its actual recipients and exclusions. <strong>Community-wide distribution waits for Ed's approval.</strong></div>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button class="btn" onclick="showTemplates()">Templates</button>
+      <button class="btn primary" onclick="newBroadcast()">+ New broadcast</button>
+    </div>
+  </div>
+  <div id="topBanner"></div>
+  <div class="grid">
+    <div>
+      <div class="chips" id="chips"></div>
+      <div id="list"><div class="empty">Loading&hellip;</div></div>
+    </div>
+    <div id="main"><div class="card empty">Pick a broadcast on the left, or start a new one.</div></div>
+  </div>
+</div>
+
+<script>
+const API = '/api/email-campaigns';
+let af = null, _supa = null;
+let VIEWER = { is_owner: false, approval_threshold: 50 };
+let COMMUNITIES = [];
+let FILTER = 'active';
+let CUR = null;            // the campaign being viewed
+let PREVIEW = null;        // the last preview of CUR (hash + recipients)
+let LABELS = { contacts: {}, properties: {} };
+const MAILBOXES = [
+  ['claire@bedrocktx.com', 'Claire (management team)'],
+  ['amanda@bedrocktx.com', 'Amanda'],
+  ['annie@bedrocktx.com', 'Annie (architectural)'],
+  ['paige@bedrocktx.com', 'Paige (board)'],
+  ['info@bedrocktx.com', 'Bedrock info'],
+];
+const STATUS_LABEL = { draft:'Draft', pending_approval:'Waiting for approval', approved:'Approved', scheduled:'Scheduled', sending:'Sending', sent:'Sent', partial_failure:'Sent with failures', failed:'Failed', cancelled:'Cancelled' };
+const NOTICE_SHORT = { essential_statutory:'Statutory notice', essential_association:'Association notice', optional:'Optional' };
+const OPTIONAL_CATS = [['newsletter','Newsletter'],['events','Events'],['surveys','Surveys'],['community_news','Community news']];
+const ESSENTIAL_CATS = [['meeting_notice','Meeting notice'],['assessment','Assessments'],['rules','Rules and policies'],['safety','Safety or emergency'],['operations','Operations'],['other','Other']];
+
+function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+function $(id){ return document.getElementById(id); }
+function central(iso){ if(!iso) return ''; try { return new Date(iso).toLocaleString('en-US',{ timeZone:'America/Chicago', weekday:'short', month:'short', day:'numeric', year:'numeric', hour:'numeric', minute:'2-digit' })+' Central'; } catch(_){ return iso; } }
+function toLocalInput(iso){ if(!iso) return ''; const d=new Date(iso); const p=(n)=>String(n).padStart(2,'0'); return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`; }
+function editable(c){ return c && ['draft','pending_approval'].includes(c.status) && !c.locked; }
+async function api(path, opts){
+  const o = Object.assign({}, opts||{});
+  if (o.body && !(o.body instanceof FormData)) { o.headers = Object.assign({ 'Content-Type':'application/json' }, o.headers||{}); o.body = JSON.stringify(o.body); }
+  const r = await af(API + path, o);
+  let j = {}; try { j = await r.json(); } catch(_){}
+  if (!r.ok) { const e = new Error(explain(j) || ('HTTP ' + r.status)); e.status = r.status; e.body = j; throw e; }
+  return j;
+}
+function explain(j){
+  if (!j) return '';
+  if (j.error === 'invalid') return 'Please fix: ' + (j.problems||[]).map(problemText).join('; ');
+  if (j.error === 'wording') return 'Wording to fix before submitting: ' + (j.problems||[]).map(problemText).join('; ');
+  if (j.error === 'preview_changed') return j.detail;
+  if (j.error === 'roster_cross_check_failed') return 'The lot count did not match the community roster. Nothing can be sent until it does.';
+  if (j.error === 'no_recipients') return 'Nobody would receive this broadcast.';
+  if (j.error === 'owner_only') return 'Only Ed can approve or return a broadcast.';
+  return j.detail || j.error || '';
+}
+function problemText(p){
+  const m = { subject_template_required:'add a subject', body_html_template_required:'add a message', em_dash:'replace the em dash with a comma, a colon or two sentences',
+    internal_reference:'remove the internal case number or record id', invalid_notice_class:'pick the kind of notice', invalid_channels:'pick email, portal or both',
+    invalid_audience:'pick the audience', invalid_scope:'pick the association', target_community_id_required_for_single_community:'pick an association',
+    invalid_optional_category:'pick a category for an optional broadcast', scheduled_for_needs_timezone:'pick the send time again',
+    reply_to_not_team_mailbox:'replies must go to a team mailbox', scheduled_for_in_past:'the scheduled time is in the past' };
+  const code = typeof p === 'string' ? p : (p && (p.code || p.problem)) || '';
+  return m[code] || (p && p.message) || code;
+}
+
+// ------------------------------------------------------------------ list
+function renderChips(){
+  const tabs = [['active','In progress'],['pending_approval','Waiting for approval'],['scheduled','Scheduled'],['sent','Sent'],['all','All']];
+  $('chips').innerHTML = tabs.map(([k,l])=>`<span class="chip ${FILTER===k?'active':''}" onclick="setFilter('${k}')">${l}</span>`).join('');
+}
+function setFilter(k){ FILTER = k; renderChips(); loadList(); }
+async function loadList(){
+  renderChips();
+  try {
+    const j = await api('/?limit=200');
+    let rows = j.campaigns || [];
+    if (FILTER === 'active') rows = rows.filter(c=>['draft','pending_approval','approved','scheduled','sending'].includes(c.status));
+    else if (FILTER === 'sent') rows = rows.filter(c=>['sent','partial_failure','failed'].includes(c.status));
+    else if (FILTER !== 'all') rows = rows.filter(c=>c.status===FILTER);
+    const waiting = (j.campaigns||[]).filter(c=>c.status==='pending_approval').length;
+    $('topBanner').innerHTML = (VIEWER.is_owner && waiting) ? `<div class="banner amber"><strong>${waiting} broadcast${waiting>1?'s':''} waiting for your approval.</strong> Open one, review the recipients and exclusions, then approve or return it.</div>` : '';
+    $('list').innerHTML = rows.length ? rows.map(listItem).join('') : '<div class="empty">Nothing here.</div>';
+  } catch(e) {
+    $('list').innerHTML = `<div class="card red">${esc(e.message)}</div>`;
+  }
+}
+function listItem(c){
+  const who = c.prepared_by_persona ? ('Prepared by ' + c.prepared_by_persona[0].toUpperCase() + c.prepared_by_persona.slice(1)) : (c.created_by ? 'By ' + c.created_by : '');
+  const when = c.sent_at ? 'Sent ' + central(c.sent_at) : c.scheduled_for ? 'Scheduled ' + central(c.scheduled_for) : 'Created ' + central(c.created_at);
+  const nums = c.status==='sent'||c.status==='partial_failure'||c.status==='failed' ? ` &middot; ${c.delivered_count||0} delivered, ${c.failed_count||0} failed, ${c.bounced_count||0} bounced` : '';
+  return `<div class="item ${CUR&&CUR.id===c.id?'sel':''}" onclick="openBroadcast('${c.id}')">
+    <div class="t">${esc(c.subject_template||'(no subject)')}</div>
+    <div class="m"><span class="badge s-${esc(c.status)}">${esc(STATUS_LABEL[c.status]||c.status)}</span> <span class="badge n-${esc(c.notice_class)}">${esc(NOTICE_SHORT[c.notice_class]||'')}</span> ${(c.channels||[]).map(x=>esc(x)).join(' + ')}</div>
+    <div class="m">${esc(c.community_name||'')} &middot; ${esc(who)}</div>
+    <div class="m">${esc(when)}${nums}</div>
+  </div>`;
+}
+
+// ------------------------------------------------------------------ templates
+async function showTemplates(){
+  CUR = null; PREVIEW = null;
+  $('main').innerHTML = '<div class="card"><div class="empty">Loading templates&hellip;</div></div>';
+  try {
+    const j = await api('/?templates=1&limit=200');
+    const rows = j.campaigns || [];
+    $('main').innerHTML = `<div class="card"><h2>Templates</h2>
+      <div class="hint" style="margin-bottom:10px;">A template is a saved broadcast you can start from. Save any draft as a template with &ldquo;Save as template&rdquo;.</div>
+      ${rows.length ? rows.map(t=>`<div class="item" style="cursor:default;">
+        <div class="t">${esc(t.template_name||t.subject_template)}</div>
+        <div class="m"><span class="badge n-${esc(t.notice_class)}">${esc(NOTICE_SHORT[t.notice_class]||'')}</span> ${esc(t.subject_template||'')}</div>
+        <div class="actions" style="margin-top:8px;">
+          <select id="tc-${t.id}" style="max-width:260px;">${communityOptions(t.target_community_id)}</select>
+          <button class="btn primary" onclick="useTemplate('${t.id}')">Start a broadcast from this</button>
+        </div></div>`).join('') : '<div class="empty">No templates yet.</div>'}
+    </div>`;
+  } catch(e) { $('main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
+}
+async function useTemplate(id){
+  const cid = $('tc-'+id).value;
+  if (!cid) return alert('Pick the association first.');
+  try { const j = await api('/'+id+'/copy', { method:'POST', body:{ target_community_id: cid } }); await loadList(); openBroadcast(j.campaign.id); }
+  catch(e){ alert(e.message); }
+}
+function communityOptions(sel){
+  return '<option value="">Pick an association&hellip;</option>' + COMMUNITIES.map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${esc(c.name)}${c.is_demo?' (demo)':''}${c.terminating?' (winding down)':''}</option>`).join('');
+}
+
+// ------------------------------------------------------------------ editor
+function blank(){
+  return { id:null, status:'draft', scope:'single_community', target_community_id:'', notice_class:'optional', notice_category:'community_news', channels:['email'], audience:'owners_only',
+    audience_filter:{}, subject_template:'', body_html_template:'', scheduled_for:null, portal_pinned:false, portal_expires_at:null, reply_to_mailbox:'claire@bedrocktx.com', attachments:[] };
+}
+function newBroadcast(){ CUR = blank(); PREVIEW = null; LABELS = { contacts:{}, properties:{} }; renderMain(); }
+async function openBroadcast(id){
+  PREVIEW = null;
+  $('main').innerHTML = '<div class="card"><div class="empty">Loading&hellip;</div></div>';
+  try {
+    const j = await api('/'+id);
+    CUR = j.campaign; CUR._outcome = j.outcome;
+    LABELS = { contacts:{}, properties:{} };
+    const f = CUR.audience_filter || {};
+    if ((f.property_ids||[]).length || (f.contact_ids||[]).length) {
+      try { LABELS = await api('/filter-labels', { method:'POST', body:{ property_ids:f.property_ids||[], contact_ids:f.contact_ids||[] } }); } catch(_){}
+    }
+    history.replaceState(null, '', '/admin/broadcasts?id=' + id);
+    renderMain(); loadList();
+  } catch(e) { $('main').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
+}
+
+function renderMain(){
+  const c = CUR; if (!c) return;
+  const can = editable(c) || !c.id;
+  const dis = can ? '' : 'disabled';
+  const f = c.audience_filter || {};
+  const cats = c.notice_class === 'optional' ? OPTIONAL_CATS : ESSENTIAL_CATS;
+  const comm = COMMUNITIES.find(x=>x.id===c.target_community_id);
+  $('main').innerHTML = `
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap;">
+      <h2 style="margin:0;">${c.id ? esc(c.subject_template||'(no subject)') : 'New broadcast'}</h2>
+      <div>${c.id ? `<span class="badge s-${esc(c.status)}">${esc(STATUS_LABEL[c.status]||c.status)}</span>` : ''}</div>
+    </div>
+    ${c.prepared_by_persona ? `<div class="banner blue">Prepared by ${esc(c.prepared_by_persona[0].toUpperCase()+c.prepared_by_persona.slice(1))} (AI teammate). It needs Ed's approval before it goes out.</div>` : ''}
+    ${c.status==='pending_approval' && !VIEWER.is_owner ? `<div class="banner amber">Submitted ${esc(central(c.submitted_at))}. Waiting for Ed's approval. Editing it puts it back to draft.</div>` : ''}
+    ${c.notes ? `<div class="banner amber" style="white-space:pre-wrap;">${esc(c.notes)}</div>` : ''}
+    ${c.cancelled_reason ? `<div class="banner red">Cancelled: ${esc(c.cancelled_reason)}</div>` : ''}
+
+    <h3>Who it is for</h3>
+    <div class="row">
+      <div><label class="f">Association</label>
+        <select id="fComm" ${dis} onchange="commChanged()">${communityOptions(c.target_community_id)}</select>
+        ${comm && comm.terminating ? `<div class="hint red">This association is winding down. Optional broadcasts are stopped; essential notices continue to the contract end date.</div>` : ''}
+      </div>
+      <div><label class="f">Audience</label>
+        <select id="fAud" ${dis}>
+          <option value="owners_only" ${c.audience==='owners_only'?'selected':''}>Owners</option>
+          <option value="owners_and_residents" ${c.audience==='owners_and_residents'?'selected':''}>Owners and residents</option>
+          <option value="residents_only" ${c.audience==='residents_only'?'selected':''}>Residents only</option>
+        </select></div>
+    </div>
+    <label class="f">Narrow it down (optional)</label>
+    <div class="hint" style="margin-top:0;">Leave everything empty to reach the whole association.</div>
+    <div id="filters"><div class="hint">Pick an association to see its sections and streets.</div></div>
+
+    <h3>What kind of message</h3>
+    <div class="opt"><input type="radio" name="nc" value="optional" ${c.notice_class==='optional'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Optional community communication</b><small>Newsletters, events, surveys, news. Homeowners can opt out. Stops while an association is winding down.</small></div></div>
+    <div class="opt"><input type="radio" name="nc" value="essential_association" ${c.notice_class==='essential_association'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Essential association notice</b><small>Operations, rules, safety, assessments. Goes to everyone with a usable address; opt-outs do not apply.</small></div></div>
+    <div class="opt"><input type="radio" name="nc" value="essential_statutory" ${c.notice_class==='essential_statutory'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Notice required by law or the governing documents</b><small>Meeting notices and other required notices. Email is only a courtesy copy: every owner lot is listed for delivery by the required method (usually mail). Always needs Ed's approval.</small></div></div>
+    <div class="row">
+      <div><label class="f">Category</label><select id="fCat" ${dis}>${cats.map(([v,l])=>`<option value="${v}" ${c.notice_category===v?'selected':''}>${l}</option>`).join('')}</select></div>
+      <div><label class="f">Replies go to</label><select id="fReply" ${dis}>${MAILBOXES.map(([v,l])=>`<option value="${v}" ${(c.reply_to_mailbox||'claire@bedrocktx.com')===v?'selected':''}>${esc(l)}</option>`).join('')}</select>
+        <div class="hint">Homeowner replies land in Communications and on their Homeowner 360.</div></div>
+    </div>
+
+    <h3>How and when</h3>
+    <div class="row">
+      <div>
+        <div class="opt"><input type="checkbox" id="chEmail" ${(c.channels||[]).includes('email')?'checked':''} ${dis}><div><b>Email</b></div></div>
+        <div class="opt"><input type="checkbox" id="chPortal" ${(c.channels||[]).includes('portal')?'checked':''} ${dis} onchange="$('portalOpts').style.display=this.checked?'':'none'"><div><b>Portal announcement</b><small>Shows on the homeowner portal for owners of the selected lots.</small></div></div>
+        <div id="portalOpts" style="${(c.channels||[]).includes('portal')?'':'display:none'};margin-left:24px;">
+          <div class="opt"><input type="checkbox" id="fPin" ${c.portal_pinned?'checked':''} ${dis}><div>Pin to the top</div></div>
+          <label class="f">Remove from the portal on (optional)</label><input type="date" id="fExp" value="${c.portal_expires_at?String(c.portal_expires_at).slice(0,10):''}" ${dis}>
+        </div>
+      </div>
+      <div>
+        <div class="opt"><input type="radio" name="when" value="now" ${!c.scheduled_for?'checked':''} ${dis} onchange="$('fWhen').style.display='none'"><div><b>Send when approved</b></div></div>
+        <div class="opt"><input type="radio" name="when" value="later" ${c.scheduled_for?'checked':''} ${dis} onchange="$('fWhen').style.display=''"><div><b>Schedule</b></div></div>
+        <input type="datetime-local" id="fWhen" value="${toLocalInput(c.scheduled_for)}" style="${c.scheduled_for?'':'display:none'}" ${dis}>
+        ${c.scheduled_for ? `<div class="hint">${esc(central(c.scheduled_for))}</div>` : ''}
+      </div>
+    </div>
+
+    <h3>Message</h3>
+    <label class="f">Subject</label>
+    <input type="text" id="fSubj" maxlength="300" value="${esc(c.subject_template||'')}" ${dis} placeholder="e.g. Pool opening Saturday">
+    <label class="f">Body</label>
+    ${can ? `<div class="toolbar">
+      <button type="button" onclick="fmt('bold')" title="Bold"><b>B</b></button>
+      <button type="button" onclick="fmt('italic')" title="Italic"><i>I</i></button>
+      <button type="button" onclick="fmt('underline')" title="Underline"><u>U</u></button>
+      <button type="button" onclick="fmt('formatBlock','H2')" title="Heading">H</button>
+      <button type="button" onclick="fmt('formatBlock','P')" title="Paragraph">&para;</button>
+      <button type="button" onclick="fmt('insertUnorderedList')" title="Bulleted list">&bull; List</button>
+      <button type="button" onclick="fmt('insertOrderedList')" title="Numbered list">1. List</button>
+      <button type="button" onclick="addLink()" title="Link">Link</button>
+      <button type="button" onclick="$('imgFile').click()" title="Image">Image</button>
+      <button type="button" onclick="fmt('justifyCenter')" title="Center">Center</button>
+      <button type="button" onclick="fmt('removeFormat')" title="Clear formatting">Clear</button>
+      <button type="button" onclick="insertMerge()" title="Insert the homeowner's first name">First name</button>
+      <input type="file" id="imgFile" accept="image/png,image/jpeg,image/gif,image/webp" style="display:none" onchange="uploadImage(this)">
+    </div>` : ''}
+    <div class="editor" id="fBody" contenteditable="${can?'true':'false'}">${c.body_html_template||''}</div>
+    <div class="hint">The association's letterhead, logo and footer are added automatically. Avoid em dashes and internal case numbers; they are flagged before submission.</div>
+
+    <label class="f">Attachments</label>
+    <div id="atts">${(c.attachments||[]).map((a,i)=>`<div class="att">&#128206; ${esc(a.filename)} <span class="muted">${Math.round((a.size_bytes||0)/1024)} KB</span> ${c.status==='draft'?`<button class="btn" style="padding:2px 8px;font-size:11px;" onclick="removeAttachment(${i})">Remove</button>`:''}</div>`).join('') || '<span class="muted" style="font-size:12.5px;">None</span>'}</div>
+    ${c.id && c.status==='draft' ? `<input type="file" id="attFile" accept=".pdf,.png,.jpg,.jpeg,.docx,.xlsx" onchange="uploadAttachment(this)" style="margin-top:6px;font-size:12.5px;"><div class="hint">PDF, PNG, JPG, DOCX or XLSX, up to 10 MB, at most 5. Homeowners get a secure download link.</div>` : (!c.id ? '<div class="hint">Save the draft first to add attachments.</div>' : '')}
+
+    <div id="saveMsg"></div>
+    <div class="actions">
+      ${can ? `<button class="btn dark" onclick="save()">${c.id?'Save changes':'Save draft'}</button>` : ''}
+      ${c.id && can ? `<button class="btn" onclick="saveAsTemplate()">Save as template</button>` : ''}
+      ${c.id && !c.is_template ? `<button class="btn" onclick="sendTest()">Send a test to me</button>` : ''}
+      ${c.id && !c.is_template && ['draft','pending_approval','approved','scheduled'].includes(c.status) ? `<button class="btn primary" onclick="preview()">Preview recipients</button>` : ''}
+      ${c.id && ['draft','pending_approval','approved','scheduled'].includes(c.status) ? `<button class="btn warn" onclick="cancelIt()">Cancel broadcast</button>` : ''}
+      ${c.id && !c.is_template ? `<button class="btn" onclick="copyIt()">Duplicate</button>` : ''}
+    </div>
+  </div>
+  <div id="previewArea"></div>
+  <div id="outcomeArea"></div>`;
+  if (c.target_community_id) loadFilters(c.target_community_id);
+  if (c.id && c._outcome) renderOutcome();
+}
+function ncChanged(){
+  const nc = document.querySelector('input[name=nc]:checked').value;
+  const cats = nc === 'optional' ? OPTIONAL_CATS : ESSENTIAL_CATS;
+  $('fCat').innerHTML = cats.map(([v,l])=>`<option value="${v}">${l}</option>`).join('');
+  if (nc === 'essential_statutory') { const s = $('fCat'); s.value = 'meeting_notice'; }
+}
+function commChanged(){
+  const cid = $('fComm').value;
+  CUR.target_community_id = cid;
+  CUR.audience_filter = {}; LABELS = { contacts:{}, properties:{} };
+  if (cid) loadFilters(cid); else $('filters').innerHTML = '<div class="hint">Pick an association to see its sections and streets.</div>';
+}
+async function loadFilters(cid){
+  const f = CUR.audience_filter || {};
+  const dis = editable(CUR) || !CUR.id ? '' : 'disabled';
+  $('filters').innerHTML = '<div class="hint">Loading sections and streets&hellip;</div>';
+  try {
+    const o = await api('/filter-options?community_id=' + encodeURIComponent(cid));
+    const sec = new Set(f.sections||[]), st = new Set(f.streets||[]);
+    $('filters').innerHTML = `
+      ${o.sections.length ? `<div class="hint" style="margin-top:8px;"><b>Sections</b></div><div class="pick">${o.sections.map(s=>`<label><input type="checkbox" class="fSec" value="${esc(s.name)}" ${sec.has(s.name)?'checked':''} ${dis}>${esc(s.name)} <span class="muted">${s.lots}</span></label>`).join('')}</div>` : ''}
+      <div class="hint" style="margin-top:8px;"><b>Streets</b></div>
+      <div class="pick">${o.streets.map(s=>`<label><input type="checkbox" class="fSt" value="${esc(s.name)}" ${st.has(s.name)?'checked':''} ${dis}>${esc(s.name)} <span class="muted">${s.lots}</span></label>`).join('') || '<span class="muted">No streets found.</span>'}</div>
+      <div class="opt" style="margin-top:8px;"><input type="checkbox" id="fBoard" ${(f.roles||[]).includes('board')?'checked':''} ${dis}><div><b>Board members only</b><small>${o.board_members} active board member${o.board_members===1?'':'s'} on file.</small></div></div>
+      <div class="row">
+        <div><div class="hint"><b>Specific properties</b></div>
+          <div id="propTags">${(f.property_ids||[]).map(id=>tag('property', id, LABELS.properties[id]||'Property')).join('')}</div>
+          ${dis ? '' : `<input type="text" placeholder="Search an address&hellip;" oninput="searchProps(this.value)"><div id="propRes"></div>`}</div>
+        <div><div class="hint"><b>Specific homeowners</b></div>
+          <div id="personTags">${(f.contact_ids||[]).map(id=>tag('contact', id, LABELS.contacts[id]||'Homeowner')).join('')}</div>
+          ${dis ? '' : `<input type="text" placeholder="Search a name, email or address&hellip;" oninput="searchPeople(this.value)"><div id="personRes"></div>`}</div>
+      </div>
+      <div class="hint">${o.lots} lots in this association.</div>`;
+  } catch(e) { $('filters').innerHTML = `<div class="hint red">${esc(e.message)}</div>`; }
+}
+function tag(kind, id, label){ return `<span class="tag" data-kind="${kind}" data-id="${esc(id)}">${esc(label)}${editable(CUR)||!CUR.id?` <button onclick="this.parentNode.remove()" title="Remove">&times;</button>`:''}</span>`; }
+let _ps = null, _cs = null;
+function searchProps(q){
+  clearTimeout(_ps);
+  _ps = setTimeout(async ()=>{
+    if (q.trim().length < 2) { $('propRes').innerHTML=''; return; }
+    const j = await api('/property-search?community_id='+encodeURIComponent($('fComm').value)+'&q='+encodeURIComponent(q.trim()));
+    $('propRes').innerHTML = j.items.length ? '<div class="results">'+j.items.map(p=>`<div onclick='pickTag("property", ${JSON.stringify(p.id)}, ${JSON.stringify(p.address).replace(/'/g,"&#39;")})'>${esc(p.address)}</div>`).join('')+'</div>' : '<div class="hint">No match.</div>';
+  }, 220);
+}
+function searchPeople(q){
+  clearTimeout(_cs);
+  _cs = setTimeout(async ()=>{
+    if (q.trim().length < 2) { $('personRes').innerHTML=''; return; }
+    const r = await af('/api/email-triage/contact-search?q='+encodeURIComponent(q.trim())); const j = await r.json();
+    const items = j.items || [];
+    $('personRes').innerHTML = items.length ? '<div class="results">'+items.map(p=>`<div onclick='pickTag("contact", ${JSON.stringify(p.id)}, ${JSON.stringify(p.name).replace(/'/g,"&#39;")})'>${esc(p.name)} <span class="muted">${esc([p.address,p.community].filter(Boolean).join(', '))}</span></div>`).join('')+'</div>' : '<div class="hint">No match.</div>';
+  }, 220);
+}
+function pickTag(kind, id, label){
+  const box = $(kind==='property'?'propTags':'personTags');
+  if (box.querySelector(`[data-id="${CSS.escape(id)}"]`)) return;
+  box.insertAdjacentHTML('beforeend', tag(kind, id, label));
+  $(kind==='property'?'propRes':'personRes').innerHTML = '';
+}
+function fmt(cmd, val){ $('fBody').focus(); document.execCommand(cmd, false, val||null); }
+function addLink(){ const u = prompt('Link address (https://...)'); if (u && /^(https:|mailto:|tel:)/i.test(u.trim())) fmt('createLink', u.trim()); else if (u) alert('Links must start with https://, mailto: or tel:'); }
+function insertMerge(){ fmt('insertText', '{{recipient_first_name}}'); }
+async function uploadImage(inp){
+  const f = inp.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  try { const j = await api('/images', { method:'POST', body:fd }); $('fBody').focus(); document.execCommand('insertHTML', false, `<img src="${esc(j.url)}" alt="" style="max-width:100%">`); }
+  catch(e){ alert(e.message); } finally { inp.value=''; }
+}
+function collect(){
+  const nc = (document.querySelector('input[name=nc]:checked')||{}).value || 'optional';
+  const channels = []; if ($('chEmail').checked) channels.push('email'); if ($('chPortal').checked) channels.push('portal');
+  const af2 = {};
+  const sec = [...document.querySelectorAll('.fSec:checked')].map(x=>x.value); if (sec.length) af2.sections = sec;
+  const st = [...document.querySelectorAll('.fSt:checked')].map(x=>x.value); if (st.length) af2.streets = st;
+  if ($('fBoard') && $('fBoard').checked) af2.roles = ['board'];
+  const pids = [...document.querySelectorAll('#propTags .tag')].map(x=>x.dataset.id); if (pids.length) af2.property_ids = pids;
+  const cids = [...document.querySelectorAll('#personTags .tag')].map(x=>x.dataset.id); if (cids.length) af2.contact_ids = cids;
+  if (!$('filters').querySelector('.pick, #propTags') && CUR.audience_filter) Object.assign(af2, CUR.audience_filter);   // filters not loaded: keep what was saved
+  const later = (document.querySelector('input[name=when]:checked')||{}).value === 'later';
+  let scheduled_for = null;
+  if (later) { const v = $('fWhen').value; if (!v) throw new Error('Pick the date and time to send.'); scheduled_for = new Date(v).toISOString(); if (Date.parse(scheduled_for) < Date.now()) throw new Error('The scheduled time is in the past.'); }
+  return {
+    scope:'single_community', target_community_id: $('fComm').value || null, audience: $('fAud').value, audience_filter: af2,
+    notice_class: nc, notice_category: $('fCat').value, channels, reply_to_mailbox: $('fReply').value,
+    portal_pinned: $('fPin') ? $('fPin').checked : false, portal_expires_at: $('fExp') && $('fExp').value ? new Date($('fExp').value + 'T23:59:00').toISOString() : null,
+    scheduled_for, subject_template: $('fSubj').value.trim(), body_html_template: $('fBody').innerHTML.trim(),
+  };
+}
+function say(html, kind){ $('saveMsg').innerHTML = `<div class="banner ${kind||'green'}">${html}</div>`; }
+async function save(extra){
+  let body;
+  try { body = Object.assign(collect(), extra||{}); } catch(e){ return say(esc(e.message), 'red'); }
+  if (!body.target_community_id) return say('Pick the association first.', 'red');
+  if (!body.channels.length) return say('Pick email, portal or both.', 'red');
+  try {
+    const j = CUR.id ? await api('/'+CUR.id, { method:'PATCH', body }) : await api('/', { method:'POST', body });
+    const warn = (j.warnings||[]).length ? `<br>Before submitting, fix: ${(j.warnings||[]).map(problemText).map(esc).join('; ')}` : '';
+    await openBroadcast(j.campaign.id);
+    say('Saved.' + warn, warn ? 'amber' : 'green');
+    return j.campaign;
+  } catch(e){ say(esc(e.message), 'red'); }
+}
+async function saveAsTemplate(){
+  const name = prompt('Template name', CUR.subject_template || ''); if (!name) return;
+  const c = await save(); if (!c) return;
+  try { await api('/'+c.id+'/copy', { method:'POST', body:{ as_template:true } }).then(j=>api('/'+j.campaign.id, { method:'PATCH', body:{ template_name:name } })); say('Saved. A copy was saved as the template &ldquo;'+esc(name)+'&rdquo;.'); }
+  catch(e){ say(esc(e.message), 'red'); }
+}
+async function copyIt(){ try { const j = await api('/'+CUR.id+'/copy', { method:'POST', body:{} }); await loadList(); openBroadcast(j.campaign.id); } catch(e){ alert(e.message); } }
+async function uploadAttachment(inp){
+  const f = inp.files[0]; if (!f) return;
+  const fd = new FormData(); fd.append('file', f);
+  try { await api('/'+CUR.id+'/attachments', { method:'POST', body:fd }); openBroadcast(CUR.id); } catch(e){ alert(e.message); inp.value=''; }
+}
+async function removeAttachment(i){ if (!confirm('Remove this attachment?')) return; try { await api('/'+CUR.id+'/attachments/'+i, { method:'DELETE' }); openBroadcast(CUR.id); } catch(e){ alert(e.message); } }
+async function sendTest(){
+  try { const j = await api('/'+CUR.id+'/send-test', { method:'POST', body:{} }); say(`Test sent to ${esc(j.sent_to)} (rendered for ${esc(j.rendered_for_community)}). Save any changes first: the test uses the saved version.`); }
+  catch(e){ say(esc(e.message), 'red'); }
+}
+async function cancelIt(){
+  const reason = prompt('Why is this broadcast being cancelled?'); if (reason === null) return;
+  try { await api('/'+CUR.id+'/cancel', { method:'POST', body:{ reason: reason || 'Cancelled' } }); openBroadcast(CUR.id); } catch(e){ alert(e.message); }
+}
+
+// ------------------------------------------------------------------ preview + approval
+let RTAB = 'send';
+async function preview(){
+  $('previewArea').innerHTML = '<div class="card"><div class="empty">Building the recipient list&hellip;</div></div>';
+  try {
+    PREVIEW = await api('/'+CUR.id+'/preview', { method:'POST', body:{} });
+    RTAB = 'send'; renderPreview();
+    $('previewArea').scrollIntoView({ behavior:'smooth', block:'start' });
+  } catch(e){ $('previewArea').innerHTML = `<div class="card red">${esc(e.message)}</div>`; }
+}
+function renderPreview(){
+  const p = PREVIEW, c = CUR; if (!p) return;
+  const k = p.counts, ex = k.email.by_reason || {};
+  const blocked = !p.cross_check.ok || (p.wording_problems||[]).length;
+  const ownerCanAct = VIEWER.is_owner && c.status === 'pending_approval';
+  $('previewArea').innerHTML = `<div class="card">
+    <h2>Preview: who gets this</h2>
+    ${!p.cross_check.ok ? `<div class="banner red"><strong>Roster cross-check failed.</strong> Read ${p.cross_check.lots_read} lots but counted ${p.cross_check.lots_counted}. Nothing can be submitted or approved until these match.</div>` : `<div class="hint">Roster check: ${p.cross_check.lots_read} lots read, matches the association's lot count.</div>`}
+    ${(p.refused_communities||[]).length ? `<div class="banner red">${p.refused_communities.map(r=>esc(r.name||'Association')+': '+esc(r.reason)).join('<br>')}</div>` : ''}
+    ${(p.wording_problems||[]).length ? `<div class="banner amber"><strong>Fix the wording before submitting:</strong> ${(p.wording_problems).map(problemText).map(esc).join('; ')}</div>` : ''}
+    ${p.notice.statutory_note ? `<div class="banner amber"><strong>${esc(p.notice.label)}.</strong> ${esc(p.notice.statutory_note)} Download the mailing list below and send the required notice by mail.</div>` : `<div class="hint">${esc(p.notice.label)}</div>`}
+    <div class="stats">
+      <div class="stat"><b>${k.email.will_send}</b><span>Emails will send</span></div>
+      <div class="stat"><b>${k.email.excluded}</b><span>Excluded from email</span></div>
+      <div class="stat"><b>${k.portal.lots}</b><span>Portal lots</span></div>
+      <div class="stat"><b>${k.needs_paper}</b><span>Need the mailed notice</span></div>
+      <div class="stat"><b>${k.lots}</b><span>Lots</span></div>
+    </div>
+    ${Object.keys(ex).length ? `<div class="hint"><b>Why people are excluded:</b> ${Object.entries(ex).map(([r,n])=>`${esc((PREVIEW.recipients.find(x=>x.suppression_reason===r)||{}).reason_label||r)}: ${n}`).join(' &middot; ')}</div>` : ''}
+    ${p.approval_required ? `<div class="banner blue"><strong>Needs Ed's approval:</strong> ${p.approval_reasons.map(r=>esc(r.label)).join('; ')}.</div>` : `<div class="banner green">A targeted broadcast under ${p.approval_threshold} emails, prepared by staff: you can release it yourself.</div>`}
+    <div class="chips" style="margin-top:10px;">
+      ${[['send','Will receive email'],['excluded','Excluded'],['portal','Portal'],['paper','Needs mailed notice']].map(([t,l])=>`<span class="chip ${RTAB===t?'active':''}" onclick="RTAB='${t}';renderPreview()">${l}</span>`).join('')}
+      <span class="chip" onclick="downloadCsv(false)">Download all (CSV)</span>
+      ${k.needs_paper ? `<span class="chip" onclick="downloadCsv(true)">Mailing list (CSV)</span>` : ''}
+    </div>
+    ${recipientTable()}
+    ${p.recipients_total > p.recipients.length ? `<div class="hint">Showing ${p.recipients.length} of ${p.recipients_total}. Download the CSV for all.</div>` : ''}
+    <h3>How it looks</h3>
+    ${(p.renders||[]).map(r=>`<div class="hint"><b>${esc(r.community_name)}</b>: ${esc(r.subject)}</div><iframe class="render" sandbox="" srcdoc="${esc(r.html)}"></iframe>`).join('')}
+    <div class="actions">
+      ${c.status==='draft' ? `<button class="btn go" ${blocked?'disabled':''} onclick="submitIt()">${p.approval_required ? 'Submit for Ed\'s approval' : (c.scheduled_for ? 'Schedule it' : 'Send now')}</button>` : ''}
+      ${ownerCanAct ? `<button class="btn go" ${blocked?'disabled':''} onclick="approveIt()">Approve ${c.scheduled_for ? 'for ' + esc(central(c.scheduled_for)) : 'and send now'}</button>
+        <button class="btn warn" onclick="returnIt()">Return with a note</button>` : ''}
+    </div>
+    <div id="actMsg"></div>
+  </div>`;
+}
+function recipientTable(){
+  const rs = PREVIEW.recipients.filter(r =>
+    RTAB==='send' ? (r.channel==='email' && r.status==='queued') :
+    RTAB==='excluded' ? (r.channel==='email' && r.status!=='queued') :
+    RTAB==='portal' ? r.channel==='portal' : r.needs_paper);
+  if (!rs.length) return '<div class="empty">Nobody in this list.</div>';
+  return `<div class="tablewrap"><table><thead><tr><th>Name</th><th>Role</th><th>Property</th><th>Email</th>${RTAB==='excluded'?'<th>Reason</th>':''}${RTAB==='paper'?'<th>Note</th>':''}</tr></thead><tbody>
+    ${rs.map(r=>`<tr><td>${esc(r.recipient_full_name||'')}</td><td>${esc(r.recipient_role||'')}</td><td>${esc(r.street_address||'')}</td><td>${esc(r.email||'')}</td>${RTAB==='excluded'?`<td>${esc(r.reason_label||r.suppression_reason||'')}</td>`:''}${RTAB==='paper'?`<td>${r.channel==='email'&&r.status==='queued'?'Also gets the email copy':'No email copy'}</td>`:''}</tr>`).join('')}
+  </tbody></table></div>`;
+}
+async function downloadCsv(paper){
+  try {
+    const r = await af(API+'/'+CUR.id+'/recipients.csv'+(paper?'?needs_paper=1':''));
+    if (!r.ok) throw new Error('Download failed');
+    const blob = await r.blob(); const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = (paper?'mailing-list-':'recipients-') + CUR.id.slice(0,8) + '.csv'; a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href), 5000);
+  } catch(e){ alert(e.message); }
+}
+function actMsg(html, kind){ $('actMsg').innerHTML = `<div class="banner ${kind||'green'}">${html}</div>`; }
+async function submitIt(){
+  const p = PREVIEW;
+  const what = p.approval_required ? 'Submit this broadcast for Ed\'s approval?' : (CUR.scheduled_for ? `Schedule ${p.counts.email.will_send} emails for ${central(CUR.scheduled_for)}?` : `Send ${p.counts.email.will_send} emails${p.counts.portal.lots?` and post to ${p.counts.portal.lots} portal lots`:''} now?`);
+  if (!confirm(what)) return;
+  try {
+    const j = await api('/'+CUR.id+'/submit', { method:'POST', body:{ preview_hash: p.preview_hash } });
+    await openBroadcast(CUR.id);
+    $('saveMsg').innerHTML = `<div class="banner green">${j.status==='pending_approval' ? 'Submitted. Amanda is tracking it until Ed approves or returns it.' : j.status==='scheduled' ? 'Scheduled.' : 'Sending now. Results appear below as they come in.'}</div>`;
+  } catch(e){ actMsg(esc(e.message), 'red'); if (e.body && e.body.error==='preview_changed') preview(); }
+}
+async function approveIt(){
+  const p = PREVIEW;
+  if (!confirm(`Approve ${p.counts.email.will_send} emails${p.counts.portal.lots?` and ${p.counts.portal.lots} portal lots`:''}${CUR.scheduled_for?` for ${central(CUR.scheduled_for)}`:' now'}?`)) return;
+  try {
+    const j = await api('/'+CUR.id+'/approve', { method:'POST', body:{ preview_hash: p.preview_hash } });
+    await openBroadcast(CUR.id);
+    $('saveMsg').innerHTML = `<div class="banner green">${j.status==='scheduled' ? 'Approved and scheduled.' : 'Approved. Sending now.'}</div>`;
+  } catch(e){ actMsg(esc(e.message), 'red'); if (e.body && e.body.error==='preview_changed') preview(); }
+}
+async function returnIt(){
+  const note = prompt('What should change? (goes back to whoever prepared it)'); if (!note) return;
+  try { await api('/'+CUR.id+'/return', { method:'POST', body:{ note } }); openBroadcast(CUR.id); } catch(e){ actMsg(esc(e.message), 'red'); }
+}
+
+// ------------------------------------------------------------------ outcome (after release)
+let OTAB = '';
+async function renderOutcome(){
+  const o = CUR._outcome || {};
+  $('outcomeArea').innerHTML = `<div class="card"><h2>Delivery results</h2>
+    <div class="hint">${CUR.approved_by_name ? 'Approved by ' + esc(CUR.approved_by_name) + ' ' + esc(central(CUR.approved_at)) + '. ' : ''}${CUR.sent_at ? 'Released ' + esc(central(CUR.sent_at)) + '.' : ''}</div>
+    <div class="stats">
+      <div class="stat"><b>${(o.sent||0)+(o.delivered||0)}</b><span>Sent</span></div>
+      <div class="stat"><b>${o.delivered||0}</b><span>Delivered</span></div>
+      <div class="stat"><b class="${o.failed?'red':''}">${o.failed||0}</b><span>Failed</span></div>
+      <div class="stat"><b class="${o.bounced?'red':''}">${o.bounced||0}</b><span>Bounced</span></div>
+      <div class="stat"><b>${o.complained||0}</b><span>Spam complaints</span></div>
+      <div class="stat"><b>${o.suppressed||0}</b><span>Not sent (excluded)</span></div>
+      <div class="stat"><b>${o.published||0}</b><span>Portal lots</span></div>
+      <div class="stat"><b>${o.needs_paper||0}</b><span>Need mailed notice</span></div>
+      ${o.queued||o.sending ? `<div class="stat"><b>${(o.queued||0)+(o.sending||0)}</b><span>Still sending</span></div>` : ''}
+    </div>
+    <div class="chips">${[['','Everyone'],['failed','Failed'],['bounced','Bounced'],['suppressed','Excluded'],['delivered','Delivered'],['published','Portal']].map(([t,l])=>`<span class="chip ${OTAB===t?'active':''}" onclick="OTAB='${t}';renderOutcome()">${l}</span>`).join('')}
+      <span class="chip" onclick="downloadCsv(false)">Download (CSV)</span>${o.needs_paper?`<span class="chip" onclick="downloadCsv(true)">Mailing list (CSV)</span>`:''}</div>
+    <div id="ledger"><div class="empty">Loading&hellip;</div></div></div>`;
+  try {
+    const j = await api('/'+CUR.id+'/recipients?limit=500'+(OTAB?'&status='+OTAB:''));
+    const rs = j.recipients || [];
+    $('ledger').innerHTML = rs.length ? `<div class="tablewrap"><table><thead><tr><th>Name</th><th>Channel</th><th>Email</th><th>Status</th><th>Detail</th></tr></thead><tbody>
+      ${rs.map(r=>`<tr><td>${esc(r.recipient_full_name||'')}<div class="muted">${esc(r.community_name||'')}</div></td><td>${esc(r.channel)}</td><td>${esc(r.email||'')}</td><td>${esc(r.status)}</td>
+        <td>${esc(r.reason_label || r.error || (r.bounce_type?('Bounce: '+r.bounce_type):'') || (r.delivered_at?('Delivered '+central(r.delivered_at)):'') || (r.portal_read_at?('Read on the portal '+central(r.portal_read_at)):''))}${r.needs_paper?' <span class="badge">mail</span>':''}</td></tr>`).join('')}
+      </tbody></table></div>${rs.length===500?'<div class="hint">Showing the first 500. Download the CSV for all.</div>':''}` : '<div class="empty">Nobody in this list.</div>';
+  } catch(e){ $('ledger').innerHTML = `<div class="hint red">${esc(e.message)}</div>`; }
+}
+
+// ------------------------------------------------------------------ boot
+(async function boot(){
+  try {
+    const cfg = await (await fetch('/api/auth/config')).json();
+    if (!cfg || !cfg.enabled || !window.supabase) throw new Error('Sign-in is not configured.');
+    _supa = window.supabase.createClient(cfg.supabase_url, cfg.supabase_anon_key);
+    const { data: { session } } = await _supa.auth.getSession();
+    if (!session || !session.access_token) throw new Error('Sign in to trustEd first, then reopen Broadcasts.');
+    af = async (u, o) => {
+      o = o || {}; const h = Object.assign({}, o.headers || {});
+      try { const s = (await _supa.auth.getSession()).data.session; if (s && s.access_token) h.Authorization = 'Bearer ' + s.access_token; } catch (_) {}
+      return fetch(u, Object.assign({}, o, { headers: h }));
+    };
+    VIEWER = await api('/viewer');
+    COMMUNITIES = (await api('/communities')).communities || [];
+    await loadList();
+    const id = new URLSearchParams(location.search).get('id');
+    if (id && /^[0-9a-f-]{36}$/i.test(id)) openBroadcast(id);
+  } catch(e) {
+    $('list').innerHTML = '';
+    $('main').innerHTML = `<div class="card red">${esc(e.message)}</div>`;
+  }
+})();
+</script>
+<script src="/deploy-watcher.js"></script>
+</body>
+</html>

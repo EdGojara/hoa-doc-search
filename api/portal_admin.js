@@ -1048,7 +1048,8 @@ router.patch('/community/:communityId/module-config', async (req, res) => {
     if (newCfg) newCfg = require('../lib/portal/financial_access').carryFinancialStamp(current.portal_module_config, newCfg);
     if (newCfg) update.portal_module_config = newCfg;
     if (typeof portal_active === 'boolean') update.portal_active = portal_active;
-    if (typeof portal_welcome_message === 'string') update.portal_welcome_message = portal_welcome_message;
+    // F4 (Ed 2026-12-04): stored already safe (the portal renders it as HTML).
+    if (typeof portal_welcome_message === 'string') update.portal_welcome_message = require('../lib/comms/sanitize').cleanHtml(portal_welcome_message).slice(0, 4000);
 
     if (Object.keys(update).length === 0) {
       return res.status(400).json({ error: 'nothing_to_update' });

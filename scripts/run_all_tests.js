@@ -296,6 +296,10 @@ const CHECKS = [
   'tests/test_positive_pay_submissions.js',
   'tests/test_ap_association_resolution.js',
   'tests/test_former_client_filters.js',
+  // Former clients: every operational path checks lifecycle (was written but never registered here).
+  'tests/test_former_client_everywhere.js',
+  // Broadcasts (Ed 2026-12-04, migration 660): recipients, exclusions, approval, sanitizer, webhook.
+  'tests/test_broadcast_policy.js',
   'tests/test_bank_correspondence.js',
   'tests/test_vigilance.js',
   'tests/test_reply_engine.js',

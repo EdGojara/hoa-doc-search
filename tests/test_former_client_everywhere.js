@@ -16,6 +16,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+// npm test gives children no Supabase env; lifecycle.js builds its client at load. Nothing here queries.
+process.env.SUPABASE_URL = process.env.SUPABASE_URL || 'http://localhost:54321';
+process.env.SUPABASE_KEY = process.env.SUPABASE_KEY || 'test-key';
 const { evaluate, isEnded, isOperational } = require('../lib/community/lifecycle');
 
 let pass = 0; let fail = 0;
@@ -79,13 +82,27 @@ check('graph_ingest: handleInternal / handleExternal / external route gated by _
 });
 check('awaiting_reply: sweep checks lifecycle before the follow-up send', () => gatedBefore('lib/team/awaiting_reply.js', 'async function sweep(', '.handleExternal)('));
 check('awaiting_reply: a former client\'s wait is closed, nothing sent', () => assert.match(src('lib/team/awaiting_reply.js'), /if \(!lc\.allowed\) \{[\s\S]{0,300}closeById\(/));
-check('email_campaigns: resolveRecipients excludes ended communities', () => {
-  gatedBefore('api/email_campaigns.js', 'async function resolveRecipients(', ".from('properties')");
-  assert.match(src('api/email_campaigns.js'), /filter\(c => !LC\.isEnded\(c\)\)/);
+// Broadcasts (Ed 2026-12-04, one engine, migration 660): the audience is built by
+// lib/comms/broadcast/audience.js, gated by lifecycle per community (and again at release).
+check('broadcast audience: scopeCommunities gates every community by lifecycle before reading lots', () => {
+  gatedBefore('lib/comms/broadcast/audience.js', 'async function scopeCommunities(', ".from('communities')");
+  assert.match(src('lib/comms/broadcast/audience.js'), /operationalCommunities\(supabase\)/);
 });
-check('email_campaigns: /:id/send refuses a single ended community before flipping to sending', () => gatedBefore('api/email_campaigns.js', "router.post('/:id/send'", "status: 'sending'"));
-check('newsletters: member flyer send refused for an ended community', () => gatedBefore('api/newsletters.js', "router.post('/issues/:id/send-email'", 'resolveRecipients({'));
-check('agendas: notice blast refused for an ended community', () => gatedBefore('api/agendas.js', "router.post('/:id/notice-blast/send'", 'sendEmail('));
+check('broadcast release: the ledger (with its lifecycle gate) is rebuilt before the claim to sending', () => {
+  // buildLedger reads lots only for the communities scopeCommunities (lifecycle-gated, above) allowed.
+  assert.match(src('lib/comms/broadcast/audience.js'), /async function buildLedger\([\s\S]{0,400}await scopeCommunities\([\s\S]{0,400}if \(!cids\.length\) return empty;[\s\S]{0,200}from\('properties'\)/);
+  const s = src('lib/comms/broadcast/send.js');
+  const a = s.indexOf('async function release(');
+  assert.ok(s.indexOf('A.buildLedger(', a) < s.indexOf("status: 'sending'", a), 'release must rebuild the ledger before claiming');
+});
+check('broadcast prepare: a draft for an ended community is refused', () => gatedBefore('lib/comms/broadcast/prepare.js', 'async function prepareBroadcast(', ".from('email_campaigns').insert("));
+check('lifecycle: optional broadcasts stop while a community winds down', () => {
+  const c = { id: 'x', management_status: 'terminating', management_end_date: '2999-01-01' };
+  assert.strictEqual(evaluate('broadcast_optional', c).allowed, false);
+  assert.strictEqual(evaluate('correspondence', c).allowed, true);
+});
+check('newsletters: member flyer broadcast refused for an ended community', () => gatedBefore('api/newsletters.js', "router.post('/issues/:id/send-email'", 'prepareBroadcast(supabase'));
+check('agendas: notice blast refused for an ended community', () => gatedBefore('api/agendas.js', "router.post('/:id/notice-blast/send'", 'prepareBroadcast(supabase'));
 check('email_drafts: releaseScheduled holds an ended community before sendHandler', () => gatedBefore('api/email_drafts.js', 'async function releaseScheduled(', 'await sendHandler('));
 check('certified_fee: _sweep drops communities refused for financials before posting', () => {
   gatedBefore('lib/enforcement/certified_fee.js', 'async function _sweep(', 'postCertifiedViolationFee(supabase, p');

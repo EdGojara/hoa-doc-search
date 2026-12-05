@@ -22,8 +22,6 @@ const router = express.Router();
 const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
 const { BEDROCK_MGMT_CO_ID } = require('../lib/company');
 const TYPES = ['regular', 'annual', 'special', 'budget', 'emergency', 'executive', 'organizational'];
-const { sendEmail, isConfigured: emailConfigured } = require('../lib/notifications/email');
-const emailCampaigns = require('./email_campaigns'); // exposes .resolveRecipients (paged)
 
 const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 const TYPE_LABEL = { regular: 'Regular Board Meeting', annual: 'Annual Meeting', special: 'Special Meeting', budget: 'Budget Meeting', emergency: 'Emergency Meeting', executive: 'Executive Session', organizational: 'Organizational Meeting' };
@@ -50,81 +48,59 @@ function renderNoticeEmailHtml(agenda, communityName) {
   </div>`;
 }
 
-// Resolve the member recipients for an agenda's community (owners with an email
-// on file), deduped + paged (no 1000-row truncation), plus an INDEPENDENT
-// property count so the operator can sanity-check coverage before sending.
-async function resolveNoticeRecipients(agenda) {
-  const recipients = await emailCampaigns.resolveRecipients({
-    scope: 'single_community', target_community_id: agenda.community_id, audience: 'owners_only',
-  });
-  const withEmail = (recipients || []).filter((r) => r.email);
-  // Independent cross-check source: total properties in the community.
-  const { count: propertyCount } = await supabase.from('properties')
-    .select('*', { count: 'exact', head: true }).eq('community_id', agenda.community_id);
-  return { recipients: withEmail, property_count: propertyCount || 0 };
+// ---------------------------------------------------------------------------
+// Meeting notice -> Broadcast (Ed 2026-12-04, one broadcast engine). The notice
+// is prepared as an essential_statutory broadcast DRAFT (email + portal) and is
+// sent only through Communications > Broadcasts: full recipient list with
+// exclusions, the owner's approval, and the mailed notice listed for every
+// owner lot (email never substitutes for the method the law requires).
+function noticeSubject(agenda, communityName) {
+  return `Notice of ${TYPE_LABEL[agenda.meeting_type] || 'Meeting'}: ${communityName}`;
 }
 
-// --- POST /:id/notice-blast/preview — recipients + rendered email, NO send ---
+// --- POST /:id/notice-blast/preview: the rendered notice, NO send -------------
 router.post('/:id/notice-blast/preview', async (req, res) => {
   try {
-    const { data: agenda } = await supabase.from('meeting_agendas').select('*, communities:community_id(name)').eq('id', req.params.id).maybeSingle();
+    const { data: agenda, error } = await supabase.from('meeting_agendas').select('*, communities:community_id(name)').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
     if (!agenda) return res.status(404).json({ error: 'not_found' });
     const communityName = (agenda.communities && agenda.communities.name) || 'the Association';
-    const { recipients, property_count } = await resolveNoticeRecipients(agenda);
-    res.json({
-      ok: true,
-      community_name: communityName,
-      recipient_count: recipients.length,
-      property_count,
-      email_configured: emailConfigured ? emailConfigured() : false,
-      sample: recipients.slice(0, 5).map((r) => ({ name: r.full_name, email: r.email })),
-      subject: `Notice of ${TYPE_LABEL[agenda.meeting_type] || 'Meeting'} — ${communityName}`,
-      email_html: renderNoticeEmailHtml(agenda, communityName),
-    });
+    res.json({ ok: true, community_name: communityName, subject: noticeSubject(agenda, communityName), email_html: renderNoticeEmailHtml(agenda, communityName) });
   } catch (err) {
     console.error('[agendas] notice preview failed:', err.message);
     res.status(500).json({ error: err.message });
   }
 });
 
-// --- POST /:id/notice-blast/send — send after explicit confirm --------------
-// Guard: the operator confirms a recipient count from the preview; if a fresh
-// resolve doesn't match that count, refuse (409) so we never silently email a
-// different/truncated set than what was reviewed.
+// --- POST /:id/notice-blast/send: prepare the broadcast (never sends) --------
 router.post('/:id/notice-blast/send', express.json(), async (req, res) => {
   try {
-    if (!(emailConfigured && emailConfigured())) return res.status(503).json({ error: 'email_not_configured' });
-    const expected = Number((req.body || {}).expected_count);
-    if (!Number.isFinite(expected)) return res.status(400).json({ error: 'expected_count_required', hint: 'Run preview first, then confirm its count.' });
-
-    const { data: agenda } = await supabase.from('meeting_agendas').select('*, communities:community_id(name)').eq('id', req.params.id).maybeSingle();
+    const { getAuthedUser } = require('./_require_admin');
+    const u = await getAuthedUser(req);
+    if (!u) return res.status(401).json({ error: 'not_authenticated' });
+    const { data: agenda, error } = await supabase.from('meeting_agendas').select('*, communities:community_id(name)').eq('id', req.params.id).maybeSingle();
+    if (error) throw error;
     if (!agenda) return res.status(404).json({ error: 'not_found' });
-    // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): no notice blast for a community that has ended.
+    // FORMER CLIENTS (Ed 2026-12-04, lib/community/lifecycle): no notice for a community that has ended.
     const lc = await require('../lib/community/lifecycle').canDo('correspondence', agenda.community_id);
     if (!lc.allowed) {
-      console.warn(`[agendas] notice send refused, former client community_id=${agenda.community_id}`);
+      console.warn(`[agendas] notice refused, former client community_id=${agenda.community_id}`);
       return res.status(409).json({ error: 'community_not_operational', message: lc.reason });
     }
     const communityName = (agenda.communities && agenda.communities.name) || 'the Association';
-    const { recipients } = await resolveNoticeRecipients(agenda);
-
-    if (recipients.length !== expected) {
-      return res.status(409).json({ error: 'recipient_count_changed', message: `The recipient list is now ${recipients.length}, not the ${expected} you reviewed. Re-open the preview before sending.`, recipient_count: recipients.length });
-    }
-    if (!recipients.length) return res.status(400).json({ error: 'no_recipients' });
-
-    const subject = `Notice of ${TYPE_LABEL[agenda.meeting_type] || 'Meeting'} — ${communityName}`;
-    const html = renderNoticeEmailHtml(agenda, communityName);
-    let sent = 0, failed = 0;
-    for (const r of recipients) {
-      // eslint-disable-next-line no-await-in-loop
-      const result = await sendEmail({ to: r.email, subject, html }).catch((e) => ({ ok: false, error: e.message }));
-      if (result && result.ok !== false) sent++; else failed++;
-    }
-    res.json({ ok: true, sent, failed, recipient_count: recipients.length });
+    const { prepareBroadcast } = require('../lib/comms/broadcast/prepare');
+    const out = await prepareBroadcast(supabase, {
+      scope: 'single_community', target_community_id: agenda.community_id, audience: 'owners_only',
+      notice_class: 'essential_statutory', notice_category: 'meeting_notice', template_id: 'meeting_notice', channels: ['email', 'portal'],
+      subject_template: noticeSubject(agenda, communityName), body_html_template: renderNoticeEmailHtml(agenda, communityName),
+      source_type: 'agenda', source_id: agenda.id,
+    }, { userId: u.user.id, userName: u.full_name || u.email });
+    res.json({ ok: true, campaign_id: out.campaign.id, warnings: out.warnings,
+      next: 'Prepared as a broadcast. Review the recipients and submit it for approval in Communications, Broadcasts.',
+      url: `/admin/broadcasts?id=${out.campaign.id}` });
   } catch (err) {
-    console.error('[agendas] notice send failed:', err.message);
-    res.status(500).json({ error: err.message });
+    console.error('[agendas] notice prepare failed:', err.message);
+    res.status(err.code === 'invalid' ? 400 : 500).json({ error: err.message });
   }
 });
 
