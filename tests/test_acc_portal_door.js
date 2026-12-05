@@ -41,7 +41,7 @@ function fakeSupabase() {
   return sb;
 }
 
-function deps({ open = null, pend = { status: 'created', id: 'case-new' } } = {}) {
+function deps({ open = null, pend = { status: 'created', id: 'case-new' }, lifecycleFor = null } = {}) {
   const calls = { create: [], attach: [], reassess: [], first: [], issue: [], soon: [], capture: [] };
   return {
     calls,
@@ -57,6 +57,7 @@ function deps({ open = null, pend = { status: 'created', id: 'case-new' } } = {}
         captureCorrespondent: async (_s, a) => { calls.capture.push(a); return { ok: true }; },
       },
       firstContact: { respondToApplication: async (_s, id) => { calls.first.push(id); return { outcome: 'receipt' }; } },
+      lifecycle: lifecycleFor || { canDo: async () => ({ allowed: true }) },
       annieIssue: { issueIfReady: async (_s, id) => { calls.issue.push(id); return {}; }, issueIfReadySoon: (_s, id) => { calls.soon.push(id); } },
     },
   };
@@ -127,6 +128,17 @@ const FORM = { description: 'Paint the front door black', color: 'Sample Paint M
     const sb = fakeSupabase(); const { d, calls } = deps();
     await PI.intakePortalApplication(sb, { app: APP, community: COMM, files: FILES, applicationData: FORM, submitterEmail: 'homeowner@unknown.invalid' }, d);
     check('no real homeowner address: no receipt attempt, Annie still takes her next step', calls.first.length === 0 && calls.soon[0] === 'case-new');
+  }
+
+  console.log('former clients');
+  {
+    const sb = fakeSupabase(); const { d, calls } = deps({ lifecycleFor: { canDo: async () => ({ allowed: false, reason: 'ended' }) } });
+    const r = await PI.intakePortalApplication(sb, { app: APP, community: COMM, files: FILES, applicationData: FORM, submitterEmail: 'pat.sample@example.com' }, d);
+    check('former client: no case, no receipt, the portal row untouched', r.status === 'former_client' && calls.create.length === 0 && calls.first.length === 0 && calls.capture.length === 0 && sb.updates.length === 0);
+    const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'api', 'portal.js'), 'utf8');
+    const sub = src.slice(src.indexOf("router.post('/arc/submit'"));
+    const gate = sub.indexOf("canDo('arc', community.id)"); const insert = sub.indexOf(".from('community_applications')");
+    check('submit route refuses a former client before writing any row, in plain words', gate > 0 && insert > gate && /ARC_NOT_ACCEPTED_MESSAGE/.test(sub.slice(gate, gate + 300)) && !/Bedrock stopped|former/i.test((src.match(/ARC_NOT_ACCEPTED_MESSAGE = '([^']+)'/) || [])[1] || 'missing'));
   }
 
   console.log('homeowner view: one record, no reference numbers');

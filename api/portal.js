@@ -3656,6 +3656,8 @@ const portalArcUpload = publicUpload({
   maxTotalBytes: 100 * 1024 * 1024,
 });
 
+// Plain words for a homeowner of a community Bedrock no longer manages.
+const ARC_NOT_ACCEPTED_MESSAGE = 'Architectural applications for your community are not accepted here. Please contact your association’s management company.';
 router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (req, res) => {
   try {
     const roleCheck = await assertOwnerLikeRole(req, res);
@@ -3671,6 +3673,11 @@ router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (re
     const prop = scoped.property;
     const community = prop.communities || {};
     if (!community.id) return res.status(400).json({ error: 'community_lookup_failed' });
+    // Former clients (Ed 2026-12-04, standing rule): no new applications, no row written.
+    {
+      const lc = await require('../lib/community/lifecycle').canDo('arc', community.id);
+      if (!lc.allowed) return res.status(409).json({ error: ARC_NOT_ACCEPTED_MESSAGE, code: 'arc_not_accepted' });
+    }
 
     // Parse application_data + service type
     const b = req.body || {};
