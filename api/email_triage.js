@@ -2462,6 +2462,8 @@ router.post('/compose', express.json(), async (req, res) => {
       const { data: prop, error: pErr } = await supabase.from('properties').select('id, community_id').eq('id', propertyId).maybeSingle();
       if (pErr) throw pErr;
       if (!prop) return res.status(404).json({ error: 'property_not_found' });
+      // Release gate (Ed 2026-12-04, lib/comms/release): not for a real association until Ed releases two-way messaging.
+      if (!(await require('../lib/comms/release').released(prop.community_id)).released) return res.status(409).json({ error: 'not_released', detail: 'Portal conversations are not released for this association yet. Nothing was sent.' });
       const T = require('../lib/comms/threads');
       const t = await T.ensureThread(supabase, { community_id: prop.community_id, property_id: prop.id, contact_id: (req.body || {}).contact_id || null, subject: (subject && String(subject).trim()) || 'A message from Bedrock', assigned_persona: P });
       if (!t.id) return res.status(409).json({ error: t.reason, detail: t.reason === 'former_client' ? `${t.detail || 'Bedrock no longer manages this association.'} Nothing was sent.` : 'There is no owner on file for this home, so a portal conversation cannot be started. Nothing was sent.' });
