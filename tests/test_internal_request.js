@@ -101,7 +101,7 @@ const CA = { enabled: () => true, loadAuthority: async () => ({ id: 'auth-1' }),
   const st = { email_messages: [inquiryRow()], objectives: [objectiveRow()], objective_events: [], outbound_email_drafts: [] };
   const db = fakeDb(st);
   await check('recorded on the inquiry: who, what, when; the objective waits on that person', async () => {
-    const r = await W.recordInfoRequest(db, INQ_ID, { askedName: 'Pat Staff', askedEmail: STAFF, question: 'Payment plan options?', askedBy: 'claire', via: 'email', at: '2026-12-05T15:00:00Z' }, { deps: managed });
+    const r = await W.recordInfoRequest(db, INQ_ID, { askedName: 'Pat Staff', askedEmail: STAFF, question: 'Payment plan options?', askedBy: 'claire', via: 'email', subject: 'Question on a website inquiry', at: '2026-12-05T15:00:00Z' }, { deps: managed });
     assert.ok(r.request_id);
     const o = st.objectives[0];
     assert.strictEqual(o.status, 'waiting_human');
@@ -127,6 +127,11 @@ const CA = { enabled: () => true, loadAuthority: async () => ({ id: 'auth-1' }),
     const answer = { id: 'em-ans', direction: 'inbound', sender_email: STAFF, mailbox: 'claire@bedrocktx.com', received_at: '2026-12-05T17:00:00Z', subject: 'RE: Question on a website inquiry' };
     assert.strictEqual(W.answersRequest(st.objectives[0].subject_refs.info_requests[0], { ...answer, mailbox: 'someone@bedrocktx.com' }, { ownerMailbox: 'claire@bedrocktx.com' }), false, 'not in her mailbox');
     assert.strictEqual(W.answersRequest(st.objectives[0].subject_refs.info_requests[0], { ...answer, received_at: '2026-12-05T14:00:00Z' }, { ownerMailbox: 'claire@bedrocktx.com' }), false, 'before the ask');
+    assert.strictEqual(W.answersRequest(st.objectives[0].subject_refs.info_requests[0], { ...answer, subject: 'Lunch on Friday?' }, { ownerMailbox: 'claire@bedrocktx.com' }), false, 'an unrelated conversation from the same person is not the answer');
+    const threaded = { ...st.objectives[0].subject_refs.info_requests[0], conversation_id: 'conv-q' };
+    assert.strictEqual(W.answersRequest(threaded, { ...answer, conversation_id: 'conv-other' }, { ownerMailbox: 'claire@bedrocktx.com' }), false, 'a different thread is not the answer, even with the same subject');
+    assert.strictEqual(W.answersRequest(threaded, { ...answer, subject: 'anything', conversation_id: 'conv-q' }, { ownerMailbox: 'claire@bedrocktx.com' }), true, 'the question thread is the answer');
+    assert.strictEqual(W.answersRequest(threaded, { ...answer, conversation_id: 'conv-q', sender_email: 'someone.else@bedrocktx.com' }, { ownerMailbox: 'claire@bedrocktx.com' }), false, 'only the person asked');
     const r = await W.onInbound(db, answer, { graphSend: gs, ...managed });
     assert.strictEqual(r.answered, 1);
     const o = st.objectives[0];
