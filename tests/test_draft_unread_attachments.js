@@ -44,7 +44,10 @@ t('attachments that could not be loaded at all are unread too', () => {
 // Nothing came through on this one". Portal files now reach the drafter, and a draft that denies files is held.
 t('a draft that says no file came through is recognized (the live sentence, and common variants)', () => {
   const live = "Hi Test,\n\nI don't see a file attached to this message, so I'm not able to confirm I can read it yet. Nothing came through on this one, if you resend it with the attachment included, I'll check it.";
-  for (const s of [live, 'It looks like the plan didn’t come through.', 'No attachment was included with your note.', 'I think you forgot to attach it.', 'Could you resend it with the attachment?', 'The PDF did not come through on our end.'])
+  for (const s of [live, 'It looks like the plan didn’t come through.', 'No attachment was included with your note.', 'I think you forgot to attach it.', 'Could you resend it with the attachment?', 'The PDF did not come through on our end.',
+    // Ed 2026-12-05 post-deploy check, unreadable-file case: the wording the first check missed.
+    "Hi Test,\n\nI'm not seeing a file attached to this message, so I can't confirm I can read it yet. Go ahead and resend with the fence plan attached and I'll confirm as soon as it comes through.",
+    "I haven't received any attachment from you.", 'The plan was not attached.', 'Could you resend that with the PDF included?'])
     assert.ok(D.saysNoAttachment(s), s);
   for (const s of ['Thanks, I have your fence plan and the team will review it.', 'I can see the PDF you attached. The fence is 6 feet.', 'Please attach the survey when you apply.', 'Nothing else is needed from you right now.', ''])
     assert.ok(!D.saysNoAttachment(s), s);
