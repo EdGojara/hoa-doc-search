@@ -1931,6 +1931,13 @@ router.post('/:id/send', express.json(), async (req, res) => {
       extracted: { approval: { approved_by: reviewed_by, approved_by_name: _approver.full_name || null, approved_at: new Date().toISOString(), agent: persona, mailbox: fromMailbox, message_id: sentMessageId, in_thread: !!(threaded && graphSend.sameMailbox(fromMailbox, replyFrom)), path: 'communications' } },
     }).select('id').maybeSingle();
 
+    // Website inquiry answered (Ed 2026-12-05): the reply is the evidence; it is recorded on the inquiry and the
+    // owner's objective closes (lib/team/website_inquiry_watch). Best-effort: Amanda's sweep finds it otherwise.
+    if (outRow && outRow.id && m.extracted && m.extracted.website_inquiry && m.extracted.website_inquiry.verified) {
+      try { await require('../lib/team/website_inquiry_watch').recordResponse(supabase, req.params.id, { kind: 'outbound_email', email_message_id: outRow.id, sent_at: sentAtIso, from: fromMailbox, internet_message_id: sentMessageId || null }, { by: reviewed_by || 'communications' }); }
+      catch (e) { console.warn('[email_triage] website inquiry response not recorded (the sweep records it):', e.message); }
+    }
+
     // Builder ARC (Ed 2026-11-25): a reply that carries information requests for
     // builder applications (extracted.builder_info_requests, the application ids)
     // records the actual send time on each one and discards Annie's per-lot
