@@ -44,6 +44,13 @@ const base = { threadId: 't-1', messageId: 'm-1', sender: { email: 'Owner@Exampl
     assert.strictEqual(r.record_ownership, 'association_record');
     assert.strictEqual(r.extracted.portal_thread_id, 't-1');
   });
+  await check('buildRow: attachments flag the row and name the files; none means no flag', () => {
+    const r = PI.buildRow({ ...base, attachments: [{ filename: 'Site Plan.pdf' }, { filename: 'photo.jpg' }] });
+    assert.strictEqual(r.has_attachments, true);
+    assert.deepStrictEqual(r.extracted.attachment_names, ['Site Plan.pdf', 'photo.jpg']);
+    const n = PI.buildRow({ ...base });
+    assert.strictEqual(n.has_attachments, false); assert.ok(!('attachment_names' in n.extracted));
+  });
   await check('buildRow refuses without thread or message id', () => { assert.throws(() => PI.buildRow({ ...base, messageId: null })); });
 
   await check('new message: classified once, routed, recorded, Amanda item opened', async () => {

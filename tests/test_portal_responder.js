@@ -118,6 +118,9 @@ function responderDeps(o = {}) {
     assert.strictEqual(PR.triagePerson({ email: { body_full: 'My neighbor parks on the grass.' }, classification: 'violation_report' }).person, true);
     assert.strictEqual(PR.triagePerson({ email: { body_full: 'Question about my lawyer letter' }, classification: 'legal_privileged' }).person, true);
     assert.strictEqual(PR.triagePerson({ email: { body_full: 'When does the pool open?' }, classification: 'homeowner_request' }).person, false);
+    const att = PR.triagePerson({ email: { body_full: 'Here are my fence plans.', has_attachments: true }, classification: 'homeowner_request' });
+    assert.strictEqual(att.person, true, 'attached files go to a person'); assert.strictEqual(att.draft, true, 'drafted for that person, never sent');
+    assert.strictEqual(PR.triagePerson({ email: { body_full: 'Please have someone call me. Plans attached.', has_attachments: true }, classification: 'homeowner_request' }).draft, false, 'a request for a person still wins');
   });
   await check('respond: asked for a person -> no AI draft, high priority, Amanda item', async () => {
     const inbound = portalInbound({ body_full: 'I would like to speak to a person please.', resolved_property_id: 'p-1' });

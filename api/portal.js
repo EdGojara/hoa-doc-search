@@ -3383,11 +3383,22 @@ async function formerClientRefusal(communityId) {
   return { error: 'former_client', message: `Bedrock no longer manages ${name}, so new messages cannot be sent here. Your past conversations stay available to read. For help now, please contact your association's current management company.` };
 }
 
-async function recordInHub({ threadId, messageId, propertyId, communityId, contactId, scope, subject, body, isReply }) {
+// Homeowner attachments on portal messages (Ed 2026-12-04, lib/comms/portal_files): the cookie is checked before
+// the multipart body is parsed, publicUpload() applies every limit, and portal_files checks the bytes.
+const PF = require('../lib/comms/portal_files');
+const portalMessageUpload = publicUpload({
+  route: 'POST /api/portal/messages',
+  fileSize: PF.MAX_FILE_BYTES,
+  files: PF.MAX_FILES,
+  maxTotalBytes: PF.MAX_TOTAL_BYTES,
+});
+
+async function recordInHub({ threadId, messageId, propertyId, communityId, contactId, scope, subject, body, isReply, files = [] }) {
   const rec = await require('../lib/comms/portal_intake').recordPortalMessage(supabase, {
     threadId, messageId, sender: { email: scope.email || null, name: scope.full_name || null },
-    subject, body, communityId, propertyId, contactId, isReply,
+    subject, body, communityId, propertyId, contactId, isReply, attachments: files,
   });
+  if (rec && !rec.existing && files.length) await PF.recordInHub(supabase, { emailId: rec.email_id, files, communityId, propertyId, contactId, senderEmail: scope.email });
   // The event that starts the answer (Ed 2026-12-04: event driven, nothing polls). After the response is
   // sent: a conversation about a record (an ACC application) goes to that record's workflow (its registered
   // hook); any other message is answered by its teammate under the same rules as email
@@ -3398,7 +3409,7 @@ async function recordInHub({ threadId, messageId, propertyId, communityId, conta
         const T = require('../lib/comms/threads');
         const { data: th } = await supabase.from('homeowner_threads').select('id, community_id, property_id, primary_contact_id, subject, related_type, related_id, assigned_persona').eq('id', threadId).maybeSingle();
         if (th && th.related_type && T.hasThreadHooks(th.related_type)) {
-          await T.runThreadHooks(supabase, { thread: th, message: { id: messageId, body_text: body, channel: 'portal' }, files: [] });
+          await T.runThreadHooks(supabase, { thread: th, message: { id: messageId, body_text: body, channel: 'portal' }, files: files.map(({ storage_path, filename, mime, size_bytes }) => ({ storage_path, filename, mime, size_bytes })) });
           return;
         }
         await require('../lib/comms/portal_responder').respond(supabase, { emailId: rec.email_id, threadId, messageId });
@@ -3495,9 +3506,11 @@ router.get('/messages/:threadId', async (req, res) => {
 
     const { data: messages } = await supabase
       .from('messages')
-      .select('id, direction, sender_type, sender_display_name, body_text, channel, created_at, read_at')
+      .select('id, direction, sender_type, sender_display_name, body_text, channel, created_at, read_at, attachments_jsonb')
       .eq('thread_id', thread.id)
       .order('created_at', { ascending: true });
+    // Files as short-lived links, never storage paths (lib/comms/portal_files).
+    for (const m of messages || []) { m.attachments = await PF.signedForHomeowner(supabase, m.attachments_jsonb); delete m.attachments_jsonb; }
 
     // Mark all outbound messages as read by the homeowner
     try {
@@ -3520,14 +3533,16 @@ router.get('/messages/:threadId', async (req, res) => {
 // POST /api/portal/messages — create a new thread (homeowner-initiated)
 // Body: { property_id, subject, body_text }
 // ----------------------------------------------------------------------------
-router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
+router.post('/messages', requirePortalCookie, express.json({ limit: '256kb' }), portalMessageUpload.any(), async (req, res) => {
   try {
     const scope = await resolveHomeownerScope(req);
     if (!scope) return res.status(401).json({ error: 'not_signed_in' });
 
     const propertyId = String(req.body?.property_id || '').trim();
     const subject = String(req.body?.subject || '').trim().slice(0, 200);
-    const body = String(req.body?.body_text || '').trim();
+    const fv = PF.validate(req.files);
+    if (!fv.ok) return res.status(400).json({ error: fv.error, message: fv.message });
+    const body = String(req.body?.body_text || '').trim() || (fv.files.length ? '(attached files)' : '');
     if (!propertyId) return res.status(400).json({ error: 'property_id_required' });
     if (!subject) return res.status(400).json({ error: 'subject_required' });
     if (!body) return res.status(400).json({ error: 'body_text_required' });
@@ -3601,10 +3616,24 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
       await supabase.from('homeowner_threads').delete().eq('id', thread.id);
       return res.status(500).json({ error: 'create_failed' });
     }
+    let files = [];
     try {
-      await recordInHub({ threadId: thread.id, messageId: firstMsg.id, propertyId, communityId: prop.community_id, contactId, scope, subject, body, isReply: false });
+      files = await PF.store(supabase, { threadId: thread.id, messageId: firstMsg.id, files: fv.files });
+      if (files.length) {
+        const { error: aErr } = await supabase.from('messages').update({ attachments_jsonb: files.map(({ is_image: _i, ...f }) => f) }).eq('id', firstMsg.id);
+        if (aErr) throw new Error(`attachments not recorded: ${aErr.message}`);
+      }
+    } catch (e) {
+      console.error(`[portal/messages] ATTACHMENTS NOT STORED, thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
+      await supabase.from('homeowner_threads').delete().eq('id', thread.id);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
+    try {
+      await recordInHub({ threadId: thread.id, messageId: firstMsg.id, propertyId, communityId: prop.community_id, contactId, scope, subject, body, isReply: false, files });
     } catch (e) {
       console.error(`[portal/messages] HUB INTAKE FAILED, thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
       const { error: delErr } = await supabase.from('homeowner_threads').delete().eq('id', thread.id);
       if (delErr) console.error(`[portal/messages] thread ${thread.id} could not be withdrawn:`, delErr.message);
       return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
@@ -3620,12 +3649,14 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
 // ----------------------------------------------------------------------------
 // POST /api/portal/messages/:threadId/reply — homeowner reply
 // ----------------------------------------------------------------------------
-router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async (req, res) => {
+router.post('/messages/:threadId/reply', requirePortalCookie, express.json({ limit: '256kb' }), portalMessageUpload.any(), async (req, res) => {
   try {
     const scope = await resolveHomeownerScope(req);
     if (!scope) return res.status(401).json({ error: 'not_signed_in' });
 
-    const body = String(req.body?.body_text || '').trim();
+    const fv = PF.validate(req.files);
+    if (!fv.ok) return res.status(400).json({ error: fv.error, message: fv.message });
+    const body = String(req.body?.body_text || '').trim() || (fv.files.length ? '(attached files)' : '');
     if (!body) return res.status(400).json({ error: 'body_text_required' });
 
     // Verify ownership of the thread
@@ -3654,10 +3685,25 @@ router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async
       .select()
       .single();
     if (error) return res.status(500).json({ error: 'reply_failed' });
+    let files = [];
     try {
-      await recordInHub({ threadId: thread.id, messageId: msg.id, propertyId: thread.property_id, communityId: thread.community_id, contactId: scope.contact_id || thread.primary_contact_id, scope, subject: thread.subject, body, isReply: true });
+      files = await PF.store(supabase, { threadId: thread.id, messageId: msg.id, files: fv.files });
+      if (files.length) {
+        const { error: aErr } = await supabase.from('messages').update({ attachments_jsonb: files.map(({ is_image: _i, ...f }) => f) }).eq('id', msg.id);
+        if (aErr) throw new Error(`attachments not recorded: ${aErr.message}`);
+      }
+    } catch (e) {
+      console.error(`[portal/messages] ATTACHMENTS NOT STORED, reply ${msg.id} on thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
+      const { error: delErr } = await supabase.from('messages').delete().eq('id', msg.id);
+      if (delErr) console.error(`[portal/messages] reply ${msg.id} could not be withdrawn:`, delErr.message);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
+    try {
+      await recordInHub({ threadId: thread.id, messageId: msg.id, propertyId: thread.property_id, communityId: thread.community_id, contactId: scope.contact_id || thread.primary_contact_id, scope, subject: thread.subject, body, isReply: true, files });
     } catch (e) {
       console.error(`[portal/messages] HUB INTAKE FAILED, reply ${msg.id} on thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
       const { error: delErr } = await supabase.from('messages').delete().eq('id', msg.id);
       if (delErr) console.error(`[portal/messages] reply ${msg.id} could not be withdrawn:`, delErr.message);
       return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
