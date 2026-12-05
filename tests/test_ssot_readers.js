@@ -144,7 +144,9 @@ const tables = {
   const caller = fs.readFileSync(path.join(ROOT, 'lib/claire/caller_context.js'), 'utf8');
   check('caller_context as_of comes from most_recent_txn_date (the view has no as_of)', /most_recent_txn_date/.test(caller) && !/balance_cents, as_of/.test(caller));
   const portal = fs.readFileSync(path.join(ROOT, 'api/portal.js'), 'utf8');
-  check('portal open-request statuses are valid final_status values', /'incomplete', 'pending_review', 'pending_committee_review', 'pending_send'/.test(portal) && !/\['', 'pending'/.test(portal));
+  // The portal's open-request count now reads the one case record (lib/acc/portal_view), not
+  // community_applications.final_status; either way no invented status list may come back.
+  check('portal open requests read the case record, no invented statuses', /portal_view'\)\.applicationsForLot/.test(portal) && !/\['', 'pending'/.test(portal));
 
   console.log(failures ? `\n\x1b[31m${failures} failed\x1b[0m` : '\n\x1b[32mall SSOT reader checks passed\x1b[0m');
   process.exit(failures ? 1 : 0);
