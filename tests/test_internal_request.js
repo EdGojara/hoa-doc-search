@@ -84,6 +84,14 @@ const CA = { enabled: () => true, loadAuthority: async () => ({ id: 'auth-1' }),
     const r = await IRQ.request(fakeDb(state()), ins('Have Claire work directly with Pat.'), deps({ sendCheck: async () => ({ ok: false, needs_reply: true, issues: ['unclear'] }) }));
     assert.strictEqual(r.held, true);
   });
+  await check('the send check judges the question, not the owner\'s process directives', async () => {
+    let seen = null;
+    const words = 'Once deployed, have Claire send Pat the question through the new tracked internal-request workflow. Continue the seven-day rule and exclude Eaglewood.';
+    const r = await IRQ.request(fakeDb(state()), ins(words), deps({ sendCheck: async (x) => { seen = x.thread; return { ok: true, needs_reply: true, issues: [] }; } }));
+    assert.strictEqual(r.would_send, true, JSON.stringify(r));
+    assert.match(seen, /QUESTION: .*What payment plan options/s);
+    assert.ok(!/seven-day|Eaglewood|workflow/i.test(seen), 'process directives are not given to the check: ' + seen);
+  });
   await check('refused for a former client', async () => {
     const r = await IRQ.request(fakeDb(state()), ins('Have Claire work directly with Pat.'), deps({ lifecycle: { canDo: async () => ({ allowed: false, reason: 'Bedrock no longer manages X' }), isEnded: () => true } }));
     assert.strictEqual(r.refused, true); assert.match(r.error, /former client/);
