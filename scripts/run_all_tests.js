@@ -432,6 +432,7 @@ const CHECKS = [
   'tests/test_demo_email_test_exception.js',
   'tests/test_messaging_release.js',
   'tests/test_comms_threads.js',
+  'tests/test_draft_unread_attachments.js',
   'tests/test_portal_responder.js',
   'tests/test_disclosure_discipline.js',
   'tests/test_report_delivery.js',

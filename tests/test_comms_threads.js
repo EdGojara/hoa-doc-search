@@ -41,11 +41,12 @@ function memDb(seed = {}, { uniqueOpenAnchor = true, failTables = [] } = {}) {
       }
       if (st.op === 'update') { const hit = tables[table].filter(match); hit.forEach((r) => Object.assign(r, st.patch)); return { data: hit, error: null }; }
       let rows = tables[table].filter(match);
+      if (st.count) return { data: null, count: rows.length, error: null };
       if (st.limit != null) rows = rows.slice(0, st.limit);
       return { data: rows.map((r) => ({ ...r })), error: null };
     };
     const api = {
-      select() { return api; }, order() { return api; },
+      select(_c, o) { if (o && o.count) st.count = true; return api; }, order() { return api; },
       eq(c, v) { st.filters.push((r) => r[c] === v); return api; },
       neq(c, v) { st.filters.push((r) => r[c] !== v); return api; },
       in(c, vs) { st.filters.push((r) => vs.includes(r[c])); return api; },
@@ -295,6 +296,83 @@ const deps = (over = {}) => ({ heldReplies, sendAs: async (m) => { sent.push(m);
     assert.strictEqual(r2.linked, false); assert.strictEqual(seen, null, 'a failed read falls back to the subject match');
     T._resetRegistry();
   });
+  // ---- Drama Creek end-to-end findings (Ed 2026-12-05) ----
+  await check('subject: the first message of a conversation is not "Re:"; a later one is', async () => {
+    sent.length = 0;
+    const s = seed();
+    s.homeowner_threads = [{ id: 't-s', community_id: 'c-1', property_id: 'p-1', primary_contact_id: 'k-1', subject: 'Pool hours', next_action_status: 'open', assigned_persona: 'claire' }];
+    const db = memDb(s);
+    await T.postToThread(db, { thread_id: 't-s', author: { persona: 'claire' }, body: 'The pool opens Saturday.', deps: deps() });
+    assert.strictEqual(sent[0].subject, 'Pool hours');
+    assert.strictEqual(db.tables.email_messages.find((e) => e.direction === 'outbound').subject, 'Pool hours');
+    await T.postToThread(db, { thread_id: 't-s', author: { persona: 'claire' }, body: 'And closes at 8.', deps: deps() });
+    assert.strictEqual(sent[1].subject, 'Re: Pool hours');
+    assert.strictEqual(db.tables.email_messages.filter((e) => e.direction === 'outbound')[1].subject, 'Re: Pool hours');
+    assert.strictEqual(N.renderHomeownerNotice({ subject: 'Re: Pool hours', bodyText: 'x', isReply: false }).subject, 'Pool hours');
+  });
+
+  await check('authority: an AI teammate\'s message and its audit row record the standing authority; staff carry none', async () => {
+    const s = seed();
+    s.homeowner_threads = [{ id: 't-a', community_id: 'c-1', property_id: 'p-1', primary_contact_id: 'k-1', subject: 'Gate', next_action_status: 'open', assigned_persona: 'claire' }];
+    const db = memDb(s);
+    const auth = { id: 'auth-1', persona: 'claire', action_class: 'routine_correspondence', version: 1, granted_via: 'in_app' };
+    await T.postToThread(db, { thread_id: 't-a', author: { persona: 'claire' }, body: 'The gate code is in the portal.', deps: deps({ loadAuthority: async () => auth }) });
+    const a = db.tables.audit_events.find((x) => x.actor_persona === 'claire');
+    assert.strictEqual(a.delegated_authority_id, 'auth-1');
+    assert.strictEqual(db.tables.messages[0].claire_metadata_jsonb.authority.id, 'auth-1');
+    await T.postToThread(db, { thread_id: 't-a', author: { staff: { id: 's-1', email: 'x@bedrocktx.com', name: 'X' } }, body: 'Following up.', deps: deps({ loadAuthority: async () => { throw new Error('staff must not look one up'); } }) });
+    assert.ok(!('authority' in db.tables.messages[1].claire_metadata_jsonb));
+  });
+
+  await check('emailed reply: tied to the conversation\'s lot and homeowner; its files show on the conversation; existing values kept', async () => {
+    T._resetRegistry();
+    const s = withSent();
+    s.email_messages = [{ id: 'e-f', direction: 'inbound', mailbox: 'annie@bedrocktx.com', conversation_id: 'CONV-7', sender_email: 'pat@example.com', body_full: 'Plan attached.', resolved_property_id: null, resolved_contact_id: null, community_id: null }];
+    s.email_attachments = [{ id: 'a-1', email_message_id: 'e-f', filename: 'plan.pdf', mime: 'application/pdf', size_bytes: 1200, storage_path: 'email_attachments/e-f/plan.pdf', resolved_property_id: null, resolved_contact_id: null, community_id: null }];
+    const db = memDb(s);
+    const r = await T.linkInboundEmail(db, { ...s.email_messages[0] }, { deps: { heldReplies } });
+    const hub = db.tables.email_messages.find((e) => e.id === 'e-f');
+    assert.strictEqual(hub.resolved_property_id, 'p-1'); assert.strictEqual(hub.resolved_contact_id, 'k-1'); assert.strictEqual(hub.community_id, 'c-1'); assert.strictEqual(hub.thread_id, 't-7');
+    const att = db.tables.email_attachments[0];
+    assert.strictEqual(att.resolved_property_id, 'p-1'); assert.strictEqual(att.resolved_contact_id, 'k-1');
+    const m = db.tables.messages.find((x) => x.id === r.message_id);
+    assert.deepStrictEqual(m.attachments_jsonb, [{ storage_path: 'email_attachments/e-f/plan.pdf', filename: 'plan.pdf', mime: 'application/pdf', size_bytes: 1200 }]);
+    // Files archived after the link (the ingest order) arrive by the second sync; running it again changes nothing.
+    db.tables.email_attachments.push({ id: 'a-2', email_message_id: 'e-f', filename: 'photo.jpg', mime: 'image/jpeg', size_bytes: 900, storage_path: 'email_attachments/e-f/photo.jpg', resolved_property_id: 'p-other', resolved_contact_id: null, community_id: null });
+    const th = await T.loadThread(db, { thread_id: 't-7' });
+    await T.syncEmailedFiles(db, { emailId: 'e-f', messageId: r.message_id, thread: th });
+    await T.syncEmailedFiles(db, { emailId: 'e-f', messageId: r.message_id, thread: th });
+    assert.strictEqual(m.attachments_jsonb.length, 2);
+    assert.strictEqual(db.tables.email_attachments[1].resolved_property_id, 'p-other', 'a value the sender match found is never overwritten');
+    assert.strictEqual(db.tables.email_attachments[1].resolved_contact_id, 'k-1');
+  });
+
+  await check('emailed reply already in the conversation: linking again repairs its lot, homeowner and files', async () => {
+    T._resetRegistry();
+    const s = withSent();
+    s.email_messages = [{ id: 'e-old', direction: 'inbound', mailbox: 'annie@bedrocktx.com', conversation_id: 'CONV-7', sender_email: 'pat@example.com', body_full: 'x', resolved_property_id: null, resolved_contact_id: null, community_id: null, thread_id: 't-7' }];
+    s.messages.push({ id: 'm-old', thread_id: 't-7', direction: 'inbound', email_message_id: 'e-old', attachments_jsonb: [] });
+    s.email_attachments = [{ id: 'a-o', email_message_id: 'e-old', filename: 'plan.pdf', mime: 'application/pdf', size_bytes: 10, storage_path: 'email_attachments/e-old/plan.pdf', resolved_property_id: null, resolved_contact_id: null, community_id: null }];
+    const db = memDb(s);
+    const r = await T.linkInboundEmail(db, { ...s.email_messages[0] }, { deps: { heldReplies } });
+    assert.strictEqual(r.existing, true);
+    const hub = db.tables.email_messages[0];
+    assert.strictEqual(hub.resolved_property_id, 'p-1'); assert.strictEqual(hub.resolved_contact_id, 'k-1');
+    assert.strictEqual(db.tables.messages.find((m) => m.id === 'm-old').attachments_jsonb.length, 1);
+    assert.strictEqual(db.tables.email_attachments[0].resolved_property_id, 'p-1');
+  });
+
+  await check('emailed reply: a lot the sender match already found is kept', async () => {
+    T._resetRegistry();
+    const s = withSent();
+    const db = memDb(s);
+    const email = { id: 'e-k', direction: 'inbound', mailbox: 'annie@bedrocktx.com', conversation_id: 'CONV-7', sender_email: 'pat@example.com', body_full: 'ok', resolved_property_id: 'p-found', resolved_contact_id: 'k-found', community_id: 'c-1' };
+    s.email_messages = [{ ...email }]; db.tables.email_messages = [{ ...email }];
+    await T.linkInboundEmail(db, email, { deps: { heldReplies } });
+    const hub = db.tables.email_messages[0];
+    assert.strictEqual(hub.resolved_property_id, 'p-found'); assert.strictEqual(hub.resolved_contact_id, 'k-found');
+  });
+
   await check('runThreadHooks: a failing hook becomes an Amanda item, never an exception', async () => {
     T._resetRegistry(); heldLog.held.length = 0;
     T.registerThreadHook('acc_decision', async () => { throw new Error('case closed'); });
