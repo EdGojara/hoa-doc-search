@@ -347,6 +347,21 @@ const deps = (over = {}) => ({ heldReplies, sendAs: async (m) => { sent.push(m);
     assert.strictEqual(db.tables.email_attachments[1].resolved_contact_id, 'k-1');
   });
 
+  await check('emailed reply already in the conversation: linking again repairs its lot, homeowner and files', async () => {
+    T._resetRegistry();
+    const s = withSent();
+    s.email_messages = [{ id: 'e-old', direction: 'inbound', mailbox: 'annie@bedrocktx.com', conversation_id: 'CONV-7', sender_email: 'pat@example.com', body_full: 'x', resolved_property_id: null, resolved_contact_id: null, community_id: null, thread_id: 't-7' }];
+    s.messages.push({ id: 'm-old', thread_id: 't-7', direction: 'inbound', email_message_id: 'e-old', attachments_jsonb: [] });
+    s.email_attachments = [{ id: 'a-o', email_message_id: 'e-old', filename: 'plan.pdf', mime: 'application/pdf', size_bytes: 10, storage_path: 'email_attachments/e-old/plan.pdf', resolved_property_id: null, resolved_contact_id: null, community_id: null }];
+    const db = memDb(s);
+    const r = await T.linkInboundEmail(db, { ...s.email_messages[0] }, { deps: { heldReplies } });
+    assert.strictEqual(r.existing, true);
+    const hub = db.tables.email_messages[0];
+    assert.strictEqual(hub.resolved_property_id, 'p-1'); assert.strictEqual(hub.resolved_contact_id, 'k-1');
+    assert.strictEqual(db.tables.messages.find((m) => m.id === 'm-old').attachments_jsonb.length, 1);
+    assert.strictEqual(db.tables.email_attachments[0].resolved_property_id, 'p-1');
+  });
+
   await check('emailed reply: a lot the sender match already found is kept', async () => {
     T._resetRegistry();
     const s = withSent();
