@@ -33,7 +33,10 @@ const REAL = { id: 'r1', name: 'Waterview', is_demo: false };
 const DEMO = { id: 'dc100000-0000-4000-a000-000000000000', name: 'Drama Creek Estates', is_demo: true };
 const OWNER = { kind: 'user', id: 'u-owner', name: 'Owner', email: OWNER_EMAIL, is_owner: true };
 const STAFF = { kind: 'user', id: 'u-staff', name: 'Staff', email: 'staff.person@bedrocktx.com', is_owner: false };
-const AMANDA = { kind: 'persona', persona: 'amanda' };
+const AUTH = { id: 'da-1', persona: 'amanda', action_class: 'broadcast_approval', version: 1, conditions: {} };
+const AMANDA = { kind: 'persona', persona: 'amanda', authority: AUTH };
+const AMANDA_NO_GRANT = { kind: 'persona', persona: 'amanda' };
+const AA = require('../lib/comms/broadcast/amanda_approval');
 
 // ---- release switch
 check('switch: off by default (unset, blank, anything but "on")', () => {
@@ -56,19 +59,22 @@ check('approvers: default is the owner only', () => {
   assert.deepStrictEqual(C.approverEntries({}), [OWNER_EMAIL]);
   assert.strictEqual(C.canApprove(OWNER, {}, {}).allowed, true);
   assert.strictEqual(C.canApprove(STAFF, {}, {}).reason, 'not_an_approver');
-  assert.strictEqual(C.canApprove(AMANDA, {}, {}).reason, 'not_an_approver');
+  assert.strictEqual(C.canApprove(AMANDA_NO_GRANT, {}, {}).reason, 'not_an_approver');
   assert.strictEqual(C.canApprove(null, {}, {}).allowed, false);
 });
-check('approvers: delegable by configuration to staff and to an AI persona', () => {
-  const env = { BROADCAST_APPROVERS: `${OWNER_EMAIL}, Staff.Person@bedrocktx.com ,persona:Amanda` };
+check('approvers: staff by configuration; Amanda only under an active delegated authority', () => {
+  const env = { BROADCAST_APPROVERS: `${OWNER_EMAIL}, Staff.Person@bedrocktx.com ,persona:amanda` };
   assert.strictEqual(C.canApprove(STAFF, {}, env).allowed, true);
-  assert.strictEqual(C.canApprove(AMANDA, {}, env).allowed, true);
-  assert.strictEqual(C.canApprove({ kind: 'persona', persona: 'claire' }, {}, env).allowed, false);
+  assert.strictEqual(C.canApprove(AMANDA_NO_GRANT, {}, env).allowed, false, 'an env entry never grants an AI teammate');
+  assert.strictEqual(C.canApprove(AMANDA, {}, {}).allowed, true, 'the delegated authority row grants');
+  assert.strictEqual(C.canApprove({ ...AMANDA, authority: { ...AUTH, revoked_at: '2026-12-05' } }, {}, {}).allowed, false, 'revoked');
+  assert.strictEqual(C.canApprove({ ...AMANDA, authority: { ...AUTH, action_class: 'routine_correspondence' } }, {}, {}).allowed, false, 'other class');
+  assert.strictEqual(C.canApprove({ kind: 'persona', persona: 'claire', authority: AUTH }, {}, env).allowed, false);
   // delegating without the owner removes the owner (it is the list, nothing implicit)
   assert.strictEqual(C.canApprove(OWNER, {}, { BROADCAST_APPROVERS: 'staff.person@bedrocktx.com' }).allowed, false);
 });
 check('approvers: nobody approves their own broadcast, except the owner', () => {
-  const env = { BROADCAST_APPROVERS: `${OWNER_EMAIL},staff.person@bedrocktx.com,persona:amanda` };
+  const env = { BROADCAST_APPROVERS: `${OWNER_EMAIL},staff.person@bedrocktx.com` };
   assert.strictEqual(C.canApprove(STAFF, { created_by_user_id: 'u-staff' }, env).reason, 'cannot_approve_own_broadcast');
   assert.strictEqual(C.canApprove(AMANDA, { prepared_by_persona: 'Amanda' }, env).reason, 'cannot_approve_own_broadcast');
   assert.strictEqual(C.canApprove(OWNER, { created_by_user_id: 'u-owner' }, env).allowed, true);
@@ -167,15 +173,36 @@ check('approve: the written row records the exact hash and exactly one approver'
   const chain = { update(x) { written = x; return chain; }, eq() { return chain; }, select() { return chain; }, single() { return Promise.resolve({ data: { ...BASE, ...written }, error: null }); } };
   const db = { from() { return chain; } };
   const out = await Ap.approve(BASE, AMANDA, p.preview_hash, { supabase: db, preview: p, audit: async (...a) => audits.push(a),
-    send: { arm() {}, release: async (id) => released.push(id) }, env: { BROADCAST_APPROVERS: 'persona:amanda' } });
+    send: { arm() {}, release: async (id) => released.push(id) }, env: {} });
   assert.strictEqual(out.ok, true);
   assert.strictEqual(written.approved_preview_hash, p.preview_hash);
   assert.strictEqual(written.approved_by_persona, 'amanda');
   assert.strictEqual(written.approved_by_user_id, null);
-  assert.match(written.approved_by_name, /Amanda \(AI, delegated approver\)/);
+  assert.match(written.approved_by_name, /Amanda \(AI, standing authority\)/);
   assert.strictEqual(audits[0][2], 'broadcast_approved');
   await new Promise((r) => setImmediate(r));
   assert.deepStrictEqual(released, ['c1']);
+});
+
+// ---- Amanda's standing broadcast authority (delegated_authorities, disabled until granted)
+check('amanda: not granted means nothing happens (no row)', async () => {
+  const Mod = require('module'); const orig = Mod._load;
+  Mod._load = function (req, parent, isMain) { if (String(req).endsWith('authorization/standing')) return { covers: async () => null }; return orig.apply(this, arguments); };
+  try {
+    const r = await AA.reviewSubmitted({}, { ...BASE }, { previewOf: () => { throw new Error('should not preview'); }, send: {} });
+    assert.deepStrictEqual(r, { skipped: 'not_granted' });
+  } finally { Mod._load = orig; }
+});
+check('amanda: never statutory, never her own, portfolio-wide and limits per the authority row', () => {
+  const pv = { counts: { email: { will_send: 120 } } };
+  assert.deepStrictEqual(AA.withinAuthority(BASE, pv, AUTH), { ok: true, reasons: [] });
+  assert.ok(AA.withinAuthority({ ...BASE, notice_class: 'essential_statutory' }, pv, { ...AUTH, conditions: { notice_classes: ['essential_statutory'] } }).reasons.includes('statutory_notice_needs_a_person'));
+  assert.ok(AA.withinAuthority({ ...BASE, prepared_by_persona: 'amanda' }, pv, AUTH).reasons.includes('prepared_by_amanda'));
+  assert.ok(AA.withinAuthority({ ...BASE, scope: 'all_communities' }, pv, AUTH).reasons.includes('portfolio_wide_not_delegated'));
+  assert.strictEqual(AA.withinAuthority({ ...BASE, scope: 'all_communities' }, pv, { ...AUTH, conditions: { allow_all_communities: true } }).ok, true);
+  assert.ok(AA.withinAuthority(BASE, pv, { ...AUTH, conditions: { max_email_recipients: 100 } }).reasons[0].startsWith('over_delegated_limit'));
+  assert.ok(AA.withinAuthority({ ...BASE, notice_class: 'essential_association' }, pv, { ...AUTH, conditions: { notice_classes: ['optional'] } }).reasons[0].startsWith('notice_class_not_delegated'));
+  assert.deepStrictEqual(AA.withinAuthority(BASE, pv, null), { ok: false, reasons: ['not_granted'] });
 });
 
 (async () => {

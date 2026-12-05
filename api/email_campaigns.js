@@ -109,13 +109,14 @@ router.use(async (req, res, next) => {
   return next();
 });
 
-router.get('/viewer', (req, res) => {
+router.get('/viewer', async (req, res) => {
   const v = req.broadcastViewer;
   const approvers = C.approverEntries();
   res.json({ ...v, approval_threshold: P.approvalThreshold(),
     // Ed 2026-12-04: who approves is configuration (BROADCAST_APPROVERS), and the master switch is BROADCAST_RELEASE.
     can_approve: C.canApprove({ kind: 'user', id: v.id, email: v.email, is_owner: v.is_owner }, {}).allowed,
-    approvers: approvers.map((a) => (a.startsWith('persona:') ? { persona: a.slice(8) } : { staff: a })),
+    approvers: approvers.filter((a) => !a.startsWith('persona:')).map((a) => ({ staff: a })),
+    ai_approver: { persona: 'amanda', action_class: 'broadcast_approval', granted: await require('../lib/comms/broadcast/amanda_approval').authorityFor(supabase, {}).then((a) => !!a).catch(() => false) },
     approval_scope: C.approvalScope(), release_mode: C.releaseMode(),
     release_note: C.releaseMode() === 'on' ? null : C.releaseAllowedFor({ is_demo: false }).reason });
 });
@@ -490,6 +491,14 @@ router.post('/:id/submit', json, async (req, res) => {
         submitted_at: new Date().toISOString(), submitted_preview_hash: p.preview_hash, ...(obj ? { objective_id: obj.id } : {}) }).eq('id', c.id).eq('status', 'draft');
       if (error) throw error;
       await audit(c, u, 'broadcast_submitted', `Submitted for approval: ${reasons.join(', ')}`, { new_value: { preview_hash: p.preview_hash, counts: p.counts.email } });
+      // Amanda reviews it once, only if Ed has granted her standing broadcast authority (no row = nothing happens).
+      setImmediate(async () => {
+        try {
+          const fresh = await load(c.id);
+          const r = await require('../lib/comms/broadcast/amanda_approval').reviewSubmitted(supabase, fresh, { previewOf: (x) => previewOf(x, { samples: 0 }), send: S });
+          if (!r.skipped) console.log(`[broadcast] Amanda review ${c.id}: ${JSON.stringify(r)}`);
+        } catch (e) { console.error(`[broadcast] Amanda review ${c.id} failed (stays with a person): ${e.message}`); }
+      });
       return res.json({ ok: true, status: 'pending_approval', approval_reasons: p.approval_reasons });
     }
     // Only with BROADCAST_APPROVAL_SCOPE 'policy': a targeted, staff-prepared, non-statutory send under the threshold.

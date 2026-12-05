@@ -577,7 +577,7 @@ async function returnIt(){
 
 // ------------------------------------------------------------------ release switch + legacy (Ed 2026-12-04)
 function renderRelease(){
-  const who = (VIEWER.approvers||[]).map(a => a.persona ? (a.persona[0].toUpperCase()+a.persona.slice(1)+' (AI)') : a.staff).join(', ');
+  const who = (VIEWER.approvers||[]).map(a => a.staff).concat(VIEWER.ai_approver && VIEWER.ai_approver.granted ? ['Amanda (AI, standing authority)'] : []).join(', ');
   $('releaseBanner').innerHTML = VIEWER.release_mode === 'on'
     ? `<div class="hint">Approvers: ${esc(who)}.</div>`
     : `<div class="banner amber"><strong>Broadcast Communications is not released.</strong> Broadcasts can be prepared, previewed and submitted, but only demo associations can be approved and sent. Approvers: ${esc(who)}.</div>`;
