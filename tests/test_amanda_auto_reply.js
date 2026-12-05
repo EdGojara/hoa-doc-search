@@ -188,6 +188,23 @@ check('EXECUTE: claim -> marked draft -> body once + signature attachments -> wr
   assert.strictEqual(db.T.cron_runs.filter((c) => c.job_name === 'amanda_auto_reply' && c.ok).length, 1);
 });
 
+check('DEMO BOUNDARY (Ed 2026-12-04): a routine-correspondence reply runs the send guards with its community; a refusal sends nothing', async () => {
+  const RC = { ...EXEC, policy_version: 'routine_correspondence.v1', persona: 'claire' };
+  const mk = (guard) => { const c = { t: Date.parse('2026-10-04T23:00:00Z') };
+    return createAutoReply({ supabase: db0, graph: graphFor(M0), mailbox: AMANDA, env: ENV_ON, log: quiet, now: () => c.t, setTimeout: () => {}, sendGuards: guard,
+      buildEmail: (text) => ({ html: `<p>${text}</p>`, attachments: [] }) }); };
+  let db0 = fakeDb(); seedInbound(db0); let M0 = fakeMailbox(); const seen = [];
+  const r = await mk(async (rec) => { seen.push(rec.community_id); }).execute({ inbound: { ...inbound, community_id: 'dc-1' }, draft, decision: RC, contract });
+  assert.strictEqual(r.status, 'sent'); assert.deepStrictEqual(seen, ['dc-1']); assert.strictEqual(receipt(db0).community_id, 'dc-1');
+  db0 = fakeDb(); seedInbound(db0); M0 = fakeMailbox();
+  await mk(async () => { throw Object.assign(new Error('outbound guard suppressed this send (demo_community)'), { temporary: false }); })
+    .execute({ inbound: { ...inbound, community_id: 'dc-1' }, draft, decision: RC, contract }).catch(() => {});
+  assert.strictEqual(M0.sends, 0, 'nothing sent when the guard refuses');
+  db0 = fakeDb(); seedInbound(db0); M0 = fakeMailbox(); const amanda = [];
+  await mk(async () => { amanda.push(1); }).execute({ inbound, draft, decision: EXEC, contract });
+  assert.strictEqual(amanda.length, 0, "Amanda's own policy-gated replies are unchanged");
+});
+
 check('IDEMPOTENT: the same inbound again (retry, Pull inbox, recovery, re-ingest) never claims or sends again', async () => {
   const db = fakeDb(); seedInbound(db); const M = fakeMailbox();
   await proc(db, M).ar.execute({ inbound, draft, decision: EXEC, contract });
