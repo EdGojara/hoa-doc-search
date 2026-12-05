@@ -15433,6 +15433,15 @@ www.bluewaterpools.com" style="width:100%; border:1px solid #d0d7de; border-radi
       accLoadList();
     } catch (e) { alert('Could not file it: ' + e.message); if (btn) { btn.disabled = false; btn.textContent = '🏗️ File to ACC queue'; } }
   }
+  async function accFilePortalException(appId, btn) {
+    if (btn) { btn.disabled = true; btn.textContent = 'Filing…'; }
+    try {
+      const r = await fetch('/acc-review/portal-intake/' + encodeURIComponent(appId) + '/file', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { alert(j.detail || j.error || 'Could not file it.'); if (btn) { btn.disabled = false; btn.textContent = '🏗️ File to ACC queue'; } return; }
+      accLoadList();
+    } catch (e) { alert('Could not file it: ' + e.message); if (btn) { btn.disabled = false; btn.textContent = '🏗️ File to ACC queue'; } }
+  }
   async function accDismissException(emailId, btn) {
     if (!confirm('Mark this email as not an ACC application? It leaves this list.')) return;
     if (btn) btn.disabled = true;
@@ -15582,12 +15591,14 @@ www.bluewaterpools.com" style="width:100%; border:1px solid #d0d7de; border-radi
         <div style="display:flex; justify-content:space-between; gap:10px; flex-wrap:wrap;">
           <div style="min-width:0;">
             <div style="font-weight:600; font-size:13.5px;">${accEsc(x.subject || '(no subject)')}${x.messages > 1 ? ` <span style="color:#5a7390; font-weight:400;">(${x.messages} emails)</span>` : ''}</div>
-            <div style="font-size:12px; color:#5a7390;">${accEsc(when)} · ${accEsc(x.from || '')} → ${accEsc((x.mailbox || '').split('@')[0])}@ · ${accEsc(x.community_name || 'community unknown')}${x.property_address ? ' · ' + accEsc(x.property_address) : ' · property not identified'}${x.has_attachments ? ' · 📎' : ''}</div>
+            <div style="font-size:12px; color:#5a7390;">${accEsc(when)} · ${accEsc(x.from || '')} → ${x.kind === 'portal' ? 'portal' : accEsc((x.mailbox || '').split('@')[0]) + '@'} · ${accEsc(x.community_name || 'community unknown')}${x.property_address ? ' · ' + accEsc(x.property_address) : ' · property not identified'}${x.has_attachments ? ' · 📎' : ''}</div>
             <div style="font-size:12px; color:#991b1b; margin-top:3px;">${accEsc(x.reason || '')}${(x.prior_records || []).length ? ' Earlier at this property: ' + accEsc(x.prior_records.join(', ')) + '.' : ''}</div>
           </div>
           <div style="display:flex; gap:6px; align-items:flex-start;">
-            <button type="button" class="secondary-btn" style="font-size:12px; padding:6px 10px;" onclick="event.stopPropagation(); accFileException('${accEsc(x.email_id)}', this)">🏗️ File to ACC queue</button>
-            <button type="button" class="secondary-btn" style="font-size:12px; padding:6px 10px;" onclick="event.stopPropagation(); accDismissException('${accEsc(x.email_id)}', this)">Not an application</button>
+            ${x.kind === 'portal'
+              ? `<button type="button" class="secondary-btn" style="font-size:12px; padding:6px 10px;" onclick="event.stopPropagation(); accFilePortalException('${accEsc(x.portal_application_id)}', this)">🏗️ File to ACC queue</button>`
+              : `<button type="button" class="secondary-btn" style="font-size:12px; padding:6px 10px;" onclick="event.stopPropagation(); accFileException('${accEsc(x.email_id)}', this)">🏗️ File to ACC queue</button>
+            <button type="button" class="secondary-btn" style="font-size:12px; padding:6px 10px;" onclick="event.stopPropagation(); accDismissException('${accEsc(x.email_id)}', this)">Not an application</button>`}
           </div>
         </div></div>`;
     }

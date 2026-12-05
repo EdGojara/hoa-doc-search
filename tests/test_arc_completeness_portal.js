@@ -10,7 +10,8 @@ assert.strictEqual(fence('Replace 6 ft cedar privacy fence along the rear proper
 assert.strictEqual(fence("New 8' wrought iron fence in the side yard").passed, true);
 const vague = fence('New fence in the back');
 assert.ok(!vague.passed && vague.issues.some((i) => i.rule_id === 'material') && vague.issues.some((i) => i.rule_id === 'height'), 'still asks when the detail is not there');
-assert.ok(/Messages in your portal/.test(vague.message) && !/Reply to this email/.test(vague.message), 'portal homeowners are told where to send additions');
+assert.ok(/from your application in the portal/.test(vague.message) && !/Reply to this email/.test(vague.message), 'portal homeowners are told where to send additions');
+assert.ok(!/reference number/i.test(vague.message), 'no reference number asked of the homeowner (Ed 2026-12-04)');
 const emailed = checkCompleteness({ service_type: 'fence', application_data: { description: 'New fence' }, attachments: [] });
 assert.ok(/Reply to this email/.test(emailed.message), 'the emailed flow keeps its wording');
 const roof = checkCompleteness({ service_type: 'roof', application_data: { description: 'Replace with architectural shingles', color: 'Weathered Wood', contractor: 'Acme Roofing' }, attachments: atts, channel: 'portal' });
