@@ -95,14 +95,16 @@
   <div class="head">
     <div>
       <h1>&#128232; Broadcasts</h1>
-      <div class="sub">Email blasts, newsletters, meeting notices and portal announcements. Every broadcast is previewed with its actual recipients and exclusions. <strong>Community-wide distribution waits for Ed's approval.</strong></div>
+      <div class="sub">Email blasts, newsletters, meeting notices and portal announcements. Every broadcast is previewed with its actual recipients and exclusions. <strong>Every broadcast waits for approval before it reaches homeowners.</strong></div>
     </div>
     <div style="display:flex;gap:8px;">
       <button class="btn" onclick="showTemplates()">Templates</button>
       <button class="btn primary" onclick="newBroadcast()">+ New broadcast</button>
     </div>
   </div>
+  <div id="releaseBanner"></div>
   <div id="topBanner"></div>
+  <div id="legacyArea"></div>
   <div class="grid">
     <div>
       <div class="chips" id="chips"></div>
@@ -115,7 +117,7 @@
 <script>
 const API = '/api/email-campaigns';
 let af = null, _supa = null;
-let VIEWER = { is_owner: false, approval_threshold: 50 };
+let VIEWER = { is_owner: false, can_approve: false, approval_threshold: 50, release_mode: 'off' };
 let COMMUNITIES = [];
 let FILTER = 'active';
 let CUR = null;            // the campaign being viewed
@@ -181,7 +183,7 @@ async function loadList(){
     else if (FILTER === 'sent') rows = rows.filter(c=>['sent','partial_failure','failed'].includes(c.status));
     else if (FILTER !== 'all') rows = rows.filter(c=>c.status===FILTER);
     const waiting = (j.campaigns||[]).filter(c=>c.status==='pending_approval').length;
-    $('topBanner').innerHTML = (VIEWER.is_owner && waiting) ? `<div class="banner amber"><strong>${waiting} broadcast${waiting>1?'s':''} waiting for your approval.</strong> Open one, review the recipients and exclusions, then approve or return it.</div>` : '';
+    $('topBanner').innerHTML = (VIEWER.can_approve && waiting) ? `<div class="banner amber"><strong>${waiting} broadcast${waiting>1?'s':''} waiting for your approval.</strong> Open one, review the recipients and exclusions, then approve or return it.</div>` : '';
     $('list').innerHTML = rows.length ? rows.map(listItem).join('') : '<div class="empty">Nothing here.</div>';
   } catch(e) {
     $('list').innerHTML = `<div class="card red">${esc(e.message)}</div>`;
@@ -263,8 +265,8 @@ function renderMain(){
       <h2 style="margin:0;">${c.id ? esc(c.subject_template||'(no subject)') : 'New broadcast'}</h2>
       <div>${c.id ? `<span class="badge s-${esc(c.status)}">${esc(STATUS_LABEL[c.status]||c.status)}</span>` : ''}</div>
     </div>
-    ${c.prepared_by_persona ? `<div class="banner blue">Prepared by ${esc(c.prepared_by_persona[0].toUpperCase()+c.prepared_by_persona.slice(1))} (AI teammate). It needs Ed's approval before it goes out.</div>` : ''}
-    ${c.status==='pending_approval' && !VIEWER.is_owner ? `<div class="banner amber">Submitted ${esc(central(c.submitted_at))}. Waiting for Ed's approval. Editing it puts it back to draft.</div>` : ''}
+    ${c.prepared_by_persona ? `<div class="banner blue">Prepared by ${esc(c.prepared_by_persona[0].toUpperCase()+c.prepared_by_persona.slice(1))} (AI teammate). It needs approval before it goes out.</div>` : ''}
+    ${c.status==='pending_approval' && !VIEWER.can_approve ? `<div class="banner amber">Submitted ${esc(central(c.submitted_at))}. Waiting for approval. Editing it puts it back to draft.</div>` : ''}
     ${c.notes ? `<div class="banner amber" style="white-space:pre-wrap;">${esc(c.notes)}</div>` : ''}
     ${c.cancelled_reason ? `<div class="banner red">Cancelled: ${esc(c.cancelled_reason)}</div>` : ''}
 
@@ -288,7 +290,7 @@ function renderMain(){
     <h3>What kind of message</h3>
     <div class="opt"><input type="radio" name="nc" value="optional" ${c.notice_class==='optional'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Optional community communication</b><small>Newsletters, events, surveys, news. Homeowners can opt out. Stops while an association is winding down.</small></div></div>
     <div class="opt"><input type="radio" name="nc" value="essential_association" ${c.notice_class==='essential_association'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Essential association notice</b><small>Operations, rules, safety, assessments. Goes to everyone with a usable address; opt-outs do not apply.</small></div></div>
-    <div class="opt"><input type="radio" name="nc" value="essential_statutory" ${c.notice_class==='essential_statutory'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Notice required by law or the governing documents</b><small>Meeting notices and other required notices. Email is only a courtesy copy: every owner lot is listed for delivery by the required method (usually mail). Always needs Ed's approval.</small></div></div>
+    <div class="opt"><input type="radio" name="nc" value="essential_statutory" ${c.notice_class==='essential_statutory'?'checked':''} ${dis} onchange="ncChanged()"><div><b>Notice required by law or the governing documents</b><small>Meeting notices and other required notices. Email is only a courtesy copy: every owner lot is listed for delivery by the required method (usually mail). Always needs approval.</small></div></div>
     <div class="row">
       <div><label class="f">Category</label><select id="fCat" ${dis}>${cats.map(([v,l])=>`<option value="${v}" ${c.notice_category===v?'selected':''}>${l}</option>`).join('')}</select></div>
       <div><label class="f">Replies go to</label><select id="fReply" ${dis}>${MAILBOXES.map(([v,l])=>`<option value="${v}" ${(c.reply_to_mailbox||'claire@bedrocktx.com')===v?'selected':''}>${esc(l)}</option>`).join('')}</select>
@@ -493,7 +495,9 @@ function renderPreview(){
   const p = PREVIEW, c = CUR; if (!p) return;
   const k = p.counts, ex = k.email.by_reason || {};
   const blocked = !p.cross_check.ok || (p.wording_problems||[]).length;
-  const ownerCanAct = VIEWER.is_owner && c.status === 'pending_approval';
+  // Who may approve is configuration (BROADCAST_APPROVERS); the server re-checks every rule.
+  const releaseOff = (p.communities||[]).filter(x => x.release && !x.release.allowed);
+  const ownerCanAct = VIEWER.can_approve && c.status === 'pending_approval' && (VIEWER.is_owner || c.created_by_user_id !== VIEWER.id);
   $('previewArea').innerHTML = `<div class="card">
     <h2>Preview: who gets this</h2>
     ${!p.cross_check.ok ? `<div class="banner red"><strong>Roster cross-check failed.</strong> Read ${p.cross_check.lots_read} lots but counted ${p.cross_check.lots_counted}. Nothing can be submitted or approved until these match.</div>` : `<div class="hint">Roster check: ${p.cross_check.lots_read} lots read, matches the association's lot count.</div>`}
@@ -508,7 +512,8 @@ function renderPreview(){
       <div class="stat"><b>${k.lots}</b><span>Lots</span></div>
     </div>
     ${Object.keys(ex).length ? `<div class="hint"><b>Why people are excluded:</b> ${Object.entries(ex).map(([r,n])=>`${esc((PREVIEW.recipients.find(x=>x.suppression_reason===r)||{}).reason_label||r)}: ${n}`).join(' &middot; ')}</div>` : ''}
-    ${p.approval_required ? `<div class="banner blue"><strong>Needs Ed's approval:</strong> ${p.approval_reasons.map(r=>esc(r.label)).join('; ')}.</div>` : `<div class="banner green">A targeted broadcast under ${p.approval_threshold} emails, prepared by staff: you can release it yourself.</div>`}
+    ${releaseOff.length ? `<div class="banner red"><strong>Not released:</strong> Broadcast Communications is off for ${releaseOff.map(x=>esc(x.name)).join(', ')}. It can be prepared and submitted, but not approved or sent. Only demo associations can be tested.</div>` : ''}
+    ${p.approval_required ? `<div class="banner blue"><strong>Needs approval:</strong> ${p.approval_reasons.map(r=>esc(r.label)).join('; ')}.</div>` : `<div class="banner green">A targeted broadcast under ${p.approval_threshold} emails, prepared by staff: you can release it yourself.</div>`}
     <div class="chips" style="margin-top:10px;">
       ${[['send','Will receive email'],['excluded','Excluded'],['portal','Portal'],['paper','Needs mailed notice']].map(([t,l])=>`<span class="chip ${RTAB===t?'active':''}" onclick="RTAB='${t}';renderPreview()">${l}</span>`).join('')}
       <span class="chip" onclick="downloadCsv(false)">Download all (CSV)</span>
@@ -519,8 +524,8 @@ function renderPreview(){
     <h3>How it looks</h3>
     ${(p.renders||[]).map(r=>`<div class="hint"><b>${esc(r.community_name)}</b>: ${esc(r.subject)}</div><iframe class="render" sandbox="" srcdoc="${esc(r.html)}"></iframe>`).join('')}
     <div class="actions">
-      ${c.status==='draft' ? `<button class="btn go" ${blocked?'disabled':''} onclick="submitIt()">${p.approval_required ? 'Submit for Ed\'s approval' : (c.scheduled_for ? 'Schedule it' : 'Send now')}</button>` : ''}
-      ${ownerCanAct ? `<button class="btn go" ${blocked?'disabled':''} onclick="approveIt()">Approve ${c.scheduled_for ? 'for ' + esc(central(c.scheduled_for)) : 'and send now'}</button>
+      ${c.status==='draft' ? `<button class="btn go" ${blocked?'disabled':''} onclick="submitIt()">${p.approval_required ? 'Submit for approval' : (c.scheduled_for ? 'Schedule it' : 'Send now')}</button>` : ''}
+      ${ownerCanAct ? `<button class="btn go" ${blocked||releaseOff.length?'disabled':''} onclick="approveIt()">Approve ${c.scheduled_for ? 'for ' + esc(central(c.scheduled_for)) : 'and send now'}</button>
         <button class="btn warn" onclick="returnIt()">Return with a note</button>` : ''}
     </div>
     <div id="actMsg"></div>
@@ -548,12 +553,12 @@ async function downloadCsv(paper){
 function actMsg(html, kind){ $('actMsg').innerHTML = `<div class="banner ${kind||'green'}">${html}</div>`; }
 async function submitIt(){
   const p = PREVIEW;
-  const what = p.approval_required ? 'Submit this broadcast for Ed\'s approval?' : (CUR.scheduled_for ? `Schedule ${p.counts.email.will_send} emails for ${central(CUR.scheduled_for)}?` : `Send ${p.counts.email.will_send} emails${p.counts.portal.lots?` and post to ${p.counts.portal.lots} portal lots`:''} now?`);
+  const what = p.approval_required ? 'Submit this broadcast for approval?' : (CUR.scheduled_for ? `Schedule ${p.counts.email.will_send} emails for ${central(CUR.scheduled_for)}?` : `Send ${p.counts.email.will_send} emails${p.counts.portal.lots?` and post to ${p.counts.portal.lots} portal lots`:''} now?`);
   if (!confirm(what)) return;
   try {
     const j = await api('/'+CUR.id+'/submit', { method:'POST', body:{ preview_hash: p.preview_hash } });
     await openBroadcast(CUR.id);
-    $('saveMsg').innerHTML = `<div class="banner green">${j.status==='pending_approval' ? 'Submitted. Amanda is tracking it until Ed approves or returns it.' : j.status==='scheduled' ? 'Scheduled.' : 'Sending now. Results appear below as they come in.'}</div>`;
+    $('saveMsg').innerHTML = `<div class="banner green">${j.status==='pending_approval' ? 'Submitted. Amanda is tracking it until it is approved or returned.' : j.status==='scheduled' ? 'Scheduled.' : 'Sending now. Results appear below as they come in.'}</div>`;
   } catch(e){ actMsg(esc(e.message), 'red'); if (e.body && e.body.error==='preview_changed') preview(); }
 }
 async function approveIt(){
@@ -568,6 +573,32 @@ async function approveIt(){
 async function returnIt(){
   const note = prompt('What should change? (goes back to whoever prepared it)'); if (!note) return;
   try { await api('/'+CUR.id+'/return', { method:'POST', body:{ note } }); openBroadcast(CUR.id); } catch(e){ actMsg(esc(e.message), 'red'); }
+}
+
+// ------------------------------------------------------------------ release switch + legacy (Ed 2026-12-04)
+function renderRelease(){
+  const who = (VIEWER.approvers||[]).map(a => a.staff).concat(VIEWER.ai_approver && VIEWER.ai_approver.granted ? ['Amanda (AI, standing authority)'] : []).join(', ');
+  $('releaseBanner').innerHTML = VIEWER.release_mode === 'on'
+    ? `<div class="hint">Approvers: ${esc(who)}.</div>`
+    : `<div class="banner amber"><strong>Broadcast Communications is not released.</strong> Broadcasts can be prepared, previewed and submitted, but only demo associations can be approved and sent. Approvers: ${esc(who)}.</div>`;
+}
+async function loadLegacy(){
+  let j; try { j = await api('/legacy/report'); } catch(_) { $('legacyArea').innerHTML = ''; return; }
+  const rows = j.legacy || [];
+  if (!rows.length) { $('legacyArea').innerHTML = ''; return; }
+  $('legacyArea').innerHTML = `<div class="card"><h2>Earlier campaigns that were never finished (${rows.length})</h2>
+    <div class="hint">From the old Email Blast. None of these will resume or send on their own. Close one to keep its history, or copy it into a new broadcast that goes through preview and approval.</div>
+    <div class="tablewrap"><table><thead><tr><th>Subject</th><th>Association</th><th>Status</th><th>Sent so far</th><th>Created</th><th></th></tr></thead><tbody>
+    ${rows.map(c => `<tr><td>${esc(c.subject_template||'')}</td><td>${esc(c.community_name||'')}</td><td>${esc(STATUS_LABEL[c.status]||c.status)}${c.scheduled_for?' '+esc(central(c.scheduled_for)):''}</td><td>${(c.sent_count||0)} of ${(c.total_recipients||0)}</td><td>${esc(central(c.created_at))}</td>
+      <td style="white-space:nowrap;">${VIEWER.can_approve ? `<button class="btn" onclick="closeLegacy('${c.id}')">Close</button>` : ''} <button class="btn" onclick="copyLegacy('${c.id}')">Copy to new</button></td></tr>`).join('')}
+    </tbody></table></div></div>`;
+}
+async function closeLegacy(id){
+  if (!confirm('Close this earlier campaign? Its history is kept and nothing is sent.')) return;
+  try { await api('/'+id+'/close-legacy', { method:'POST', body:{} }); loadLegacy(); loadList(); } catch(e){ alert(e.message); }
+}
+async function copyLegacy(id){
+  try { const j = await api('/'+id+'/copy', { method:'POST', body:{} }); await loadList(); openBroadcast(j.campaign.id); } catch(e){ alert(e.message); }
 }
 
 // ------------------------------------------------------------------ outcome (after release)
@@ -615,7 +646,9 @@ async function renderOutcome(){
     };
     VIEWER = await api('/viewer');
     COMMUNITIES = (await api('/communities')).communities || [];
+    renderRelease();
     await loadList();
+    loadLegacy();
     const id = new URLSearchParams(location.search).get('id');
     if (id && /^[0-9a-f-]{36}$/i.test(id)) openBroadcast(id);
   } catch(e) {

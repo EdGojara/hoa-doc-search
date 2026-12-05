@@ -200,13 +200,52 @@ check('reply correlation: recipient id read from In-Reply-To / References', () =
   assert.deepStrictEqual(C.recipientIdsFromHeaders({ 'In-Reply-To': '<other@x>' }), []);
   assert.strictEqual(C.baseSubject('RE: Fwd: Pool  opens'), 'pool opens');
 });
-check('reply correlation: header match returns the broadcast conversation anchor', async () => {
-  const id = '33333333-3333-4333-8333-333333333333';
-  const fake = { from: () => ({ select: () => ({ in: () => ({ eq: async () => ({ data: [{ id, campaign_id: 'camp', contact_id: 'con', property_id: 'prop', community_id: 'com' }], error: null }) }) }) }) };
-  const fn = C.makeCorrelator(fake);
-  assert.deepStrictEqual(await fn({ email: { direction: 'inbound' }, headers: { 'In-Reply-To': `<bc.${id}@bedrocktx.com>` } }),
-    { contact_id: 'con', property_id: 'prop', community_id: 'com', related_type: 'email_campaign', related_id: 'camp' });
-  assert.strictEqual(await fn({ email: { direction: 'outbound' } }), null);
+// A fake database: one broadcast copy went to owner@home.com for contact 'con'; the contact's other address is
+// alt@home.com and their portal sign-in is portal@home.com.
+function corrDb(rows) {
+  const tables = {
+    email_campaign_recipients: rows,
+    contacts: [{ id: 'con', primary_email: 'Alt@Home.com' }],
+    portal_users: [{ contact_id: 'con', email: 'portal@home.com', status: 'active' }],
+  };
+  return { from(t) {
+    let data = tables[t] || []; const q = {
+      select() { return q; }, in(col, vals) { data = data.filter((r) => vals.includes(r[col])); return q; },
+      eq(col, v) { data = data.filter((r) => r[col] === undefined || r[col] === v); return q; },
+      neq(col, v) { data = data.filter((r) => r[col] !== v); return q; }, limit() { return q; },
+      maybeSingle: async () => ({ data: data[0] || null, error: null }),
+      then(res) { return Promise.resolve({ data, error: null }).then(res); },
+    }; return q; } };
+}
+const CID = '33333333-3333-4333-8333-333333333333';
+const ROW = { id: CID, campaign_id: 'camp', contact_id: 'con', property_id: 'prop', community_id: 'com', email: 'owner@home.com', channel: 'email' };
+const HDR = { 'in-reply-to': `<bc.${CID}@bedrocktx.com>` };
+const ANCHOR = { contact_id: 'con', property_id: 'prop', community_id: 'com', related_type: 'email_campaign', related_id: 'camp' };
+check('reply correlation: header match from the homeowner (the address it went to, or their own) links', async () => {
+  const fn = C.makeCorrelator(corrDb([ROW]));
+  for (const from of ['owner@home.com', 'OWNER@home.com', 'alt@home.com', 'portal@home.com']) {
+    assert.deepStrictEqual(await fn({ email: { direction: 'inbound', sender_email: from }, headers: HDR }), ANCHOR, from);
+  }
+  assert.strictEqual(await fn({ email: { direction: 'outbound', sender_email: 'owner@home.com' }, headers: HDR }), null);
+});
+check('reply correlation: an unrelated sender with a matching header never attaches (Bedrock, neighbour, blank)', async () => {
+  const fn = C.makeCorrelator(corrDb([ROW]));
+  for (const from of ['staff.person@bedrocktx.com', 'modifications@bedrocktx.com', 'claire@bedrocktx.com', 'neighbour@else.com', '']) {
+    assert.strictEqual(await fn({ email: { direction: 'inbound', sender_email: from, subject: 'Re: Pool opens' }, headers: HDR }), null, from || '(blank)');
+  }
+});
+check('reply correlation: forged References naming several copies attach only to the sender own copy', async () => {
+  const other = { ...ROW, id: '44444444-4444-4444-8444-444444444444', contact_id: 'victim', email: 'victim@home.com', campaign_id: 'camp' };
+  const fn = C.makeCorrelator(corrDb([other, ROW]));
+  const hdr = { references: `<bc.${other.id}@bedrocktx.com> <bc.${CID}@bedrocktx.com>` };
+  assert.deepStrictEqual(await fn({ email: { direction: 'inbound', sender_email: 'owner@home.com' }, headers: hdr }), ANCHOR);
+  assert.strictEqual(await fn({ email: { direction: 'inbound', sender_email: 'attacker@else.com' }, headers: hdr }), null);
+});
+check('reply correlation: the Drama Creek test links only because the test contact copy went to modifications@', async () => {
+  const testRow = { ...ROW, email: 'modifications@bedrocktx.com' };
+  const fn = C.makeCorrelator(corrDb([testRow]));
+  assert.deepStrictEqual(await fn({ email: { direction: 'inbound', sender_email: 'modifications@bedrocktx.com' }, headers: HDR }), ANCHOR);
+  assert.strictEqual(await fn({ email: { direction: 'inbound', sender_email: 'claire@bedrocktx.com' }, headers: HDR }), null);
 });
 
 // ---------------------------------------------------------------- batch send

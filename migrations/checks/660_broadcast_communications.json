@@ -36,7 +36,7 @@
   ],
   "expected_changes": [
     "service_role gains SELECT, INSERT, UPDATE, DELETE on email_campaigns and email_campaign_recipients (F1).",
-    "email_campaigns gains 31 columns; its status and scope CHECKs are replaced (status adds pending_approval, approved, scheduled) and four CHECKs are added.",
+    "email_campaigns gains 32 columns; its status CHECK is replaced (adds pending_approval, approved, scheduled; the scope CHECK from 185 is unchanged and untouched) and five CHECKs are added (approval hash, approver persona, channels, notice class, source type).",
     "email_campaign_recipients gains 12 columns; email becomes nullable; UNIQUE(campaign_id, email) is replaced by a unique per (campaign, channel, person, lot) index; status and role CHECKs are replaced (status adds sending, delivered, complained, suppressed, published; role adds board_member).",
     "ea_email_events.kind also allows complaint; contact_preferences gains six preference and consent columns.",
     "No existing row changes; nothing is sent."
@@ -65,6 +65,7 @@
       "column:email_campaigns.approval_required",
       "column:email_campaigns.approved_at",
       "column:email_campaigns.approved_by_name",
+      "column:email_campaigns.approved_by_persona",
       "column:email_campaigns.approved_by_user_id",
       "column:email_campaigns.approved_preview_hash",
       "column:email_campaigns.attachments",
@@ -96,6 +97,7 @@
       "constraint:email_campaign_recipients.email_campaign_recipients_property_id_fkey",
       "constraint:email_campaign_recipients.email_campaign_recipients_suppression_check",
       "constraint:email_campaigns.email_campaigns_approval_hash_check",
+      "constraint:email_campaigns.email_campaigns_approved_by_persona_check",
       "constraint:email_campaigns.email_campaigns_channels_check",
       "constraint:email_campaigns.email_campaigns_notice_class_check",
       "constraint:email_campaigns.email_campaigns_source_type_check",
@@ -114,7 +116,6 @@
       "constraint:ea_email_events.ea_email_events_kind_check",
       "constraint:email_campaign_recipients.email_campaign_recipients_recipient_role_check",
       "constraint:email_campaign_recipients.email_campaign_recipients_status_check",
-      "constraint:email_campaigns.email_campaigns_scope_check",
       "constraint:email_campaigns.email_campaigns_status_check"
     ],
     "removed": [
