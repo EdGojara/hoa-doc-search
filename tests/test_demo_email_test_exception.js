@@ -51,6 +51,19 @@ t('allowed: Graph email, Drama Creek the only signal, every recipient designated
   assert.strictEqual(ok({ to: ['Designated.Box@BedrockTX.com'], cc: 'second.box@bedrocktxai.com' }), true);
 });
 
+t('allowed: Resend (broadcast) email under the same conditions; refused when not complete or not designated', () => {
+  assert.strictEqual(ok({ channel: 'email_resend' }), true);
+  assert.strictEqual(ok({ channel: 'email_resend', recipientsComplete: false }), false);
+  assert.strictEqual(ok({ channel: 'email_resend', to: 'owner@gmail.com' }), false);
+  assert.strictEqual(ok({ channel: 'email_resend', reasons: ['demo_community', 'demo_context'] }), false);
+  assert.strictEqual(ok({ channel: 'email_resend', cc: BOX }), false, 'Resend: no Cc, even a designated one');
+  assert.strictEqual(ok({ channel: 'email_resend', to: [BOX, 'second.box@bedrocktxai.com'] }), false, 'Resend: one recipient only');
+  assert.strictEqual(ok({ channel: 'email_resend', bcc: BOX }), false, 'Resend: no Bcc');
+  assert.strictEqual(ok({ bcc: 'second.box@bedrocktxai.com' }), false, 'Graph: no Bcc either');
+  const g = require('fs').readFileSync(require.resolve('../lib/demo/outbound_guard'), 'utf8');
+  assert.match(g, /\(channel === 'email_graph' \|\| channel === 'email_resend'\) && recipientsComplete === true/);
+});
+
 t('refused: a recipient not designated (To or Cc), a fictional demo address, no To', () => {
   assert.strictEqual(ok({ to: `${BOX}, owner@gmail.com` }), false);
   assert.strictEqual(ok({ cc: 'someone.else@bedrocktx.com' }), false);
@@ -63,7 +76,8 @@ t('refused: another demo signal, another community, another channel, recipients 
   assert.strictEqual(ok({ reasons: ['demo_recipient'] }), false);
   assert.strictEqual(ok({ communityId: 'aaaaaaaa-0000-4000-a000-000000000000' }), false);
   assert.strictEqual(ok({ communityId: null }), false);
-  assert.strictEqual(ok({ channel: 'email_resend' }), false);
+  assert.strictEqual(ok({ channel: 'sms' }), false);
+  assert.strictEqual(ok({ channel: 'stripe:invoice' }), false);
   assert.strictEqual(ok({ recipientsComplete: false }), false);
 });
 
