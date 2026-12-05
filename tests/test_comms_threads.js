@@ -279,6 +279,22 @@ const deps = (over = {}) => ({ heldReplies, sendAs: async (m) => { sent.push(m);
     assert.strictEqual(r.linked, true);
     assert.strictEqual(db.tables.homeowner_threads[0].related_type, 'email_campaign');
   });
+  await check('linkInboundEmail: headers are read once, only when needed, and reach the correlator by lower-cased name', async () => {
+    T._resetRegistry(); let loads = 0; let seen = null;
+    T.registerInboundCorrelator(async ({ headers }) => { seen = headers; return headers && /<bc\.r-1@/.test(headers['in-reply-to'] || '') ? { related_type: 'email_campaign', related_id: 'camp-2', community_id: 'c-1', property_id: 'p-1', contact_id: 'k-1' } : null; });
+    const loadHeaders = async () => { loads++; return [{ name: 'In-Reply-To', value: '<bc.r-1@bedrocktx.com>' }, { name: 'References', value: '<bc.r-1@bedrocktx.com>' }]; };
+    const db = memDb(seed());
+    const r = await T.linkInboundEmail(db, { id: 'e-h', direction: 'inbound', mailbox: 'claire@bedrocktx.com', conversation_id: 'NEW2', subject: 'Thanks', sender_email: 'pat@example.com', body_full: 'ok' }, { loadHeaders });
+    assert.strictEqual(r.linked, true); assert.strictEqual(loads, 1);
+    assert.strictEqual(seen['in-reply-to'], '<bc.r-1@bedrocktx.com>'); assert.strictEqual(seen.references, '<bc.r-1@bedrocktx.com>');
+    T._resetRegistry(); loads = 0;
+    await T.linkInboundEmail(memDb(seed()), { id: 'e-n', direction: 'inbound', mailbox: 'claire@bedrocktx.com', conversation_id: 'NEW3', subject: 'x', sender_email: 'pat@example.com' }, { loadHeaders });
+    assert.strictEqual(loads, 0, 'no correlator registered: no Graph read');
+    T.registerInboundCorrelator(async ({ headers }) => { seen = headers; return null; });
+    const r2 = await T.linkInboundEmail(memDb(seed()), { id: 'e-f', direction: 'inbound', mailbox: 'claire@bedrocktx.com', conversation_id: 'NEW4', subject: 'x', sender_email: 'pat@example.com' }, { loadHeaders: async () => { throw new Error('graph 503'); } });
+    assert.strictEqual(r2.linked, false); assert.strictEqual(seen, null, 'a failed read falls back to the subject match');
+    T._resetRegistry();
+  });
   await check('runThreadHooks: a failing hook becomes an Amanda item, never an exception', async () => {
     T._resetRegistry(); heldLog.held.length = 0;
     T.registerThreadHook('acc_decision', async () => { throw new Error('case closed'); });
