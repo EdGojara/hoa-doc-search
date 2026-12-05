@@ -3363,38 +3363,61 @@ async function resolveHomeownerScope(req) {
 }
 
 // ----------------------------------------------------------------------------
-// Staff notification for portal messages (Ed 2026-11-21 portal testing).
-// The staff Messages inbox was retired 2026-07-13 (superseded by
-// Communications), so a portal message landed in homeowner_threads where no
-// staff screen could read or answer it. Each homeowner message now also goes
-// to Bedrock's catch-all inbox with Reply-To set to the homeowner, so staff
-// see it where they already work and answer by email. Demo communities skip.
+// Portal messages enter the Communications hub directly (Ed 2026-12-04).
+// They used to reach staff only as a Resend email to info@, which ingest files as
+// dismissed when it comes from a no-reply sender, so a homeowner's message could
+// disappear unseen. lib/comms/portal_intake writes the hub work item (routed to the
+// right teammate, Claire by default) and opens Amanda's tracked item. It throws on
+// failure, and the routes below then undo the portal row and tell the homeowner the
+// message was not sent: nothing is accepted and then lost.
 // ----------------------------------------------------------------------------
-async function notifyStaffOfPortalMessage({ threadId, propertyId, scope, subject, body, isReply }) {
-  try {
-    const { data: p, error } = await supabase.from('properties')
-      .select('street_address, communities:community_id(name, is_demo)').eq('id', propertyId).maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!p || (p.communities && p.communities.is_demo)) return { skipped: true };
-    const community = (p.communities && p.communities.name) || 'Community';
-    const who = scope.full_name || scope.email || 'Homeowner';
-    const to = process.env.PORTAL_MESSAGES_TO || 'info@bedrocktx.com';
-    const send = await sendEmail({
-      to,
-      replyTo: scope.email || undefined,
-      subject: `[Portal ${isReply ? 'reply' : 'message'}] ${community}, ${p.street_address || ''}: ${subject || ''}`.slice(0, 250),
-      html: `<p><b>${escapeHtml(who)}</b> (${escapeHtml(scope.email || 'no email')}) sent a ${isReply ? 'reply' : 'message'} from the homeowner portal.</p>
-        <p><b>Community:</b> ${escapeHtml(community)}<br><b>Property:</b> ${escapeHtml(p.street_address || '')}<br><b>Subject:</b> ${escapeHtml(subject || '')}</p>
-        <div style="white-space:pre-wrap; border-left:3px solid #D4AF37; padding:6px 12px; margin:12px 0;">${escapeHtml(body)}</div>
-        <p style="color:#666; font-size:12px;">Reply to this email to answer the homeowner directly. Thread ${escapeHtml(threadId)}.</p>`,
-      tags: [{ name: 'module', value: 'portal_messages' }],
+const PORTAL_NOT_SENT = 'Your message could not be delivered to our team just now, so it was not sent. Please try again in a few minutes, or call (832) 588-2485.';
+// Whose conversation: lib/portal/thread_visibility (a prior owner's correspondence never shows to a later owner).
+const visibleThreads = (scope, threads) => require('../lib/portal/thread_visibility').visibleThreads(supabase, scope, threads);
+
+// A former client association (Ed 2026-12-04 standing rule): its conversations stay readable, but no new message
+// is taken, routed or answered. -> the refusal body, or null when messages are open.
+async function formerClientRefusal(communityId) {
+  const life = await require('../lib/comms/threads').correspondenceAllowed(communityId);
+  if (life.allowed) return null;
+  const name = (life.row && life.row.name) || 'this association';
+  return { error: 'former_client', message: `Bedrock no longer manages ${name}, so new messages cannot be sent here. Your past conversations stay available to read. For help now, please contact your association's current management company.` };
+}
+
+// Homeowner attachments on portal messages (Ed 2026-12-04, lib/comms/portal_files): the cookie is checked before
+// the multipart body is parsed, publicUpload() applies every limit, and portal_files checks the bytes.
+const PF = require('../lib/comms/portal_files');
+const portalMessageUpload = publicUpload({
+  route: 'POST /api/portal/messages',
+  fileSize: PF.MAX_FILE_BYTES,
+  files: PF.MAX_FILES,
+  maxTotalBytes: PF.MAX_TOTAL_BYTES,
+});
+
+async function recordInHub({ threadId, messageId, propertyId, communityId, contactId, scope, subject, body, isReply, files = [] }) {
+  const rec = await require('../lib/comms/portal_intake').recordPortalMessage(supabase, {
+    threadId, messageId, sender: { email: scope.email || null, name: scope.full_name || null },
+    subject, body, communityId, propertyId, contactId, isReply, attachments: files,
+  });
+  if (rec && !rec.existing && files.length) await PF.recordInHub(supabase, { emailId: rec.email_id, files, communityId, propertyId, contactId, senderEmail: scope.email });
+  // The event that starts the answer (Ed 2026-12-04: event driven, nothing polls). After the response is
+  // sent: a conversation about a record (an ACC application) goes to that record's workflow (its registered
+  // hook); any other message is answered by its teammate under the same rules as email
+  // (lib/comms/portal_responder). Either way the hub row and Amanda's item already exist.
+  if (rec && !rec.existing) {
+    setImmediate(async () => {
+      try {
+        const T = require('../lib/comms/threads');
+        const { data: th } = await supabase.from('homeowner_threads').select('id, community_id, property_id, primary_contact_id, subject, related_type, related_id, assigned_persona').eq('id', threadId).maybeSingle();
+        if (th && th.related_type && T.hasThreadHooks(th.related_type)) {
+          await T.runThreadHooks(supabase, { thread: th, message: { id: messageId, body_text: body, channel: 'portal' }, files: files.map(({ storage_path, filename, mime, size_bytes }) => ({ storage_path, filename, mime, size_bytes })) });
+          return;
+        }
+        await require('../lib/comms/portal_responder').respond(supabase, { emailId: rec.email_id, threadId, messageId });
+      } catch (e) { console.warn('[portal/messages] answer step failed (the message is in the hub with its Amanda item):', e.message); }
     });
-    if (!(send && send.ok)) console.error(`[portal/messages] staff notification NOT sent for thread ${threadId}:`, send && send.error);
-    return send;
-  } catch (e) {
-    console.error(`[portal/messages] staff notification failed for thread ${threadId}:`, e.message);
-    return { ok: false, error: e.message };
   }
+  return rec;
 }
 
 // ----------------------------------------------------------------------------
@@ -3413,7 +3436,7 @@ router.get('/messages', async (req, res) => {
     let q = supabase
       .from('homeowner_threads')
       .select(`
-        id, community_id, property_id, subject, topic_tag, next_action_status,
+        id, community_id, property_id, primary_contact_id, subject, topic_tag, next_action_status,
         last_message_at, last_responder_type, created_at, closure_proposed_at,
         properties:property_id(street_address, lot_number),
         communities:community_id(name)
@@ -3429,8 +3452,9 @@ router.get('/messages', async (req, res) => {
     }
     if (String(req.query.include_closed || 'false') !== 'true') q = q.neq('next_action_status', 'closed');
 
-    const { data, error } = await q;
+    const { data: all, error } = await q;
     if (error) return res.status(500).json({ error: 'list_failed' });
+    const data = (await visibleThreads(scope, all)).map(({ primary_contact_id: _c, ...t }) => t);
 
     // Compute unread count per thread for the homeowner side. A message is
     // "unread by homeowner" if direction='outbound' and read_at is null.
@@ -3468,7 +3492,7 @@ router.get('/messages/:threadId', async (req, res) => {
     const { data: thread, error: thErr } = await supabase
       .from('homeowner_threads')
       .select(`
-        id, community_id, property_id, subject, next_action_status,
+        id, community_id, property_id, primary_contact_id, subject, next_action_status,
         last_message_at, closure_proposed_at, closed_at,
         properties:property_id(street_address, lot_number),
         communities:community_id(name)
@@ -3478,12 +3502,16 @@ router.get('/messages/:threadId', async (req, res) => {
     if (thErr) return res.status(500).json({ error: 'fetch_failed' });
     if (!thread) return res.status(404).json({ error: 'not_found' });
     if (!scope.property_ids.includes(thread.property_id)) return res.status(403).json({ error: 'forbidden' });
+    if (!(await visibleThreads(scope, [thread])).length) return res.status(404).json({ error: 'not_found' });
+    delete thread.primary_contact_id;
 
     const { data: messages } = await supabase
       .from('messages')
-      .select('id, direction, sender_type, sender_display_name, body_text, channel, created_at, read_at')
+      .select('id, direction, sender_type, sender_display_name, body_text, channel, created_at, read_at, attachments_jsonb')
       .eq('thread_id', thread.id)
       .order('created_at', { ascending: true });
+    // Files as short-lived links, never storage paths (lib/comms/portal_files).
+    for (const m of messages || []) { m.attachments = await PF.signedForHomeowner(supabase, m.attachments_jsonb); delete m.attachments_jsonb; }
 
     // Mark all outbound messages as read by the homeowner
     try {
@@ -3506,14 +3534,16 @@ router.get('/messages/:threadId', async (req, res) => {
 // POST /api/portal/messages — create a new thread (homeowner-initiated)
 // Body: { property_id, subject, body_text }
 // ----------------------------------------------------------------------------
-router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
+router.post('/messages', requirePortalCookie, express.json({ limit: '256kb' }), portalMessageUpload.any(), async (req, res) => {
   try {
     const scope = await resolveHomeownerScope(req);
     if (!scope) return res.status(401).json({ error: 'not_signed_in' });
 
     const propertyId = String(req.body?.property_id || '').trim();
     const subject = String(req.body?.subject || '').trim().slice(0, 200);
-    const body = String(req.body?.body_text || '').trim();
+    const fv = PF.validate(req.files);
+    if (!fv.ok) return res.status(400).json({ error: fv.error, message: fv.message });
+    const body = String(req.body?.body_text || '').trim() || (fv.files.length ? '(attached files)' : '');
     if (!propertyId) return res.status(400).json({ error: 'property_id_required' });
     if (!subject) return res.status(400).json({ error: 'subject_required' });
     if (!body) return res.status(400).json({ error: 'body_text_required' });
@@ -3526,6 +3556,8 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
       .eq('id', propertyId)
       .maybeSingle();
     if (!prop) return res.status(404).json({ error: 'property_not_found' });
+    const closed = await formerClientRefusal(prop.community_id);
+    if (closed) return res.status(409).json(closed);
 
     // SLA target: 8 business hours via the shared sla_engine helper.
     const { computeFirstResponseDueAt } = require('../lib/messaging/sla_engine');
@@ -3570,7 +3602,7 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
     }
 
     // First message — the body the homeowner just typed.
-    const { error: msgErr } = await supabase.from('messages').insert({
+    const { data: firstMsg, error: msgErr } = await supabase.from('messages').insert({
       thread_id: thread.id,
       direction: 'inbound',
       sender_type: 'homeowner',
@@ -3578,14 +3610,35 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
       sender_display_name: scope.full_name || scope.email,
       channel: 'portal',
       body_text: body,
-    });
+    }).select('id').single();
     if (msgErr) {
       // Never leave a thread with no message: the homeowner would think it sent.
       console.error('[portal/messages] first message insert failed:', msgErr.message);
       await supabase.from('homeowner_threads').delete().eq('id', thread.id);
       return res.status(500).json({ error: 'create_failed' });
     }
-    await notifyStaffOfPortalMessage({ threadId: thread.id, propertyId, scope, subject, body, isReply: false });
+    let files = [];
+    try {
+      files = await PF.store(supabase, { threadId: thread.id, messageId: firstMsg.id, files: fv.files });
+      if (files.length) {
+        const { error: aErr } = await supabase.from('messages').update({ attachments_jsonb: files.map(({ is_image: _i, ...f }) => f) }).eq('id', firstMsg.id);
+        if (aErr) throw new Error(`attachments not recorded: ${aErr.message}`);
+      }
+    } catch (e) {
+      console.error(`[portal/messages] ATTACHMENTS NOT STORED, thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
+      await supabase.from('homeowner_threads').delete().eq('id', thread.id);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
+    try {
+      await recordInHub({ threadId: thread.id, messageId: firstMsg.id, propertyId, communityId: prop.community_id, contactId, scope, subject, body, isReply: false, files });
+    } catch (e) {
+      console.error(`[portal/messages] HUB INTAKE FAILED, thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
+      const { error: delErr } = await supabase.from('homeowner_threads').delete().eq('id', thread.id);
+      if (delErr) console.error(`[portal/messages] thread ${thread.id} could not be withdrawn:`, delErr.message);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
 
     res.status(201).json({ thread });
   } catch (err) {
@@ -3597,22 +3650,27 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
 // ----------------------------------------------------------------------------
 // POST /api/portal/messages/:threadId/reply — homeowner reply
 // ----------------------------------------------------------------------------
-router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async (req, res) => {
+router.post('/messages/:threadId/reply', requirePortalCookie, express.json({ limit: '256kb' }), portalMessageUpload.any(), async (req, res) => {
   try {
     const scope = await resolveHomeownerScope(req);
     if (!scope) return res.status(401).json({ error: 'not_signed_in' });
 
-    const body = String(req.body?.body_text || '').trim();
+    const fv = PF.validate(req.files);
+    if (!fv.ok) return res.status(400).json({ error: fv.error, message: fv.message });
+    const body = String(req.body?.body_text || '').trim() || (fv.files.length ? '(attached files)' : '');
     if (!body) return res.status(400).json({ error: 'body_text_required' });
 
     // Verify ownership of the thread
     const { data: thread } = await supabase
       .from('homeowner_threads')
-      .select('id, property_id, subject')
+      .select('id, property_id, community_id, primary_contact_id, subject')
       .eq('id', req.params.threadId)
       .maybeSingle();
     if (!thread) return res.status(404).json({ error: 'not_found' });
     if (!scope.property_ids.includes(thread.property_id)) return res.status(403).json({ error: 'forbidden' });
+    if (!(await visibleThreads(scope, [thread])).length) return res.status(404).json({ error: 'not_found' });
+    const closed = await formerClientRefusal(thread.community_id);
+    if (closed) return res.status(409).json(closed);
 
     const { data: msg, error } = await supabase
       .from('messages')
@@ -3628,7 +3686,29 @@ router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async
       .select()
       .single();
     if (error) return res.status(500).json({ error: 'reply_failed' });
-    await notifyStaffOfPortalMessage({ threadId: thread.id, propertyId: thread.property_id, scope, subject: thread.subject, body, isReply: true });
+    let files = [];
+    try {
+      files = await PF.store(supabase, { threadId: thread.id, messageId: msg.id, files: fv.files });
+      if (files.length) {
+        const { error: aErr } = await supabase.from('messages').update({ attachments_jsonb: files.map(({ is_image: _i, ...f }) => f) }).eq('id', msg.id);
+        if (aErr) throw new Error(`attachments not recorded: ${aErr.message}`);
+      }
+    } catch (e) {
+      console.error(`[portal/messages] ATTACHMENTS NOT STORED, reply ${msg.id} on thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
+      const { error: delErr } = await supabase.from('messages').delete().eq('id', msg.id);
+      if (delErr) console.error(`[portal/messages] reply ${msg.id} could not be withdrawn:`, delErr.message);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
+    try {
+      await recordInHub({ threadId: thread.id, messageId: msg.id, propertyId: thread.property_id, communityId: thread.community_id, contactId: scope.contact_id || thread.primary_contact_id, scope, subject: thread.subject, body, isReply: true, files });
+    } catch (e) {
+      console.error(`[portal/messages] HUB INTAKE FAILED, reply ${msg.id} on thread ${thread.id} withdrawn:`, e.message);
+      await PF.remove(supabase, files.map((f) => f.storage_path));
+      const { error: delErr } = await supabase.from('messages').delete().eq('id', msg.id);
+      if (delErr) console.error(`[portal/messages] reply ${msg.id} could not be withdrawn:`, delErr.message);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
 
     // Status auto-flips via the thread-activity-sync trigger:
     // homeowner reply during closure_pending -> cancels close offer

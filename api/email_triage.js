@@ -1507,6 +1507,27 @@ router.post('/:id/attach-upload', attachUpload.single('file'), async (req, res) 
   } catch (err) { console.error('[email_triage] attach-upload failed:', err.message); res.status(500).json({ error: safeErrorMessage(err) }); }
 });
 
+// HOMEOWNER PORTAL REPLY (Ed 2026-12-04, lib/comms/threads): the reply is posted to the portal conversation by the
+// signed-in person and the homeowner is emailed from the owning teammate's mailbox (full text when routine, a sign-in
+// notice when sensitive). Called by POST /:id/send for a portal row; the Graph email path below is never used for it.
+async function sendPortalReply(req, res, { m, body, approver, reviewed_by }) {
+  const threadId = m.extracted.portal_thread_id;
+  // Exactly once: the same reply already in the conversation since this message arrived is not posted again.
+  const { data: dup, error: dupErr } = await supabase.from('messages').select('id').eq('thread_id', threadId).eq('direction', 'outbound').eq('body_text', body).gte('created_at', m.received_at).limit(1);
+  if (dupErr) return res.status(503).json({ error: 'duplicate_check_failed', message: 'Could not check the conversation. Nothing was sent; try again.', sent: false });
+  if (dup && dup[0]) return res.status(409).json({ error: 'already_sent', message: 'This reply is already in the homeowner portal conversation. Nothing was sent again.', sent: false });
+  const r = await require('../lib/comms/threads').postToThread(supabase, { thread_id: threadId,
+    author: { staff: { id: approver.user && approver.user.id, email: reviewed_by, name: approver.full_name || reviewed_by } },
+    body, provenance: 'staff', classification: m.classification });
+  if (r.refused) return res.status(409).json({ error: r.refused, message: `${r.reason || 'Bedrock no longer manages this association.'} Nothing was sent.`, sent: false });
+  const ex = m.extracted || {};
+  const now = new Date().toISOString();
+  const { error: uErr } = await supabase.from('email_messages').update({ triage_status: 'handled', reviewed_by, reviewed_at: now,
+    extracted: { ...ex, draft: ex.draft ? { ...ex.draft, status: 'sent', sent_at: now, sent_by: reviewed_by, edited: String(ex.draft.body || '').trim() !== body } : ex.draft } }).eq('id', req.params.id);
+  if (uErr) console.warn('[email_triage] portal reply sent but the hub row was not marked handled:', uErr.message);
+  return res.json({ ok: true, sent: true, channel: 'portal', thread_id: threadId, message_id: r.message_id, notification: r.notification });
+}
+
 router.post('/:id/send', express.json(), async (req, res) => {
   try {
     const { body: _rawBody, to, subject, original_draft } = req.body || {};
@@ -1534,6 +1555,8 @@ router.post('/:id/send', express.json(), async (req, res) => {
       .eq('id', req.params.id).maybeSingle();
     if (error) throw error;
     if (!m) return res.status(404).json({ error: 'not_found' });
+    // A HOMEOWNER PORTAL CONVERSATION is answered in the portal, never by an email from here (sendPortalReply below).
+    if (m.mailbox === 'portal' && m.extracted && m.extracted.portal_thread_id) return sendPortalReply(req, res, { m, body, approver: _approver, reviewed_by });
     // One reply per inbound email. A reply waiting in the Draft Queue owns this email:
     // refuse a second, conflicting reply from here. And never answer an email whose
     // reply already went out (from either path). (Ed 2026-10-20.)
@@ -2428,6 +2451,23 @@ router.post('/compose', express.json(), async (req, res) => {
     const { to, cc, subject, body: _rawBody, community_name, persona } = req.body || {};
     let body = String(_rawBody == null ? '' : _rawBody);
     const P = ['emma', 'annie', 'miranda', 'paige', 'kat', 'amanda'].includes(String(persona || '').toLowerCase()) ? String(persona).toLowerCase() : 'claire';
+    // START A HOMEOWNER PORTAL CONVERSATION (Ed 2026-12-04: "Staff and AI employees must be able to initiate
+    // communications as well as respond to homeowners."): channel 'portal' + property_id opens the conversation
+    // with the lot's owner of record and posts the first message; the homeowner is emailed from the chosen
+    // teammate's mailbox (full text when routine, a sign-in notice when sensitive). No recipient address is typed.
+    if ((req.body || {}).channel === 'portal') {
+      const propertyId = (req.body || {}).property_id;
+      if (!propertyId) return res.status(400).json({ error: 'property_required', detail: 'Choose the home this conversation is about.' });
+      if (!body.trim()) return res.status(400).json({ error: 'body_required' });
+      const { data: prop, error: pErr } = await supabase.from('properties').select('id, community_id').eq('id', propertyId).maybeSingle();
+      if (pErr) throw pErr;
+      if (!prop) return res.status(404).json({ error: 'property_not_found' });
+      const T = require('../lib/comms/threads');
+      const t = await T.ensureThread(supabase, { community_id: prop.community_id, property_id: prop.id, contact_id: (req.body || {}).contact_id || null, subject: (subject && String(subject).trim()) || 'A message from Bedrock', assigned_persona: P });
+      if (!t.id) return res.status(409).json({ error: t.reason, detail: t.reason === 'former_client' ? `${t.detail || 'Bedrock no longer manages this association.'} Nothing was sent.` : 'There is no owner on file for this home, so a portal conversation cannot be started. Nothing was sent.' });
+      const r = await T.postToThread(supabase, { thread_id: t.id, author: { staff: { id: admin.user && admin.user.id, email: admin.email, name: admin.full_name || admin.email } }, body: body.trim(), provenance: 'staff' });
+      return res.json({ ok: true, sent: true, channel: 'portal', thread_id: t.id, message_id: r.message_id, notification: r.notification });
+    }
     const asEmma = P === 'emma';
     const toList = parseAddrs(to);
     const ccList = parseAddrs(cc);

@@ -71,7 +71,12 @@ const db = {
     { id: PR_DONE, status: 'approved', property_id: P_SOLD, seller_tenure_id: 't-sold-old', buyer_tenure_id: 't-sold-new', community_id: C1 },
     { id: PR_PEND, status: 'pending', property_id: P_PEND, seller_tenure_id: null, buyer_tenure_id: null, community_id: C1 },
   ],
-  homeowner_threads: Object.keys(ADDR).map((pid) => ({ id: 'thread-' + pid, property_id: pid, community_id: C1, subject: 'Thread on ' + ADDR[pid], next_action_status: 'open', last_message_at: '2026-11-01T00:00:00Z', created_at: '2026-11-01T00:00:00Z' })),
+  // Each lot's conversation belongs to its homeowner of record; the sold lot also keeps the SELLER's conversation
+  // from before the sale (Ed 2026-12-04: a prior owner's correspondence never shows to the buyer).
+  homeowner_threads: [
+    ...Object.keys(ADDR).map((pid) => ({ id: 'thread-' + pid, property_id: pid, primary_contact_id: { [P_SOLD]: 'c-buyer', [P_KEEP]: 'c-seller', [P_PEND]: 'c-pend', [P_RENT]: 'c-rent', [P_REV]: 'c-rev' }[pid], community_id: C1, subject: 'Thread on ' + ADDR[pid], next_action_status: 'open', last_message_at: '2026-11-01T00:00:00Z', created_at: '2026-11-01T00:00:00Z' })),
+    { id: 'thread-seller-era', property_id: P_SOLD, primary_contact_id: 'c-seller', community_id: C1, subject: 'Sellerprivate payoff question', next_action_status: 'open', last_message_at: '2026-10-01T00:00:00Z', created_at: '2026-10-01T00:00:00Z' },
+  ],
   messages: [],
   portal_audit_log: [],
   portal_magic_links: [],
@@ -257,6 +262,20 @@ async function check(name, fn) {
       for (const route of ['/me', '/property', '/messages']) {
         const r = await call(U_BUYER, 'GET', `/api/portal${route}`);
         assert.ok(has(r, P_SOLD), `${route} did not show the buyer's lot (status ${r.status}: ${r.text.slice(0, 160)})`);
+      }
+    });
+    await check('buyer never sees the seller conversation about the lot they bought (list, detail, reply, messaging API)', async () => {
+      const list = await call(U_BUYER, 'GET', '/api/portal/messages');
+      assert.strictEqual(list.status, 200);
+      assert.ok(list.text.includes('thread-' + P_SOLD), 'the buyer own conversation is listed');
+      assert.ok(!list.text.includes('Sellerprivate') && !list.text.includes('thread-seller-era'), list.text.slice(0, 300));
+      const det = await call(U_BUYER, 'GET', '/api/portal/messages/thread-seller-era');
+      assert.strictEqual(det.status, 404, det.text.slice(0, 160));
+      const rep = await call(U_BUYER, 'POST', '/api/portal/messages/thread-seller-era/reply', { body_text: 'hello' });
+      assert.strictEqual(rep.status, 404, rep.text.slice(0, 160));
+      for (const route of ['/api/messaging/portal/threads', `/api/messaging/portal/properties/${P_SOLD}/threads`]) {
+        const r = await call(U_BUYER, 'GET', route);
+        assert.strictEqual(r.status, 200); assert.ok(!r.text.includes('Sellerprivate'), `${route}: ${r.text.slice(0, 200)}`);
       }
     });
     await check('buyer messaging API and Claire see the lot', async () => {

@@ -1,0 +1,140 @@
+{
+  "migration": "658_two_way_homeowner_messaging.sql",
+  "summary": "Ed Gojara 2026-12-04: two-way homeowner messaging on the existing conversation model (homeowner_threads + messages, migration 161). Adds the record anchor (related_type/related_id: acc_decision, violation, email_campaign; one open thread per anchor and homeowner), the owning teammate (assigned_persona), AI-teammate senders (sender_type ai_teammate + sender_persona), the link from a message to its email copy (messages.email_message_id) and from an email to its conversation (email_messages.thread_id), the notification mode, and Claire's routine_correspondence authority v1 for homeowner_request (Ed: \"Give Claire routine homeowner correspondence authority ... I do not want to approve routine correspondence.\"). No existing row changes; no email is sent.",
+  "requires": [
+    "161_messaging_system.sql",
+    "261_email_messages.sql",
+    "631_routine_correspondence_and_provenance.sql"
+  ],
+  "preflight": [
+    {
+      "name": "161 is applied: homeowner_threads and messages exist",
+      "sql": "SELECT count(*)::int FROM pg_class WHERE relname IN ('homeowner_threads','messages') AND relkind = 'r'",
+      "expect": 2
+    },
+    {
+      "name": "631 is applied: routine_correspondence authorities exist",
+      "sql": "SELECT (count(*) >= 1)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence'",
+      "expect": 1
+    },
+    {
+      "name": "Claire holds no routine_correspondence authority yet",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence' AND persona = 'claire'",
+      "expect": 0
+    },
+    {
+      "name": "the new columns do not exist yet",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND ((table_name = 'homeowner_threads' AND column_name IN ('related_type','related_id','assigned_persona')) OR (table_name = 'messages' AND column_name IN ('sender_persona','email_message_id','notice_mode')) OR (table_name = 'email_messages' AND column_name = 'thread_id'))",
+      "expect": 0
+    },
+    {
+      "name": "the sender_type check has its automatic name",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'public.messages'::regclass AND conname = 'messages_sender_type_check'",
+      "expect": 1
+    },
+    {
+      "name": "161's responder and actor checks have their automatic names",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE (conrelid = 'public.homeowner_threads'::regclass AND conname = 'homeowner_threads_last_responder_type_check') OR (conrelid = 'public.thread_audit_log'::regclass AND conname = 'thread_audit_log_actor_type_check')",
+      "expect": 2
+    }
+  ],
+  "expected_changes": [
+    "homeowner_threads: related_type, related_id, assigned_persona (nullable); both-or-neither and known-type checks; one open thread per (anchor, contact); contact index.",
+    "messages: sender_type allows ai_teammate (constraint replaced, same name); sender_persona, email_message_id (FK email_messages, SET NULL), notice_mode; indexes on email_message_id and external_event_id.",
+    "homeowner_threads.last_responder_type and thread_audit_log.actor_type checks allow ai_teammate (same names); trusted_thread_activity_sync counts an AI teammate's outbound message as Bedrock's response.",
+    "email_messages: thread_id (FK homeowner_threads, SET NULL) + index.",
+    "delegated_authorities: 1 row added (claire routine_correspondence v1, classifications homeowner_request)."
+  ],
+  "objects": {
+    "added": [
+      "column:email_messages.thread_id",
+      "column:homeowner_threads.assigned_persona",
+      "column:homeowner_threads.related_id",
+      "column:homeowner_threads.related_type",
+      "column:messages.email_message_id",
+      "column:messages.notice_mode",
+      "column:messages.sender_persona",
+      "constraint:email_messages.email_messages_thread_fkey",
+      "constraint:homeowner_threads.homeowner_threads_related_pair",
+      "constraint:homeowner_threads.homeowner_threads_related_type_known",
+      "constraint:messages.messages_ai_sender_named",
+      "constraint:messages.messages_email_message_fkey",
+      "constraint:messages.messages_notice_mode_known",
+      "index:idx_email_messages_thread",
+      "index:idx_homeowner_threads_contact",
+      "index:idx_messages_email_message",
+      "index:idx_messages_external_event",
+      "index:uq_homeowner_threads_open_anchor"
+    ],
+    "changed": [
+      "constraint:homeowner_threads.homeowner_threads_last_responder_type_check",
+      "constraint:messages.messages_sender_type_check",
+      "constraint:thread_audit_log.thread_audit_log_actor_type_check",
+      "function:trusted_thread_activity_sync"
+    ],
+    "removed": []
+  },
+  "row_changes": {
+    "delegated_authorities": 1
+  },
+  "protected": [
+    {
+      "table": "homeowner_threads",
+      "order_by": "id"
+    },
+    {
+      "table": "messages",
+      "order_by": "id"
+    },
+    {
+      "table": "email_messages",
+      "order_by": "id"
+    },
+    {
+      "table": "outbound_email_drafts",
+      "order_by": "id"
+    },
+    {
+      "table": "audit_events",
+      "order_by": "id"
+    }
+  ],
+  "verify": [
+    {
+      "name": "Claire's routine_correspondence authority is active, granted by this migration",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence' AND persona = 'claire' AND version = 1 AND revoked_at IS NULL AND superseded_at IS NULL AND granted_via = '658_two_way_homeowner_messaging.sql' AND conditions->'classifications' = '[\"homeowner_request\"]'::jsonb",
+      "expect": 1
+    },
+    {
+      "name": "no enforcement or board teammate holds it",
+      "sql": "SELECT count(*)::int FROM delegated_authorities WHERE action_class = 'routine_correspondence' AND persona IN ('miranda','paige')",
+      "expect": 0
+    },
+    {
+      "name": "the sender_type check allows ai_teammate",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conrelid = 'public.messages'::regclass AND conname = 'messages_sender_type_check' AND pg_get_constraintdef(oid) LIKE '%ai_teammate%'",
+      "expect": 1
+    },
+    {
+      "name": "all seven columns exist",
+      "sql": "SELECT count(*)::int FROM information_schema.columns WHERE table_schema = 'public' AND ((table_name = 'homeowner_threads' AND column_name IN ('related_type','related_id','assigned_persona')) OR (table_name = 'messages' AND column_name IN ('sender_persona','email_message_id','notice_mode')) OR (table_name = 'email_messages' AND column_name = 'thread_id'))",
+      "expect": 7
+    },
+    {
+      "name": "no existing thread was anchored",
+      "sql": "SELECT count(*)::int FROM homeowner_threads WHERE related_type IS NOT NULL OR assigned_persona IS NOT NULL",
+      "expect": 0
+    },
+    {
+      "name": "the status trigger treats an AI teammate's message as a response",
+      "sql": "SELECT count(*)::int FROM pg_proc WHERE proname = 'trusted_thread_activity_sync' AND prosrc LIKE '%ai_teammate%'",
+      "expect": 1
+    },
+    {
+      "name": "responder and actor checks allow ai_teammate",
+      "sql": "SELECT count(*)::int FROM pg_constraint WHERE conname IN ('homeowner_threads_last_responder_type_check','thread_audit_log_actor_type_check') AND pg_get_constraintdef(oid) LIKE '%ai_teammate%'",
+      "expect": 2
+    }
+  ],
+  "reload_schema": true
+}
