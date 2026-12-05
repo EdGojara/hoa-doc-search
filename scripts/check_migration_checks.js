@@ -134,7 +134,33 @@ for (const f of files.filter((x) => Number(x.slice(0, 3)) >= FULL_FROM)) {
     if (!declared.has(w)) problems.push(`${f}: creates ${w} but checks/${path.basename(cj)} does not declare it (the apply-time catalog diff will fail VERIFY)`);
   }
 }
-module.exports = { fullCatalogWant };
+// Row changes (Ed 2026-12-05, migration 657 VERIFY_FAILED "community_applications: expected
+// net 3 rows, got 0"): checks.row_changes is the NET change in a table's row count (count
+// after minus count before), not the number of rows touched. An UPDATE changes no count.
+// Static and conservative: it flags a table the SQL UPDATEs but never INSERTs into (or
+// DELETEs from) whose declared change is not 0. Rows added by a trigger (505's audit log)
+// are not UPDATEs of that table, so they are not flagged.
+function rowWrites(rawSql) {
+  const sql = rawSql.replace(/--[^\n]*/g, '');
+  const names = (re) => new Set([...sql.matchAll(re)].map((m) => m[1].toLowerCase()));
+  return {
+    insert: names(/INSERT\s+INTO\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?(?!\.)/gi),
+    update: names(/(?<!(?:BEFORE|AFTER|OR|INSERT,|GRANT[^;]*)\s)UPDATE\s+(?:ONLY\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)"?\s+(?:AS\s+)?(?:[a-z_][a-z0-9_]*\s+)?SET\b/gi),
+    del: new Set([...names(/DELETE\s+FROM\s+(?:ONLY\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)"?/gi), ...names(/TRUNCATE\s+(?:TABLE\s+)?(?:ONLY\s+)?(?:public\.)?"?([a-z_][a-z0-9_]*)"?/gi)]),
+  };
+}
+for (const f of files.filter((x) => !SUPERSEDED[x])) {
+  const cj = path.join(DIR, 'checks', f.replace(/\.sql$/, '.json'));
+  if (!fs.existsSync(cj)) continue;
+  let rc; try { rc = JSON.parse(fs.readFileSync(cj, 'utf8')).row_changes || {}; } catch (_) { continue; }
+  const w = rowWrites(fs.readFileSync(path.join(DIR, f), 'utf8'));
+  for (const [tbl, n] of Object.entries(rc)) {
+    if (n !== 0 && w.update.has(tbl) && !w.insert.has(tbl) && !w.del.has(tbl)) {
+      problems.push(`${f}: row_changes.${tbl} is ${n} but the SQL only UPDATEs ${tbl}; row_changes is the net row-count change, so an UPDATE-only table is 0`);
+    }
+  }
+}
+module.exports = { fullCatalogWant, rowWrites };
 for (const j of fs.existsSync(path.join(DIR, 'checks')) ? fs.readdirSync(path.join(DIR, 'checks')) : []) {
   if (!fs.existsSync(path.join(DIR, j.replace(/\.json$/, '.sql')))) problems.push(`checks/${j}: no matching migration file`);
 }
