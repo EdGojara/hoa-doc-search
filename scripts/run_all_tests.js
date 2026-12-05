@@ -635,11 +635,11 @@ const CHECKS = [
   // Paint colors as ACC evidence + Annie answering the conversation (Ed 2026-11-29).
   'tests/test_acc_paint_colors.js',
   'tests/test_acc_correspondence.js',
-  'tests/test_acc_committee_voting_retired.js',
   // One ACC workflow: in-thread reply, one fee per application, resume (Ed 2026-11-29).
   'tests/test_acc_one_workflow.js',
   'tests/test_delivery_window.js',
   'tests/test_acc_annie_issue.js',
+  'tests/test_acc_committee_voting_retired.js',
   'tests/test_acc_property_history.js',
   'tests/test_ssot_readers.js',
   'tests/test_acc_intake_exceptions.js',
