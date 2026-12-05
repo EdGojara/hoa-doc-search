@@ -51,6 +51,10 @@ router.post('/open', async (req, res) => {
   try {
     const b = req.body || {};
     if (!b.title) return res.status(400).json({ error: 'title_required' });
+    if (b.communityId) {
+      const lc = await require('../lib/community/lifecycle').canDo('objectives', b.communityId);
+      if (!lc.allowed) return res.status(409).json({ error: 'community_not_operational', reason: lc.reason });
+    }
     const o = await O.openObjective(supabase, {
       communityId: b.communityId, title: b.title, goal: b.goal, objectiveType: b.objectiveType,
       ownerPersona: b.ownerPersona, residentEmail: b.residentEmail, contactId: b.contactId,
