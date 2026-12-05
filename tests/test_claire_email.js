@@ -27,6 +27,7 @@ function deps(over = {}) {
   const held = []; const gate = [];
   return { held, gate, d: {
     lifecycle: { canDo: async (_action, id) => ({ allowed: id !== 'c-gone' }) },
+    correspondence: { enabled: () => true, loadAuthority: async () => ({ id: 'auth-claire' }) },
     heldReplies: { recordHeld: async (_s, a) => { held.push(a); return {}; } },
     drv: { findOpenCaseForProperty: async () => null, looksLikeDrvResponse: () => false },
     internalReplies: { handleExternal: async (a) => { gate.push(a); return { action: 'sent', reasons: [] }; } },
@@ -50,6 +51,15 @@ t('routine and identified: through the shared gate as Claire, not as a generic d
   assert.strictEqual(r.action, 'sent'); assert.strictEqual(x.gate.length, 1);
   assert.strictEqual(x.gate[0].draft.persona, 'claire'); assert.strictEqual(x.gate[0].draft.generic_drafter, false);
   assert.strictEqual(x.held.length, 0);
+});
+
+t('before migration 658 (no authority) or with the switch off: nothing runs, no item, as before', async () => {
+  let x = deps({ correspondence: { enabled: () => true, loadAuthority: async () => null } });
+  let r = await CE.respond(db(), { inbound: inb({ has_attachments: true }), draft: dr(), deps: x.d });
+  assert.deepStrictEqual(r.reasons, ['routine_correspondence_not_granted']); assert.strictEqual(x.held.length, 0); assert.strictEqual(x.gate.length, 0);
+  x = deps({ correspondence: { enabled: () => false, loadAuthority: async () => ({ id: 'a' }) } });
+  r = await CE.respond(db(), { inbound: inb(), draft: dr(), deps: x.d });
+  assert.deepStrictEqual(r.reasons, ['routine_correspondence_off']); assert.strictEqual(x.held.length, 0);
 });
 
 t('former client association: nothing, no item', async () => {
