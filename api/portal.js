@@ -1846,16 +1846,10 @@ router.get('/me', async (req, res) => {
     // Open requests — ACC applications still in flight + builder applications (if any)
     let openRequests = { count: 0, label: 'No active requests' };
     try {
-      const { count, error: orErr } = await supabase
-        .from('community_applications')
-        .select('id', { count: 'exact', head: true })
-        .eq('community_id', community.id)
-        .ilike('submitter_email', user.email)
-        // Every in-flight value the final_status CHECK allows (migration 210):
-        // incomplete = waiting on the homeowner, pending_send = decided, letter not out.
-        .in('final_status', ['incomplete', 'pending_review', 'pending_committee_review', 'pending_send']);
-      if (orErr) console.warn('[portal] open requests not read:', orErr.message);
-      if (count && count > 0) {
+      // From the one case record (lib/acc/portal_view): open cases at this lot.
+      const apps = await require('../lib/acc/portal_view').applicationsForLot(supabase, prop);
+      const count = apps.filter((a) => a.open).length;
+      if (count > 0) {
         openRequests = { count, label: `${count} architectural request${count === 1 ? '' : 's'} in review` };
       }
     } catch (_) { /* skip if schema differs */ }
@@ -2701,23 +2695,14 @@ router.get('/property', async (req, res) => {
     // Unified activity timeline (best-effort across modules)
     const activity = [];
     try {
-      const { data: arc } = await supabase
-        .from('community_applications')
-        .select('id, reference_number, final_status, final_decided_at, created_at, application_data')
-        .eq('community_id', prop.community_id)
-        .ilike('property_address', `%${prop.street_address.split(',')[0]}%`)
-        .order('created_at', { ascending: false })
-        .limit(4);
-      for (const a of arc || []) {
+      // From the one case record (lib/acc/portal_view); no reference numbers.
+      const arc = (await require('../lib/acc/portal_view').applicationsForLot(supabase, prop)).slice(0, 4);
+      for (const a of arc) {
         activity.push({
           type: 'arc',
           icon: '🏗️',
-          date: a.final_decided_at || a.created_at,
-          summary: a.final_status === 'approved'
-            ? `ARC request approved · ${a.reference_number}`
-            : a.final_status === 'denied'
-              ? `ARC request denied · ${a.reference_number}`
-              : `ARC request filed · ${a.reference_number}`,
+          date: a.decided_at || a.submitted_at,
+          summary: `Architectural request ${a.status_label.toLowerCase()}: ${a.project}`,
         });
       }
     } catch (_) { /* skip */ }
@@ -3752,6 +3737,8 @@ const portalArcUpload = publicUpload({
   maxTotalBytes: 100 * 1024 * 1024,
 });
 
+// Plain words for a homeowner of a community Bedrock no longer manages.
+const ARC_NOT_ACCEPTED_MESSAGE = 'Architectural applications for your community are not accepted here. Please contact your association’s management company.';
 router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (req, res) => {
   try {
     const roleCheck = await assertOwnerLikeRole(req, res);
@@ -3767,6 +3754,11 @@ router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (re
     const prop = scoped.property;
     const community = prop.communities || {};
     if (!community.id) return res.status(400).json({ error: 'community_lookup_failed' });
+    // Former clients (Ed 2026-12-04, standing rule): no new applications, no row written.
+    {
+      const lc = await require('../lib/community/lifecycle').canDo('arc', community.id);
+      if (!lc.allowed) return res.status(409).json({ error: ARC_NOT_ACCEPTED_MESSAGE, code: 'arc_not_accepted' });
+    }
 
     // Parse application_data + service type
     const b = req.body || {};
@@ -3782,7 +3774,13 @@ router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (re
       }
     }
 
-    const serviceType = (b.service_type || applicationData.service_type || 'arc').toLowerCase();
+    // The homeowner's choice (paint, fence, roof...) is the PROJECT type: it picks
+    // the completeness checklist and goes to Annie in the form. The row's
+    // service_type is always 'arc', so every ARC guard (the legacy decision
+    // paths refuse service_type 'arc'; the ACC queue owns the decision) applies.
+    const projectType = String(b.service_type || applicationData.service_type || 'arc').toLowerCase().replace(/[^a-z_]/g, '').slice(0, 30) || 'arc';
+    if (projectType !== 'arc') applicationData.project_type = projectType;
+    const serviceType = 'arc';
 
     // Find the corresponding community_service for this community + ARC.
     // Schema uses community_services to scope ARC vs fob vs clubhouse per
@@ -3806,25 +3804,12 @@ router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (re
       return res.status(400).json({ error: 'arc_not_configured_for_community' });
     }
 
-    // Generate reference number — same format as the public flow
-    // (e.g., "QR-ARC-2026-0001" — community-prefix + type + year + counter).
-    // We re-use the public-side counter strategy: query existing references
-    // for this community + year and increment.
-    const yr = new Date().getFullYear();
-    const slug = community.slug || 'COM';
-    const prefix = `${slug.slice(0, 3).toUpperCase()}-ARC-${yr}-`;
-    const { data: refRows } = await supabase
-      .from('community_applications')
-      .select('reference_number')
-      .like('reference_number', `${prefix}%`)
-      .order('reference_number', { ascending: false })
-      .limit(1);
-    let nextNum = 1;
-    if (refRows && refRows[0]) {
-      const match = refRows[0].reference_number.match(/-(\d+)$/);
-      if (match) nextNum = parseInt(match[1], 10) + 1;
-    }
-    const reference = `${prefix}${String(nextNum).padStart(4, '0')}`;
+    // Reference number from the ONE shared counter every ACC door uses
+    // (next_application_counter, service 'resident_acc'), so a portal case can
+    // never collide with an email or web case. Internal only: the homeowner is
+    // never shown it (Ed 2026-12-04).
+    const prefix = (community.name || 'APP').replace(/[^A-Z]/gi, '').slice(0, 3).toUpperCase() + '-ARC';
+    const reference = await require('./applications').nextReferenceNumber(community.id, 'resident_acc', prefix);
 
     // Look up portal user for submitter info
     const { portalUserId } = resolvePortalUser(req);
@@ -3907,7 +3892,7 @@ router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (re
     // Run completeness check
     const { checkCompleteness } = require('../lib/applications/completeness');
     const completeness = checkCompleteness({
-      service_type: serviceType,
+      service_type: projectType,
       application_data: applicationData,
       attachments: savedAttachments,
       channel: 'portal',
@@ -3939,15 +3924,28 @@ router.post('/arc/submit', requirePortalCookie, portalArcUpload.any(), async (re
       });
     } catch (_) {}
 
+    // Into Annie's workflow (lib/acc/portal_intake): the same intake as the
+    // email and web doors, one case, linked both ways. Every submission goes,
+    // complete or not: Annie asks for what is missing. Runs after the response
+    // (the review is a model pass); the outcome is recorded on the row and a
+    // failure shows on the ACC queue as "Received, not filed".
+    const capturedFiles = req.files || [];
+    Promise.resolve().then(() => require('../lib/acc/portal_intake').intakePortalApplication(supabase, {
+      app: { ...app, acc_decision_id: null }, community: { id: community.id, name: community.name },
+      files: capturedFiles, applicationData, submitterEmail, submitterName,
+      propertyAddress: prop.street_address, reference, completenessIssues: completeness.passed ? [] : completeness.issues,
+    })).then((r) => console.log(`[portal/arc/submit] ${app.id} -> ACC intake ${r.status}${r.id ? ' case ' + r.id : ''}`))
+      .catch((e) => console.error(`[portal/arc/submit] ${app.id} ACC intake failed:`, e.message));
+
     res.json({
       ok: true,
-      reference_number: reference,
       application_id: app.id,
-      status_url: `/apply/status/${encodeURIComponent(reference)}`,
       receipt: {
         kind: completeness.passed ? 'received' : 'needs_more',
-        title: completeness.passed ? 'We received your application' : 'Almost there. We need a little more.',
-        message: completeness.message,
+        title: 'We received your application',
+        message: completeness.passed
+          ? 'Annie will review it and keep you posted here and by email.'
+          : 'Annie will review it. Our checklist did not find everything below; she will let you know if she needs any of it.',
         submitted_at_iso: app.submitted_at,
         submitted_at_human: new Date(app.submitted_at).toLocaleString('en-US', {
           timeZone: 'America/Chicago', dateStyle: 'long', timeStyle: 'short',
@@ -4239,7 +4237,10 @@ router.post('/acc-reviews/:appId/vote', express.json({ limit: '16kb' }), async (
   }
 });
 
-// GET /api/portal/arc — list this portal user's own ARC applications
+// GET /api/portal/arc — this owner's architectural applications for the lot in
+// scope, from the one case record (lib/acc/portal_view): the same cases Annie,
+// the ACC queue and Homeowner 360 use, whatever door they came in through. No
+// reference numbers; only this owner's tenure (Ed 2026-12-04).
 router.get('/arc', async (req, res) => {
   try {
     const roleCheck = await assertOwnerLikeRole(req, res);
@@ -4250,40 +4251,35 @@ router.get('/arc', async (req, res) => {
       return res.status(403).json({ error: scoped.error });
     }
     const prop = scoped.property;
-    const filters = supabase
-      .from('community_applications')
-      .select(`
-        id, reference_number, service_type, property_address, submitter_email,
-        submitted_at, completeness_passed, completeness_message,
-        final_status, final_decided_at, decision_letter_sent_at,
-        assessment_summary
-      `)
-      .eq('management_company_id', BEDROCK_MGMT_CO_ID)
-      .order('submitted_at', { ascending: false })
-      .limit(50);
-
-    // Two match criteria: property OR signed-in user's email. Either qualifies
-    // as "your" application since homeowners often submit from multiple emails.
-    let query = filters;
-    if (prop?.id) {
-      query = query.eq('property_address', prop.street_address);
-    } else {
-      // No property in scope — fall back to email match
-      const { portalUserId } = resolvePortalUser(req);
-      const { data: pu } = await supabase
-        .from('portal_users')
-        .select('email')
-        .eq('id', portalUserId)
-        .maybeSingle();
-      if (!pu?.email) return res.json({ applications: [] });
-      query = query.ilike('submitter_email', pu.email);
-    }
-    const { data: apps, error } = await query;
-    if (error) throw error;
-
-    res.json({ applications: apps || [] });
+    if (!prop?.id) return res.json({ applications: [] });
+    const applications = await require('../lib/acc/portal_view').applicationsForLot(supabase, prop);
+    res.json({ applications });
   } catch (err) {
     console.error('[portal/arc] list failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// GET /api/portal/arc/:caseId/letter — the decision letter in effect (with any
+// conditions) for one of this owner's decided applications at this lot. Same role
+// and lot/tenure scope as the list; anything else is a plain 404.
+router.get('/arc/:caseId/letter', async (req, res) => {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(String(req.params.caseId || ''))) return res.status(404).json({ error: 'not_found' });
+    const roleCheck = await assertOwnerLikeRole(req, res);
+    if (!roleCheck) return;
+    const scoped = await resolveScopedProperty(req, supabase, roleCheck.user);
+    if (scoped.error === 'property_outside_manager_scope') return res.status(403).json({ error: scoped.error });
+    const prop = scoped.property;
+    if (!prop?.id) return res.status(404).json({ error: 'not_found' });
+    const letter = await require('../lib/acc/portal_view').decisionLetterFor(supabase, prop, req.params.caseId);
+    if (!letter) return res.status(404).json({ error: 'not_found' });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', 'inline; filename="Decision letter.pdf"');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.send(letter.pdf);
+  } catch (err) {
+    console.error(`[portal/arc] letter ${req.params.caseId} failed:`, err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });

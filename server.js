@@ -582,6 +582,7 @@ const _STAFF_GATE_PUBLIC = [
   /^\/api\/portal\/messages\/[^/]+(\/reply)?$/, // GET thread / POST reply (portal scope)
   /^\/api\/portal\/arc$/,                      // GET my architectural requests (owner-like + scoped lot)
   /^\/api\/portal\/arc\/submit$/,              // POST architectural request (owner-like + scoped lot)
+  /^\/api\/portal\/arc\/[0-9a-f-]{36}\/letter$/, // GET the decision letter for one of my applications (owner-like + scoped lot + tenure)
   /^\/api\/portal\/acc-reviews$/,              // GET committee member's queue (portal user, seat checked inside)
   /^\/api\/portal\/acc-reviews\/[^/]+(\/vote)?$/, // GET application / POST vote (seat checked inside)
   /^\/api\/portal\/community-calendar$/,       // GET events + meetings + clubhouse taken dates (owner-like + scoped lot)
@@ -3191,7 +3192,13 @@ app.get('/acc-review/intake-exceptions', async (req, res) => {
     }
     const comms = {};
     { const { data, error } = await supabase.from('communities').select('id, name'); if (error) throw error; for (const c of data || []) comms[c.id] = c.name; }
+    // Portal submissions that did not reach a case (lib/acc/portal_intake).
+    const PI = require('./lib/acc/portal_intake');
+    const portalApps = await fetchAllQuery(() => supabase.from('community_applications')
+      .select('id, community_id, service_type, submitter_name, submitter_email, property_address, submitted_at, created_at, final_status, acc_decision_id, internal_notes')
+      .eq('management_company_id', BEDROCK_MGMT_CO_ID).is('acc_decision_id', null).gte('submitted_at', PI.PORTAL_DOOR_SINCE));
     const rows = findIntakeExceptions({ emails: emails.map((m) => ({ ...m, property_address: addr[m.resolved_property_id] || null })), decisions, accMailboxes: [annie] })
+      .concat(PI.portalIntakeExceptions(portalApps))
       .map((r) => ({ ...r, community_name: comms[r.community_id] || null }));
     res.json({ exceptions: rows, scanned: emails.length });
   } catch (err) {
@@ -3361,6 +3368,21 @@ app.post('/acc-review/decisions/:id/reassess', async (req, res) => {
     res.json({ ok: true, ...r });
   } catch (err) {
     console.error('[acc-review/decisions/:id/reassess] failed:', err.message);
+    res.status(500).json({ error: safeErrorMessage(err) });
+  }
+});
+
+// POST /acc-review/portal-intake/:id/file — staff files a portal application that
+// did not reach a case (shown under "Received, not filed"). Same intake as the
+// portal itself (lib/acc/portal_intake); joins an open case instead of duplicating.
+app.post('/acc-review/portal-intake/:id/file', async (req, res) => {
+  try {
+    const r = await require('./lib/acc/portal_intake').refilePortalApplication(supabase, req.params.id);
+    if (r.status === 'not_found') return res.status(404).json({ error: 'Portal application not found' });
+    if (!['created', 'attached', 'exists'].includes(r.status)) return res.status(422).json({ error: 'Not filed', detail: r.reason || r.status });
+    res.json({ ok: true, ...r });
+  } catch (err) {
+    console.error('[acc-review/portal-intake/:id/file] failed:', err.message);
     res.status(500).json({ error: safeErrorMessage(err) });
   }
 });

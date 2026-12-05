@@ -77,9 +77,10 @@
   .my-app .status { font-size:11px; padding:3px 9px; border-radius:10px; font-weight:600; white-space:nowrap; align-self:center; }
   .status.draft { background:#f3f4f6; color: var(--ink-soft); }
   .status.incomplete { background: var(--warn-bg); color: var(--warn); }
-  .status.pending_review,
-  .status.pending_committee_review,
-  .status.pending_send { background:#dbeafe; color:#1e40af; }
+  .status.received,
+  .status.in_review,
+  .status.info_requested { background:#dbeafe; color:#1e40af; }
+  .status.closed { background:#f3f4f6; color: var(--ink-soft); }
   .status.approved { background: var(--good-bg); color: var(--good); }
   .status.denied { background: var(--bad-bg); color: var(--bad); }
   .err { color:#b91c1c; font-size:13px; }
@@ -175,7 +176,7 @@
 
   <div class="panel">
     <h2>My applications</h2>
-    <p class="sub">Open requests and past decisions. Click any to check status.</p>
+    <p class="sub">Open requests and past decisions.</p>
     <div id="my-apps">
       <div style="color: var(--ink-faint); font-size:13px;">Loading…</div>
     </div>
@@ -226,6 +227,7 @@ async function loadMyApplications() {
   try {
     let _pid = ''; try { _pid = sessionStorage.getItem('bedrock_portal_property_id') || ''; } catch (_) {}
     const r = await fetch('/api/portal/arc' + (_pid ? '?property_id=' + encodeURIComponent(_pid) : ''), { credentials: 'same-origin' });
+    const _letterQ = _pid ? '?property_id=' + encodeURIComponent(_pid) : '';
     if (!r.ok) {
       let m = `HTTP ${r.status}`;
       try { const j = await r.json(); if (j?.error) m = j.error; } catch (_) {}
@@ -242,28 +244,17 @@ async function loadMyApplications() {
       const submitted = a.submitted_at
         ? new Date(a.submitted_at).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })
         : '—';
-      const statusLabel = (s) => {
-        const map = {
-          'draft': 'Draft',
-          'incomplete': 'Needs more',
-          'pending_review': 'In review',
-          'pending_committee_review': 'In review',
-          'pending_send': 'Decision pending',
-          'approved': 'Approved',
-          'denied': 'Denied',
-          'withdrawn': 'Withdrawn',
-          'closed': 'Closed',
-        };
-        return map[s] || s;
-      };
+      const decided = a.decided_at
+        ? new Date(a.decided_at).toLocaleDateString('en-US', { dateStyle: 'medium' })
+        : '';
       return `
         <div class="my-app">
           <div class="meta">
-            <div style="font-weight:600; color:#0B1D34;">${escapeHtml(a.service_type)} <span class="ref" style="margin-left:6px;">${escapeHtml(a.reference_number)}</span></div>
-            <div class="when">Submitted ${escapeHtml(submitted)}${a.decision_letter_sent_at ? ' · decision sent ' + new Date(a.decision_letter_sent_at).toLocaleDateString() : ''}</div>
-            ${(a.completeness_passed === false && a.completeness_message) ? `<div style="font-size:12px; color:#92400e; margin-top:4px;">${escapeHtml(a.completeness_message)}</div>` : ''}
+            <div style="font-weight:600; color:#0B1D34;">${escapeHtml(a.project || 'Architectural request')}</div>
+            <div class="when">Submitted ${escapeHtml(submitted)}${decided ? ' · decided ' + escapeHtml(decided) : ''}</div>
+            ${a.letter_available && a.id ? `<div class="when"><a href="/api/portal/arc/${a.id}/letter${_letterQ}" target="_blank" rel="noopener">View decision letter</a>${a.status_label === 'Approved with conditions' ? ' (the conditions of your approval are listed in the letter)' : ''}</div>` : ''}
           </div>
-          <div class="status ${escapeHtml(a.final_status)}">${escapeHtml(statusLabel(a.final_status))}</div>
+          <div class="status ${escapeHtml(a.status || '')}">${escapeHtml(a.status_label || '')}</div>
         </div>
       `;
     }).join('');
@@ -379,10 +370,7 @@ function renderReceipt(j) {
       <h3>${isOk ? '✓ ' + escapeHtml(r.title) : '⚠ ' + escapeHtml(r.title)}</h3>
       <div>${escapeHtml(r.message || '').split('\\n').map(line => '<div>' + escapeHtml(line) + '</div>').join('')}</div>
       ${issuesHtml}
-      <div style="margin-top:10px; font-size:12.5px; opacity:0.85;">
-        Reference: <span class="ref">${escapeHtml(j.reference_number || '')}</span>
-        ${r.submitted_at_human ? ' · submitted ' + escapeHtml(r.submitted_at_human) : ''}
-      </div>
+      ${r.submitted_at_human ? `<div style="margin-top:10px; font-size:12.5px; opacity:0.85;">Submitted ${escapeHtml(r.submitted_at_human)}</div>` : ''}
     </div>
   `;
   window.scrollTo({ top: 0, behavior: 'smooth' });
