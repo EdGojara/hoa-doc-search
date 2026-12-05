@@ -36,8 +36,16 @@ t('an unread file holds the draft for a person and names the file in the warning
   assert.match(policy, /draft\.careful\) fail\('draft_careful'\)/);
 });
 
+// Ed 2026-12-05 after #836: files that could not be loaded were named to the model only on a retry, so the first
+// draft never knew a file was attached and said none came through. The first prompt now carries the note too.
+t('the first draft prompt names unread files, not only the retries', () => {
+  assert.ok(src.includes("${attachSummary ? `\\n${attachSummary}` : ''}${attachUnread.length ? `\\n${unreadNote(attachUnread)}` : ''}"));
+});
+
 t('attachments that could not be loaded at all are unread too', () => {
-  assert.match(src, /if \(email\.has_attachments\) attachUnread\.push\('the attachments on this message \(they could not be loaded\)'\)/);
+  assert.match(src, /if \(email\.has_attachments\) attachUnread\.push\(unloadedLabel\(email\)\)/);
+  assert.strictEqual(D.unloadedLabel({ extracted: { attachment_names: ['fence-plan-portal.pdf'] } }), 'fence-plan-portal.pdf (attached by the sender; could not be loaded)');
+  assert.match(D.unloadedLabel({}), /^the attachments on this message \(attached by the sender/);
 });
 
 // Ed 2026-12-05 portal test: a portal reply with a PDF drew "I don't see a file attached to this message ...
@@ -47,9 +55,14 @@ t('a draft that says no file came through is recognized (the live sentence, and 
   for (const s of [live, 'It looks like the plan didn’t come through.', 'No attachment was included with your note.', 'I think you forgot to attach it.', 'Could you resend it with the attachment?', 'The PDF did not come through on our end.',
     // Ed 2026-12-05 post-deploy check, unreadable-file case: the wording the first check missed.
     "Hi Test,\n\nI'm not seeing a file attached to this message, so I can't confirm I can read it yet. Go ahead and resend with the fence plan attached and I'll confirm as soon as it comes through.",
-    "I haven't received any attachment from you.", 'The plan was not attached.', 'Could you resend that with the PDF included?'])
+    "I haven't received any attachment from you.", 'The plan was not attached.', 'Could you resend that with the PDF included?',
+    // Ed 2026-12-05 after #836 deployed, unreadable-file case again: a new wording, caught by the sentence rule.
+    "Hi Test,\n\nThis test thread didn't come through with an attachment on my end, so I'm not able to confirm I can read a fence plan file. If you're testing the portal upload, try resending it and let me know if it shows as attached on your side too.",
+    'The upload is missing on our side.', 'No PDF showed up here.', 'Could you try sending the photos again?'])
     assert.ok(D.saysNoAttachment(s), s);
-  for (const s of ['Thanks, I have your fence plan and the team will review it.', 'I can see the PDF you attached. The fence is 6 feet.', 'Please attach the survey when you apply.', 'Nothing else is needed from you right now.', ''])
+  for (const s of ['Thanks, I have your fence plan and the team will review it.', 'I can see the PDF you attached. The fence is 6 feet.', 'Please attach the survey when you apply.', 'Nothing else is needed from you right now.', '',
+    "Yes, I'm able to open the file, it came through fine on our end.", 'Confirming I can read it, yes. The file came through fine on this end.',
+    'The plan does not need any changes.', 'Yes, the file came through fine and opened without any issue on our end.', 'The PDF opened with no problems.', 'The fence plan shows a 6 ft cedar fence with no gate on the right side.'])
     assert.ok(!D.saysNoAttachment(s), s);
 });
 
