@@ -3362,38 +3362,20 @@ async function resolveHomeownerScope(req) {
 }
 
 // ----------------------------------------------------------------------------
-// Staff notification for portal messages (Ed 2026-11-21 portal testing).
-// The staff Messages inbox was retired 2026-07-13 (superseded by
-// Communications), so a portal message landed in homeowner_threads where no
-// staff screen could read or answer it. Each homeowner message now also goes
-// to Bedrock's catch-all inbox with Reply-To set to the homeowner, so staff
-// see it where they already work and answer by email. Demo communities skip.
+// Portal messages enter the Communications hub directly (Ed 2026-12-04).
+// They used to reach staff only as a Resend email to info@, which ingest files as
+// dismissed when it comes from a no-reply sender, so a homeowner's message could
+// disappear unseen. lib/comms/portal_intake writes the hub work item (routed to the
+// right teammate, Claire by default) and opens Amanda's tracked item. It throws on
+// failure, and the routes below then undo the portal row and tell the homeowner the
+// message was not sent: nothing is accepted and then lost.
 // ----------------------------------------------------------------------------
-async function notifyStaffOfPortalMessage({ threadId, propertyId, scope, subject, body, isReply }) {
-  try {
-    const { data: p, error } = await supabase.from('properties')
-      .select('street_address, communities:community_id(name, is_demo)').eq('id', propertyId).maybeSingle();
-    if (error) throw new Error(error.message);
-    if (!p || (p.communities && p.communities.is_demo)) return { skipped: true };
-    const community = (p.communities && p.communities.name) || 'Community';
-    const who = scope.full_name || scope.email || 'Homeowner';
-    const to = process.env.PORTAL_MESSAGES_TO || 'info@bedrocktx.com';
-    const send = await sendEmail({
-      to,
-      replyTo: scope.email || undefined,
-      subject: `[Portal ${isReply ? 'reply' : 'message'}] ${community}, ${p.street_address || ''}: ${subject || ''}`.slice(0, 250),
-      html: `<p><b>${escapeHtml(who)}</b> (${escapeHtml(scope.email || 'no email')}) sent a ${isReply ? 'reply' : 'message'} from the homeowner portal.</p>
-        <p><b>Community:</b> ${escapeHtml(community)}<br><b>Property:</b> ${escapeHtml(p.street_address || '')}<br><b>Subject:</b> ${escapeHtml(subject || '')}</p>
-        <div style="white-space:pre-wrap; border-left:3px solid #D4AF37; padding:6px 12px; margin:12px 0;">${escapeHtml(body)}</div>
-        <p style="color:#666; font-size:12px;">Reply to this email to answer the homeowner directly. Thread ${escapeHtml(threadId)}.</p>`,
-      tags: [{ name: 'module', value: 'portal_messages' }],
-    });
-    if (!(send && send.ok)) console.error(`[portal/messages] staff notification NOT sent for thread ${threadId}:`, send && send.error);
-    return send;
-  } catch (e) {
-    console.error(`[portal/messages] staff notification failed for thread ${threadId}:`, e.message);
-    return { ok: false, error: e.message };
-  }
+const PORTAL_NOT_SENT = 'Your message could not be delivered to our team just now, so it was not sent. Please try again in a few minutes, or call (832) 588-2485.';
+async function recordInHub({ threadId, messageId, propertyId, communityId, contactId, scope, subject, body, isReply }) {
+  return require('../lib/comms/portal_intake').recordPortalMessage(supabase, {
+    threadId, messageId, sender: { email: scope.email || null, name: scope.full_name || null },
+    subject, body, communityId, propertyId, contactId, isReply,
+  });
 }
 
 // ----------------------------------------------------------------------------
@@ -3569,7 +3551,7 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
     }
 
     // First message — the body the homeowner just typed.
-    const { error: msgErr } = await supabase.from('messages').insert({
+    const { data: firstMsg, error: msgErr } = await supabase.from('messages').insert({
       thread_id: thread.id,
       direction: 'inbound',
       sender_type: 'homeowner',
@@ -3577,14 +3559,21 @@ router.post('/messages', express.json({ limit: '256kb' }), async (req, res) => {
       sender_display_name: scope.full_name || scope.email,
       channel: 'portal',
       body_text: body,
-    });
+    }).select('id').single();
     if (msgErr) {
       // Never leave a thread with no message: the homeowner would think it sent.
       console.error('[portal/messages] first message insert failed:', msgErr.message);
       await supabase.from('homeowner_threads').delete().eq('id', thread.id);
       return res.status(500).json({ error: 'create_failed' });
     }
-    await notifyStaffOfPortalMessage({ threadId: thread.id, propertyId, scope, subject, body, isReply: false });
+    try {
+      await recordInHub({ threadId: thread.id, messageId: firstMsg.id, propertyId, communityId: prop.community_id, contactId, scope, subject, body, isReply: false });
+    } catch (e) {
+      console.error(`[portal/messages] HUB INTAKE FAILED, thread ${thread.id} withdrawn:`, e.message);
+      const { error: delErr } = await supabase.from('homeowner_threads').delete().eq('id', thread.id);
+      if (delErr) console.error(`[portal/messages] thread ${thread.id} could not be withdrawn:`, delErr.message);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
 
     res.status(201).json({ thread });
   } catch (err) {
@@ -3607,7 +3596,7 @@ router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async
     // Verify ownership of the thread
     const { data: thread } = await supabase
       .from('homeowner_threads')
-      .select('id, property_id, subject')
+      .select('id, property_id, community_id, primary_contact_id, subject')
       .eq('id', req.params.threadId)
       .maybeSingle();
     if (!thread) return res.status(404).json({ error: 'not_found' });
@@ -3627,7 +3616,14 @@ router.post('/messages/:threadId/reply', express.json({ limit: '256kb' }), async
       .select()
       .single();
     if (error) return res.status(500).json({ error: 'reply_failed' });
-    await notifyStaffOfPortalMessage({ threadId: thread.id, propertyId: thread.property_id, scope, subject: thread.subject, body, isReply: true });
+    try {
+      await recordInHub({ threadId: thread.id, messageId: msg.id, propertyId: thread.property_id, communityId: thread.community_id, contactId: scope.contact_id || thread.primary_contact_id, scope, subject: thread.subject, body, isReply: true });
+    } catch (e) {
+      console.error(`[portal/messages] HUB INTAKE FAILED, reply ${msg.id} on thread ${thread.id} withdrawn:`, e.message);
+      const { error: delErr } = await supabase.from('messages').delete().eq('id', msg.id);
+      if (delErr) console.error(`[portal/messages] reply ${msg.id} could not be withdrawn:`, delErr.message);
+      return res.status(503).json({ error: 'not_delivered', message: PORTAL_NOT_SENT });
+    }
 
     // Status auto-flips via the thread-activity-sync trigger:
     // homeowner reply during closure_pending -> cancels close offer
