@@ -3372,10 +3372,28 @@ async function resolveHomeownerScope(req) {
 // ----------------------------------------------------------------------------
 const PORTAL_NOT_SENT = 'Your message could not be delivered to our team just now, so it was not sent. Please try again in a few minutes, or call (832) 588-2485.';
 async function recordInHub({ threadId, messageId, propertyId, communityId, contactId, scope, subject, body, isReply }) {
-  return require('../lib/comms/portal_intake').recordPortalMessage(supabase, {
+  const rec = await require('../lib/comms/portal_intake').recordPortalMessage(supabase, {
     threadId, messageId, sender: { email: scope.email || null, name: scope.full_name || null },
     subject, body, communityId, propertyId, contactId, isReply,
   });
+  // The event that starts the answer (Ed 2026-12-04: event driven, nothing polls). After the response is
+  // sent: a conversation about a record (an ACC application) goes to that record's workflow (its registered
+  // hook); any other message is answered by its teammate under the same rules as email
+  // (lib/comms/portal_responder). Either way the hub row and Amanda's item already exist.
+  if (rec && !rec.existing) {
+    setImmediate(async () => {
+      try {
+        const T = require('../lib/comms/threads');
+        const { data: th } = await supabase.from('homeowner_threads').select('id, community_id, property_id, primary_contact_id, subject, related_type, related_id, assigned_persona').eq('id', threadId).maybeSingle();
+        if (th && th.related_type && T.hasThreadHooks(th.related_type)) {
+          await T.runThreadHooks(supabase, { thread: th, message: { id: messageId, body_text: body, channel: 'portal' }, files: [] });
+          return;
+        }
+        await require('../lib/comms/portal_responder').respond(supabase, { emailId: rec.email_id, threadId, messageId });
+      } catch (e) { console.warn('[portal/messages] answer step failed (the message is in the hub with its Amanda item):', e.message); }
+    });
+  }
+  return rec;
 }
 
 // ----------------------------------------------------------------------------
